@@ -6,6 +6,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.ForwardingRenderer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RendererConfiguration
@@ -146,8 +147,10 @@ class LoudnessGainProcessor(private val tracker: LoudnessStreamTracker) : BaseAu
     override fun queueInput(inputBuffer: ByteBuffer) {
         val size = inputBuffer.remaining()
         if (size == 0) return
-        val isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-        val output = replaceOutputBuffer(if (isFloat) size else size * 2)
+        val encoding = inputAudioFormat.encoding
+        val isFloat = encoding == C.ENCODING_PCM_FLOAT
+        val sampleSize = Util.getByteDepth(encoding)
+        val output = replaceOutputBuffer(size / sampleSize * 4)
 
         val target = targetGain()
         if (target != rampTarget) startRamp(target)
@@ -158,12 +161,11 @@ class LoudnessGainProcessor(private val tracker: LoudnessStreamTracker) : BaseAu
         }
 
         val channels = inputAudioFormat.channelCount
-        val sampleSize = if (isFloat) 4 else 2
         val frameSize = sampleSize * channels
         while (inputBuffer.remaining() >= frameSize) {
             val gain = nextFrameGain()
             for (i in 0 until channels) {
-                val sample = if (isFloat) inputBuffer.getFloat() else inputBuffer.getShort() / SHORT_SCALE
+                val sample = readSample(inputBuffer, encoding)
                 output.putFloat(sample * gain)
             }
         }
@@ -172,13 +174,28 @@ class LoudnessGainProcessor(private val tracker: LoudnessStreamTracker) : BaseAu
         output.flip()
     }
 
+    private fun readSample(buffer: ByteBuffer, encoding: Int): Float = when (encoding) {
+        C.ENCODING_PCM_FLOAT -> buffer.getFloat()
+        C.ENCODING_PCM_16BIT -> buffer.getShort() / SHORT_SCALE
+        // 小端 3 字节，最高字节带符号
+        C.ENCODING_PCM_24BIT -> {
+            val low = buffer.get().toInt() and 0xFF
+            val mid = buffer.get().toInt() and 0xFF
+            val high = buffer.get().toInt()
+            ((high shl 16) or (mid shl 8) or low) / INT24_SCALE
+        }
+        else -> buffer.getInt() / INT32_SCALE // ENCODING_PCM_32BIT
+    }
+
+    // 整数 PCM 统一转成浮点交给后面的处理器
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         return when (inputAudioFormat.encoding) {
-            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_FLOAT -> AudioProcessor.AudioFormat(
-                inputAudioFormat.sampleRate,
-                inputAudioFormat.channelCount,
-                C.ENCODING_PCM_FLOAT,
-            )
+            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT ->
+                AudioProcessor.AudioFormat(
+                    inputAudioFormat.sampleRate,
+                    inputAudioFormat.channelCount,
+                    C.ENCODING_PCM_FLOAT,
+                )
             else -> AudioProcessor.AudioFormat.NOT_SET // 其他编码不处理，交给 DefaultAudioSink 自己转换
         }
     }
@@ -197,6 +214,9 @@ class LoudnessGainProcessor(private val tracker: LoudnessStreamTracker) : BaseAu
     }
 
     override fun onReset() {
+        // 处理器 reset（停止播放、清空队列）后不再有当前流，调试面板不该再显示上一首的状态
+        activeSkippedDolby = false
+        activeGainDb = 0.0
         streamGain = 1f
         currentGain = 1f
         rampTarget = 1f
@@ -245,6 +265,8 @@ class LoudnessGainProcessor(private val tracker: LoudnessStreamTracker) : BaseAu
     companion object {
         private const val RAMP_MS = 50
         private const val SHORT_SCALE = 32768f
+        private const val INT24_SCALE = 8388608f
+        private const val INT32_SCALE = 2147483648f
 
         /** 当前流是杜比音轨，没有做响度均衡，给调试面板看 */
         @Volatile

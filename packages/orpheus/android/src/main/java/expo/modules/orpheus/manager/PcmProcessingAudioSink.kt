@@ -29,7 +29,7 @@ import kotlin.math.roundToInt
  *
  * 三个处理器都是输入一帧输出一帧，这一层不攒数据：处理结果全部交给里面的 sink 之后才告诉渲染器这个
  * buffer 收下了。所以 seek、切歌、播到结尾时这里都不会有剩下的数据。
- * 直通的压缩格式和处理器不支持的 PCM 编码不经过这里，原样转发。
+ * 直通的压缩格式和处理器不支持的 PCM 编码（8 位、大端）不经过这里，原样转发。
  */
 @UnstableApi
 class PcmProcessingAudioSink(
@@ -44,9 +44,13 @@ class PcmProcessingAudioSink(
     private var processing = false
     private var processorsNeedFlush = false
     private var pendingOutput: ByteBuffer? = null
+    private var configuredSinceLastBuffer = false
 
     override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
         pendingOutput = null
+        // 里面的 sink 只播放映射保留的声道、并裁掉编码器延迟，限制器算峰值时也只看这些
+        limiter.setPeakChannels(outputChannels)
+        limiter.ignorePeaksForFrames(inputFormat.encoderDelay)
         processing = inputFormat.sampleMimeType == MimeTypes.AUDIO_RAW && configureProcessors(inputFormat)
         NativeLog.debug(
             LogTags.LOUDNESS,
@@ -63,6 +67,7 @@ class PcmProcessingAudioSink(
         }
         // BaseAudioProcessor 要 flush 之后新格式才生效，和 DefaultAudioSink 一样放到下一个 buffer 之前做
         processorsNeedFlush = true
+        configuredSinceLastBuffer = true
         val bytesPerSample = Util.getByteDepth(inputFormat.pcmEncoding)
         val outputFormat = inputFormat.buildUpon().setPcmEncoding(C.ENCODING_PCM_16BIT).build()
         val outputBufferSize = if (specifiedBufferSize > 0) specifiedBufferSize / bytesPerSample * 2 else 0
@@ -88,6 +93,7 @@ class PcmProcessingAudioSink(
     }
 
     private fun process(buffer: ByteBuffer): ByteBuffer {
+        configuredSinceLastBuffer = false
         if (processorsNeedFlush) {
             processorsNeedFlush = false
             for (processor in processors) processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
@@ -110,6 +116,8 @@ class PcmProcessingAudioSink(
     override fun flush() {
         super.flush()
         pendingOutput = null
+        // configure 之后还没送过数据时里面的 sink 仍会裁编码器延迟；否则是 seek，之后不再裁
+        if (!configuredSinceLastBuffer) limiter.ignorePeaksForFrames(0)
         processorsNeedFlush = true
     }
 
@@ -157,6 +165,7 @@ class PcmProcessingAudioSink(
  * [LIMITER_RELEASE_MS] 的时间常数慢慢放回 1。和逐个采样削波相比，这样只是短时间整体变小声，波形形状不变。
  *
  * 均衡器开启且关掉了它的“限幅器”开关时不做限制，超过满刻度的采样直接截断。
+ * 峰值只看声道映射后实际播放的声道，编码器延迟帧（之后会被里面的 sink 裁掉）不参与。
  * 转 16 位时加 TPDF dither。
  */
 @UnstableApi
@@ -166,12 +175,29 @@ class PcmOutputLimiter : BaseAudioProcessor() {
     private var releaseCoefficient = 0f
     private var frame = FloatArray(0)
     private var ditherState = DITHER_SEED
+    private var peakChannels: IntArray? = null
+    private var peakChannelsForFormat = IntArray(0)
+    private var framesToIgnore = 0
+
+    /** 只用声道映射保留的声道算峰值，null 表示全部声道。在 configure 之前调用 */
+    fun setPeakChannels(channels: IntArray?) {
+        peakChannels = channels
+    }
+
+    /** 接下来这么多帧不参与峰值计算（编码器延迟，之后会被裁掉不播放），flush 不清零 */
+    fun ignorePeaksForFrames(frames: Int) {
+        framesToIgnore = max(frames, 0)
+    }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT) return AudioProcessor.AudioFormat.NOT_SET
         val releaseFrames = inputAudioFormat.sampleRate * LIMITER_RELEASE_MS / 1000f
         releaseCoefficient = exp(-1f / max(releaseFrames, 1f))
         frame = FloatArray(inputAudioFormat.channelCount)
+        val channelCount = inputAudioFormat.channelCount
+        peakChannelsForFormat = peakChannels?.filter { it in 0 until channelCount }?.toIntArray()
+            ?.takeIf { it.isNotEmpty() }
+            ?: IntArray(channelCount) { it }
         return AudioProcessor.AudioFormat(
             inputAudioFormat.sampleRate,
             inputAudioFormat.channelCount,
@@ -190,13 +216,21 @@ class PcmOutputLimiter : BaseAudioProcessor() {
         val channels = frame.size
         val frameSize = channels * 4
         while (inputBuffer.remaining() >= frameSize) {
-            var peak = 0f
             for (i in 0 until channels) {
-                val sample = inputBuffer.getFloat().let { if (it.isFinite()) it else 0f }
-                frame[i] = sample
-                peak = max(peak, abs(sample))
+                frame[i] = inputBuffer.getFloat().let { if (it.isFinite()) it else 0f }
             }
-            val gain = if (limiting) nextGain(peak) else 1f
+            val gain = when {
+                !limiting -> 1f
+                framesToIgnore > 0 -> {
+                    framesToIgnore--
+                    limiterGain
+                }
+                else -> {
+                    var peak = 0f
+                    for (i in peakChannelsForFormat) peak = max(peak, abs(frame[i]))
+                    nextGain(peak)
+                }
+            }
             for (i in 0 until channels) {
                 val scaled = (frame[i] * gain * SHORT_SCALE + tpdfDither()).roundToInt()
                 output.putShort(scaled.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
@@ -229,7 +263,7 @@ class PcmOutputLimiter : BaseAudioProcessor() {
             needed
         } else {
             val released = 1f - (1f - limiterGain) * releaseCoefficient
-            if (released >= LIMITER_DONE) 1f else minOf(released, needed)
+            minOf(if (released >= LIMITER_DONE) 1f else released, needed)
         }
         return limiterGain
     }
@@ -246,6 +280,8 @@ class PcmOutputLimiter : BaseAudioProcessor() {
     override fun onReset() {
         limiterGain = 1f
         frame = FloatArray(0)
+        peakChannelsForFormat = IntArray(0)
+        framesToIgnore = 0
     }
 
     private companion object {
