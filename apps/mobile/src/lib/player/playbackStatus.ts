@@ -17,12 +17,23 @@ export type PlaybackStateKind =
 	| 'ended'
 	| 'idle'
 
+/** 处理环节里可以单独设置的一项，播放状态页上一行一个，点击跳到对应的设置 */
+export interface ChainItem {
+	key: 'loudness' | 'equalizer' | 'speed'
+	label: string
+	value: string
+	/** 这一项正在改变声音 */
+	active: boolean
+}
+
 export interface ChainNode {
 	key: 'source' | 'decode' | 'dsp' | 'output' | 'device'
 	name: string
 	icon: string
 	main: string
 	sub: string[]
+	/** 有分项时页面上逐行显示分项，不再显示 main */
+	items?: ChainItem[]
 	tone: StatusTone
 }
 
@@ -66,6 +77,9 @@ export interface PlaybackStatus {
 }
 
 const MISSING = '—'
+
+/** 原生调试面板在杜比音轨跳过响度均衡时给的文字，见 AudioDebugTracker */
+const DOLBY_LOUDNESS_SKIPPED = '杜比音轨不调整'
 
 /** 领先播放位置不足这个值且网速不够时提示网速跟不上 */
 const LOW_BUFFER_MS = 5000
@@ -441,7 +455,6 @@ export function buildPlaybackStatus(
 
 	const speed = parseFloatSafe(speedText)
 	const pitch = parseFloatSafe(pitchText)
-	const volume = parseFloatSafe(get('播放状态', '音量'))
 	const effects: string[] = []
 
 	if (gainDb !== null && gainDb !== 0 && gainText) {
@@ -456,20 +469,53 @@ export function buildPlaybackStatus(
 
 	if (pitch !== null && pitch !== 1) effects.push(`音调 ${pitch}`)
 
-	const dspSub: string[] = []
+	const dspItems: ChainItem[] = []
 
-	if (gainText === '已关闭') dspSub.push('响度均衡已关闭')
-	else if (gainDb === 0) dspSub.push('响度均衡 0 dB')
+	if (gainText) {
+		const value =
+			gainText === '已关闭' || gainText === DOLBY_LOUDNESS_SKIPPED
+				? gainText
+				: formatGain(gainText)
 
-	if (equalizer && !equalizer.enabled) dspSub.push('均衡器已关闭')
-	else if (equalizer?.flat) dspSub.push('均衡器已开启（平直）')
-	else if (equalizer?.preampDb) {
-		dspSub.push(`均衡器前级 ${formatGain(equalizer.preampText)}`)
+		dspItems.push({
+			key: 'loudness',
+			label: '响度均衡',
+			value,
+			active: gainDb !== null && gainDb !== 0,
+		})
 	}
 
-	if (speed === 1) dspSub.push('倍速 1.0×')
+	if (equalizer) {
+		let value = '已关闭'
 
-	if (volume !== null) dspSub.push(`音量 ${Math.round(volume * 100)}%`)
+		if (equalizer.enabled && equalizer.flat) value = '已开启（平直）'
+		else if (equalizer.enabled) {
+			value = equalizer.preampDb
+				? `已开启 · 前级 ${formatGain(equalizer.preampText)}`
+				: '已开启'
+		}
+
+		dspItems.push({
+			key: 'equalizer',
+			label: '均衡器',
+			value,
+			active: equalizer.enabled && !equalizer.flat,
+		})
+	}
+
+	if (speed !== null) {
+		const speedValue = speed === 1 ? '1.0×' : `${speed}×`
+
+		dspItems.push({
+			key: 'speed',
+			label: '倍速',
+			value:
+				pitch !== null && pitch !== 1
+					? `${speedValue} · 音调 ${pitch}`
+					: speedValue,
+			active: speed !== 1 || (pitch !== null && pitch !== 1),
+		})
+	}
 
 	const dsp: ChainNode = isPassthrough
 		? {
@@ -485,7 +531,8 @@ export function buildPlaybackStatus(
 				name: '处理',
 				icon: 'tune-variant',
 				main: effects.length > 0 ? effects.join('，') : '未处理',
-				sub: dspSub,
+				sub: [],
+				items: dspItems,
 				tone: effects.length > 0 ? 'dsp' : 'ok',
 			}
 

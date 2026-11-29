@@ -14,6 +14,9 @@ const section = (title, items) => ({
 	items: Object.entries(items).map(([label, value]) => ({ label, value })),
 })
 
+const item = (status, key) =>
+	status.chain[2].items.find((entry) => entry.key === key)
+
 function snapshot(overrides = {}) {
 	const base = {
 		播放状态: {
@@ -104,6 +107,14 @@ test('正常无损播放：规格、信号链与结论', () => {
 	assert.equal(decode.tone, 'ok')
 	assert.equal(dsp.main, '响度均衡 −3.2 dB')
 	assert.equal(dsp.tone, 'dsp')
+	assert.deepEqual(
+		dsp.items.map((entry) => [entry.key, entry.value, entry.active]),
+		[
+			['loudness', '−3.2 dB', true],
+			['speed', '1.0×', false],
+		],
+	)
+	assert.deepEqual(dsp.sub, [])
 	assert.equal(output.main, 'PCM float · 48 kHz')
 	assert.deepEqual(output.sub, ['缓冲约 250ms', '非隧道'])
 	assert.equal(device.main, 'USB 音频')
@@ -246,7 +257,12 @@ test('均衡器：开启且有增益时算作处理', () => {
 
 	assert.equal(status.chain[2].main, '均衡器')
 	assert.equal(status.chain[2].tone, 'dsp')
-	assert.ok(status.chain[2].sub.includes('均衡器前级 −2.0 dB'))
+	assert.deepEqual(item(status, 'equalizer'), {
+		key: 'equalizer',
+		label: '均衡器',
+		value: '已开启 · 前级 −2.0 dB',
+		active: true,
+	})
 	assert.equal(status.verdict.text, '无损解码，均衡器')
 })
 
@@ -261,7 +277,8 @@ test('均衡器：只调前级也算作处理', () => {
 	)
 
 	assert.equal(status.chain[2].main, '均衡器')
-	assert.ok(status.chain[2].sub.includes('均衡器前级 +1.5 dB'))
+	assert.equal(item(status, 'equalizer').value, '已开启 · 前级 +1.5 dB')
+	assert.equal(item(status, 'equalizer').active, true)
 })
 
 test('均衡器：开启但全为 0 dB 时不算处理', () => {
@@ -275,15 +292,41 @@ test('均衡器：开启但全为 0 dB 时不算处理', () => {
 	)
 
 	assert.equal(status.chain[2].main, '未处理')
-	assert.ok(status.chain[2].sub.includes('均衡器已开启（平直）'))
+	assert.equal(item(status, 'equalizer').value, '已开启（平直）')
+	assert.equal(item(status, 'equalizer').active, false)
 	assert.equal(status.verdict.text, '无损解码，未经处理原样输出')
 })
 
-test('均衡器：关闭时写在小字里', () => {
+test('均衡器：关闭时分项显示已关闭', () => {
 	const status = buildPlaybackStatus(
 		snapshot({ 播放状态: { 响度均衡增益: '已关闭', 均衡器: '已关闭' } }),
 	)
 
 	assert.equal(status.chain[2].main, '未处理')
-	assert.ok(status.chain[2].sub.includes('均衡器已关闭'))
+	assert.equal(item(status, 'equalizer').value, '已关闭')
+})
+
+test('杜比音轨跳过响度均衡时分项写明原因', () => {
+	const status = buildPlaybackStatus(
+		snapshot({
+			播放状态: { 响度均衡增益: '杜比音轨不调整', 均衡器: '已关闭' },
+		}),
+	)
+
+	assert.equal(status.chain[2].main, '未处理')
+	assert.equal(item(status, 'loudness').value, '杜比音轨不调整')
+	assert.equal(item(status, 'loudness').active, false)
+})
+
+test('倍速和音调不是 1 时算作生效', () => {
+	const status = buildPlaybackStatus(
+		snapshot({ 播放状态: { '倍速 / 音调': '1.25x / 1.1' } }),
+	)
+
+	assert.deepEqual(item(status, 'speed'), {
+		key: 'speed',
+		label: '倍速',
+		value: '1.25× · 音调 1.1',
+		active: true,
+	})
 })

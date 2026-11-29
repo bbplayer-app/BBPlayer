@@ -1,7 +1,7 @@
 import { StyleSheet, View } from 'react-native'
-import { Icon, Text, useTheme } from 'react-native-paper'
+import { Icon, Text, TouchableRipple, useTheme } from 'react-native-paper'
 
-import type { ChainNode } from '@/lib/player/playbackStatus'
+import type { ChainItem, ChainNode } from '@/lib/player/playbackStatus'
 
 import { TONE_BADGE, toneColors } from './tone'
 
@@ -10,8 +10,15 @@ const ICON_BOX = 40
 /**
  * 来源 → 解码 → 处理 → 输出 → 设备，竖排成一条路径。
  * 每一环按它对声音做了什么着色，出问题的那一环一眼能看到。
+ * 处理环节的分项（响度均衡、均衡器、倍速）各占一行，点击交给 onItemPress。
  */
-export default function SignalChain({ nodes }: { nodes: ChainNode[] }) {
+export default function SignalChain({
+	nodes,
+	onItemPress,
+}: {
+	nodes: ChainNode[]
+	onItemPress?: (item: ChainItem) => void
+}) {
 	const theme = useTheme()
 	const { colors } = theme
 
@@ -26,7 +33,8 @@ export default function SignalChain({ nodes }: { nodes: ChainNode[] }) {
 					<View
 						key={node.key}
 						style={styles.node}
-						accessible
+						// 有分项时每一行要能单独点击，不能把整环合成一个无障碍元素
+						accessible={!node.items}
 						accessibilityLabel={[
 							node.name,
 							node.main,
@@ -81,13 +89,26 @@ export default function SignalChain({ nodes }: { nodes: ChainNode[] }) {
 									</Text>
 								) : null}
 							</View>
-							<Text
-								variant='titleMedium'
-								style={styles.main}
-								selectable
-							>
-								{node.main}
-							</Text>
+							{node.items ? (
+								<View style={styles.items}>
+									{node.items.map((item) => (
+										<ChainItemRow
+											key={item.key}
+											item={item}
+											activeColor={tone.fg}
+											onPress={onItemPress}
+										/>
+									))}
+								</View>
+							) : (
+								<Text
+									variant='titleMedium'
+									style={styles.main}
+									selectable
+								>
+									{node.main}
+								</Text>
+							)}
 							{node.sub.length > 0 ? (
 								<Text
 									variant='bodySmall'
@@ -101,6 +122,53 @@ export default function SignalChain({ nodes }: { nodes: ChainNode[] }) {
 				)
 			})}
 		</View>
+	)
+}
+
+function ChainItemRow({
+	item,
+	activeColor,
+	onPress,
+}: {
+	item: ChainItem
+	activeColor: string
+	onPress?: (item: ChainItem) => void
+}) {
+	const { colors } = useTheme()
+
+	return (
+		<TouchableRipple
+			style={styles.item}
+			borderless
+			onPress={onPress ? () => onPress(item) : undefined}
+			accessibilityRole='button'
+			accessibilityLabel={`${item.label}，${item.value}`}
+			accessibilityHint={`打开${item.label}设置`}
+		>
+			<View style={styles.itemContent}>
+				<Text
+					variant='bodyLarge'
+					style={styles.itemLabel}
+				>
+					{item.label}
+				</Text>
+				<Text
+					variant='bodyMedium'
+					numberOfLines={1}
+					style={[
+						styles.itemValue,
+						{ color: item.active ? activeColor : colors.onSurfaceVariant },
+					]}
+				>
+					{item.value}
+				</Text>
+				<Icon
+					source='chevron-right'
+					size={20}
+					color={colors.onSurfaceVariant}
+				/>
+			</View>
+		</TouchableRipple>
 	)
 }
 
@@ -145,6 +213,30 @@ const styles = StyleSheet.create({
 	},
 	main: {
 		marginTop: 2,
+		fontVariant: ['tabular-nums'],
+	},
+	items: {
+		marginTop: 4,
+		// 让点击区域向右伸到卡片边缘附近，文字仍和其他环节左对齐
+		marginLeft: -8,
+	},
+	item: {
+		borderRadius: 12,
+	},
+	itemContent: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 8,
+		minHeight: 44,
+		paddingLeft: 8,
+		paddingRight: 4,
+	},
+	itemLabel: {
+		flexShrink: 0,
+	},
+	itemValue: {
+		flex: 1,
+		textAlign: 'right',
 		fontVariant: ['tabular-nums'],
 	},
 	sub: {
