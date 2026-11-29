@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
@@ -16,6 +17,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -41,6 +43,8 @@ import expo.modules.orpheus.manager.AudioQualityInfo
 import expo.modules.orpheus.manager.AudioQualityStore
 import expo.modules.orpheus.manager.DolbySupport
 import expo.modules.orpheus.manager.DownloadQualityStore
+import expo.modules.orpheus.manager.EqualizerAudioProcessor
+import expo.modules.orpheus.manager.EqualizerConfigHolder
 import expo.modules.orpheus.manager.FloatingLyricsManager
 import expo.modules.orpheus.manager.LyricsConsumer
 import expo.modules.orpheus.manager.LyriconBackend
@@ -129,6 +133,10 @@ class OrpheusMusicService : MediaLibraryService() {
 
     companion object {
         private const val RESUME_SAVE_INTERVAL_MS = 5000L
+        private const val STREAM_MISMATCH_RECOVERY_COOLDOWN_MS = 60_000L
+
+        private inline fun <reified T : Throwable> Throwable.hasCause(): Boolean =
+            generateSequence(this) { it.cause }.take(16).any { it is T }
 
         var instance: OrpheusMusicService? = null
             private set(value) {
@@ -197,6 +205,7 @@ class OrpheusMusicService : MediaLibraryService() {
         NativeLog.info(LogTags.SERVICE, "player.service.created")
 
         GeneralStorage.initialize(this)
+        GeneralStorage.restoreEqualizerConfigToHolder()
         AudioQualityStore.init(applicationContext)
         DownloadQualityStore.init(applicationContext)
         DolbySupport.init(applicationContext)
@@ -321,10 +330,11 @@ class OrpheusMusicService : MediaLibraryService() {
                 this.enableAudioOutputPlaybackParams = enableAudioOutputPlaybackParams
                 // 响度均衡在 audioProcessorChain 里做，开启 float 输出会绕过这条链，见 LoudnessGainProcessor
                 val loudnessProcessor = LoudnessGainProcessor(loudnessTracker)
+                val equalizerProcessor = EqualizerAudioProcessor(EqualizerConfigHolder)
                 val audioSink = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
-                    .setAudioProcessors(arrayOf(loudnessProcessor))
+                    .setAudioProcessors(arrayOf<AudioProcessor>(loudnessProcessor, equalizerProcessor))
                     .build()
                 // 包一层，让频谱可以直接拿到播放器自己的 PCM
                 return SpectrumCaptureAudioSink(LoudnessAudioSink(audioSink, loudnessProcessor))
@@ -571,6 +581,52 @@ class OrpheusMusicService : MediaLibraryService() {
             next.takeIf { it != C.INDEX_UNSET }
                 ?.let { player.getMediaItemAt(it).localConfiguration?.uri?.toString() },
         )
+    }
+
+    /** 每首歌最近一次因流对不上而自动重载的时间，防止缓存以外的原因导致反复重载 */
+    private val streamMismatchRecoveredAt = HashMap<String, Long>()
+
+    /**
+     * 这个播放错误会不会被自动恢复：续读时取到的流和已缓存的不一致，重试几次仍然如此，
+     * 说明这首歌现在只能拿到另一条流，此时清掉它的播放缓存，从原位置用新的流重新加载
+     */
+    fun isRecoverableCacheError(error: androidx.media3.common.PlaybackException): Boolean {
+        if (!error.hasCause<DownloadUtil.StreamMismatchException>()) return false
+        val uri = player?.currentMediaItem?.localConfiguration?.uri?.toString() ?: return false
+        return canRecoverFromStreamMismatch(uri)
+    }
+
+    /** 只处理在线播放的 B 站音轨：播放下载文件时不会重新取流 */
+    private fun canRecoverFromStreamMismatch(uriString: String): Boolean {
+        val uri = uriString.toUri()
+        if (uri.scheme != "orpheus" || uri.host != "bilibili") return false
+        if (DownloadUtil.pinnedPlaybackSourceIsDownloadOf(uriString) == true) return false
+        val last = streamMismatchRecoveredAt[uriString] ?: return true
+        return SystemClock.elapsedRealtime() - last > STREAM_MISMATCH_RECOVERY_COOLDOWN_MS
+    }
+
+    /** 清掉当前曲目的播放缓存并从原位置重新加载 */
+    private fun recoverFromStreamMismatch(uriString: String, error: Throwable) {
+        val player = player ?: return
+        if (player.currentMediaItem?.localConfiguration?.uri?.toString() != uriString) return
+        if (!canRecoverFromStreamMismatch(uriString)) return
+        streamMismatchRecoveredAt[uriString] = SystemClock.elapsedRealtime()
+        // 先停掉播放器，释放还持有这个缓存 key 的数据源，再删缓存
+        val index = player.currentMediaItemIndex
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = player.playWhenReady
+        audioDebugTracker?.invalidateInputFormat()
+        player.stop()
+        val cacheKey = DownloadUtil.purgePlaybackCache(this, uriString)
+        NativeLog.warning(
+            LogTags.STREAM,
+            "stream.cache.mismatch_purged",
+            mapOf("stream.cache_key" to cacheKey),
+            error,
+        )
+        player.seekTo(index, position)
+        player.prepare()
+        if (wasPlaying) player.play()
     }
 
     @OptIn(UnstableApi::class)
@@ -1006,7 +1062,14 @@ class OrpheusMusicService : MediaLibraryService() {
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                PlaybackTracer.onPlayerError(error.errorCodeName, error)
+                // 能自动恢复的不算失败：起播事务留着，等恢复后的播放结果来结束
+                if (!isRecoverableCacheError(error)) {
+                    PlaybackTracer.onPlayerError(error.errorCodeName, error)
+                    return
+                }
+                // 放到下一轮再处理，其他监听（ExpoOrpheusModule）还要用重载前的状态判断要不要报给 JS
+                val uri = player?.currentMediaItem?.localConfiguration?.uri?.toString()
+                if (uri != null) serviceHandler.post { recoverFromStreamMismatch(uri, error) }
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
