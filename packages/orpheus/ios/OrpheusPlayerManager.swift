@@ -625,6 +625,9 @@ class OrpheusPlayerManager: NSObject {
         
         let urlString = track.url
         let quality = GeneralStorage.shared.preferredAudioQuality
+        // An open quality panel still shows the previous track. This one's quality is unknown until
+        // its item is ready, and reported then; a repeat replays the same item and keeps it.
+        onAudioQualityChanged?(AudioQualityInfo(preferredQuality: quality, actualKind: .unknown))
 
         // Check for local download first
         if let localUrl = OrpheusDownloadManager.shared.getDownloadedFileUrl(id: track.id) {

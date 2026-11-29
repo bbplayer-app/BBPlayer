@@ -783,13 +783,27 @@ test("the panel reads a stream only once AVPlayer has accepted it") {
                                                             availableQualities: [.high, .hires])))
     pump()
     check(f.manager.getCurrentAudioQuality()?.actualKind == .unknown, "still unknown before the item is ready")
-    check(reported.isEmpty, "nothing reported before the item is ready")
+    check(reported.map(\.actualKind) == [.unknown], "only the track start's unknown before the item is ready")
     f.player.becomeReady(duration: 200)
     pump()
     check(f.manager.getCurrentAudioQuality()?.actualKind == .hires, "Hi-Res once ready")
-    check(reported.map(\.actualKind) == [.hires], "reported once, when ready")
+    check(reported.map(\.actualKind) == [.unknown, .hires], "Hi-Res reported once, when ready")
     GeneralStorage.shared.preferredAudioQuality = .low
     check(f.manager.getCurrentAudioQuality()?.preferredQuality == .hires, "the playing track keeps the choice it was loaded with")
+}
+
+test("a track change tells the panel the quality is unknown until the new track is ready") {
+    let f = playingA()
+    var reported: [AudioQualityInfo] = []
+    f.manager.onAudioQualityChanged = { reported.append($0) }
+    f.manager.playNext()
+    check(reported.map(\.actualKind) == [.unknown], "A's quality must not stand for B's")
+    check(f.manager.getCurrentAudioQuality()?.actualKind == .unknown, "and reading it says the same")
+    BilibiliApi.shared.answerStream(.failure(offline))
+    pump()
+    check(reported.map(\.actualKind) == [.unknown], "a failed lookup leaves it unknown, not A's")
+    f.manager.seek(to: 0)
+    check(reported.count == 1, "nothing else reports it meanwhile")
 }
 
 test("the MP4 fallback keeps the choice the track was loaded with") {
