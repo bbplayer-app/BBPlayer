@@ -219,11 +219,11 @@ export default function GeneralSettingsPage() {
 					/>
 				</View>
 				<View style={styles.settingRow}>
-					<Text>音频调试</Text>
+					<Text>播放状态</Text>
 					<IconButton
 						icon='waveform'
 						size={20}
-						onPress={() => router.navigate('/audio-debug')}
+						onPress={() => router.navigate('/playback-status')}
 					/>
 				</View>
 			</ScrollView>

@@ -351,7 +351,7 @@ function RootLayout() {
 							/>
 
 							<Stack.Screen
-								name='audio-debug'
+								name='playback-status'
 								options={{ headerShown: false }}
 							/>
 
