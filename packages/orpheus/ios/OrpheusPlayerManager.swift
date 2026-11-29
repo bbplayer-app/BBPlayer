@@ -57,6 +57,8 @@ class OrpheusPlayerManager: NSObject {
     private var qualitySwitch: UUID?
     /// Answers the reload that started `qualitySwitch` once its outcome is known.
     private var qualitySwitchCompletion: ((QualityReloadResult) -> Void)?
+    /// Set while `qualitySwitchCompletion` waits on the entry's lookup rather than on a quality switch.
+    private var reloadAwaitsLookup = false
     /// One failure can arrive as both a failed status and a failure to play to the end.
     private weak var failedItem: AVPlayerItem?
 
@@ -242,6 +244,8 @@ class OrpheusPlayerManager: NSObject {
             self?.failedItem = nil
         }
         endTransitionTask()
+        // A reload that restarted this lookup has its answer now.
+        answerReloadLookup((false, "failed"))
     }
 
     /// These notifications can arrive on any thread, and other players in the app post them too.
@@ -693,12 +697,17 @@ class OrpheusPlayerManager: NSObject {
 
     /// `lookupQuality` is what the stream is chosen by when it differs from `quality`, the choice
     /// the entry keeps: after a Hi-Res or Dolby stream failed, a lower one is asked for instead.
+    /// Such a step-down sets `thenMp4`: when it finds nothing, the MP4 is tried before giving up.
     private func fetchBilibiliPlayUrl(bvid: String, cid: String, trackId: String, startPosition: Double? = nil, audioOnly: Bool = true,
-                                      quality: AudioQualityPreference, lookupQuality: AudioQualityPreference? = nil) {
+                                      quality: AudioQualityPreference, lookupQuality: AudioQualityPreference? = nil, thenMp4: Bool = false) {
         let lookupQuality = lookupQuality ?? quality
         // The spectrum tap needs a real audio track, which an HLS asset doesn't expose.
         let forSpectrum = audioOnly && GeneralStorage.shared.isSpectrumVisualizerEnabled
         let lookup = beginLookup()
+        // A step-down asked for as audio is the MP4 already while the spectrum is on.
+        let mp4Next: (() -> Void)? = thenMp4 && audioOnly && !forSpectrum ? { [weak self] in
+            self?.fetchBilibiliPlayUrl(bvid: bvid, cid: cid, trackId: trackId, startPosition: startPosition, audioOnly: false, quality: quality)
+        } : nil
         BilibiliApi.shared.getPlayStream(bvid: bvid, cid: cid, audioOnly: audioOnly && !forSpectrum, quality: lookupQuality) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, self.pendingLookup == lookup else { return }
@@ -706,6 +715,10 @@ class OrpheusPlayerManager: NSObject {
                 switch result {
                 case .success(let stream):
                     guard let url = stream.urls.first else {
+                        if let mp4Next = mp4Next {
+                            mp4Next()
+                            return
+                        }
                         self.failLoad("AudioStreamError: no playable stream")
                         return
                     }
@@ -714,8 +727,13 @@ class OrpheusPlayerManager: NSObject {
                     self.loadResolvedStream(stream, url: url, source: BilibiliSource(bvid: bvid, cid: cid), trackId: trackId,
                                             startPosition: startPosition, audioOnly: audioOnly, forSpectrum: forSpectrum, quality: quality,
                                             lookupQuality: lookupQuality)
+                    self.answerReloadLookup((true, "reloaded"))
                 case .failure(let error):
-
+                    if let mp4Next = mp4Next {
+                        NSLog("[OrpheusPlayer] the step-down lookup failed, trying the MP4: %@", Self.describe(error))
+                        mp4Next()
+                        return
+                    }
                     self.failLoad(Self.describe(error))
                 }
             }
@@ -749,7 +767,7 @@ class OrpheusPlayerManager: NSObject {
         let fallback: ((Double?) -> Void)? = stream.segmentBase == nil ? nil : { [weak self] position in
             if let lowerQuality = lowerQuality {
                 self?.fetchBilibiliPlayUrl(bvid: source.bvid, cid: source.cid, trackId: trackId, startPosition: position, audioOnly: true, quality: quality,
-                                           lookupQuality: lowerQuality)
+                                           lookupQuality: lowerQuality, thenMp4: true)
             } else {
                 self?.fetchBilibiliPlayUrl(bvid: source.bvid, cid: source.cid, trackId: trackId, startPosition: position, audioOnly: false, quality: quality)
             }
@@ -1003,26 +1021,32 @@ class OrpheusPlayerManager: NSObject {
         if OrpheusDownloadManager.shared.getDownloadedFileUrl(id: track.id) != nil {
             return (false, "downloaded")
         }
-        // With the spectrum on, what plays is its MP4, which comes in one quality, or soon will be:
-        // a lookup on its way and a move under way end there too, and so does a track not loaded
-        // yet. Only an HLS item the move couldn't replace switches, and moves to the MP4 again after.
-        let hlsDespiteSpectrum = loadedTrackId == track.id && pendingLookup == nil && tapSwitch == nil && currentLoad?.segmentBase != nil
+        let loadedSource = loadedTrackId == track.id && player.currentItem != nil ? currentLoad?.source : nil
+        // Nothing of this track is loaded and no lookup is on its way, as in a restored session before
+        // its first play or after a failed lookup. Play looks it up with the new choice, spectrum or not.
+        if pendingLookup == nil, loadedSource == nil {
+            return (false, "not_loaded")
+        }
+        // With the spectrum on, what plays is its MP4, which comes in one quality, or soon will be: a
+        // lookup on its way and a move under way end there too. Only an HLS item the move couldn't
+        // replace switches, and moves to the MP4 again after.
+        let hlsDespiteSpectrum = pendingLookup == nil && tapSwitch == nil && currentLoad?.segmentBase != nil
         if GeneralStorage.shared.isSpectrumVisualizerEnabled, !hlsDespiteSpectrum {
             return (false, "spectrum")
         }
         let quality = GeneralStorage.shared.preferredAudioQuality
-        // A lookup on its way for this entry, its first or one after a failure, is made again
-        // with the new choice. A quality switch still waiting would land the earlier choice.
+        // A lookup on its way for this entry, its first or one after a failure, is made again with the
+        // new choice, and the reload is answered once that lookup lands. A quality switch still waiting
+        // would land the earlier choice. The answer is set up first: an invalid URL fails at once.
         if pendingLookup != nil {
             cancelQualitySwitch()
+            qualitySwitchCompletion = completion
+            reloadAwaitsLookup = true
             resolveAndPlayBilibili(url: track.url, trackId: track.id, startPosition: pendingStartPosition, quality: quality)
-            return (true, "reloaded")
+            return (true, "switching")
         }
-        // Nothing of this track is loaded, as in a restored session before its first play or after
-        // a failed lookup. Play looks it up, with the new choice.
-        guard loadedTrackId == track.id, let source = currentLoad?.source, player.currentItem != nil else { return (false, "not_loaded") }
         // A queue that has ended replays its last item as it is, so the choice applies from the next track.
-        guard !loadedTrackFinished else { return (false, "no_track") }
+        guard !loadedTrackFinished, let source = loadedSource else { return (false, "no_track") }
         startQualitySwitch(trackId: track.id, source: source, quality: quality, completion: completion)
         return (true, "switching")
     }
@@ -1035,9 +1059,17 @@ class OrpheusPlayerManager: NSObject {
     }
 
     private func finishQualitySwitch(_ result: QualityReloadResult) {
+        reloadAwaitsLookup = false
         let completion = qualitySwitchCompletion
         qualitySwitchCompletion = nil
         completion?(result)
+    }
+
+    /// Answers a reload that restarted the entry's lookup, once that lookup has loaded its stream or
+    /// failed. A quality switch's own answer is left alone: lookups landing meanwhile aren't its own.
+    private func answerReloadLookup(_ result: QualityReloadResult) {
+        guard reloadAwaitsLookup else { return }
+        finishQualitySwitch(result)
     }
 
     /// A move to the MP4 that the spectrum asked for during a quality reload waits for the

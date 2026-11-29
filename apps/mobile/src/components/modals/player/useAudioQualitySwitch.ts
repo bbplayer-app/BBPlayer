@@ -6,6 +6,7 @@ import type {
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
+	createAudioQualityReadVersion,
 	formatActualAudioQuality,
 	formatAudioQualityLabel,
 	resolveAudioQualityEventOutcome,
@@ -62,6 +63,9 @@ export function useAudioQualitySwitch({
 	const switchTimerRef = useRef<PendingSwitchTimer | null>(null)
 
 	const pendingRef = useRef<AudioQualityPreference | null>(null)
+	// 每次切换领一个版本号。前一次切换超时放开后又发起新的，前一次的结果迟到时只能丢掉，
+	// 不然会把新切换的计时和等待状态一起清掉
+	const [switchVersion] = useState(createAudioQualityReadVersion)
 
 	const clearPendingSwitch = useCallback(() => {
 		switchTimerRef.current?.settle()
@@ -168,6 +172,8 @@ export function useAudioQualitySwitch({
 			return
 		}
 
+		const switchToken = switchVersion.begin()
+
 		switchingRef.current = true
 		enterPendingSwitch(next)
 
@@ -187,6 +193,10 @@ export function useAudioQualitySwitch({
 		try {
 			const result = await Orpheus.reloadCurrentTrackForQualityChange()
 
+			if (!switchVersion.isCurrent(switchToken)) {
+				return
+			}
+
 			if (result.reloaded) {
 				// 新的流已经换上，从现在起给它确认的时间；事件先到、切换已结束时 restart 什么也不做
 				switchTimerRef.current?.restart(QUALITY_CONFIRM_TIMEOUT_MS)
@@ -205,13 +215,22 @@ export function useAudioQualitySwitch({
 			} else if (result.reason === 'spectrum') {
 				showQualityMessage(QUALITY_MESSAGES.setDefaultSpectrum(label))
 			} else if (result.reason === 'not_loaded') {
-				showQualityMessage(QUALITY_MESSAGES.setDefaultNotLoaded(label))
+				showQualityMessage(
+					QUALITY_MESSAGES.setDefaultNotLoaded(
+						label,
+						Orpheus.isSpectrumVisualizerEnabled,
+					),
+				)
 			} else {
 				toast.error(QUALITY_MESSAGES.switchFailed.message, {
 					description: QUALITY_MESSAGES.switchFailed.description,
 				})
 			}
 		} catch (error) {
+			if (!switchVersion.isCurrent(switchToken)) {
+				return
+			}
+
 			clearPendingSwitch()
 			toastAndLogError(
 				QUALITY_MESSAGES.switchFailed.message,
