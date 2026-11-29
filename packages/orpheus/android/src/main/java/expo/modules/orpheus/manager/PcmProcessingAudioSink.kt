@@ -219,12 +219,12 @@ class PcmOutputLimiter : BaseAudioProcessor() {
             for (i in 0 until channels) {
                 frame[i] = inputBuffer.getFloat().let { if (it.isFinite()) it else 0f }
             }
+            // 延迟帧不管限制器开没开都要消耗掉，否则播放中途打开限制器时会跳过可听帧
+            val ignorePeak = framesToIgnore > 0
+            if (ignorePeak) framesToIgnore--
             val gain = when {
                 !limiting -> 1f
-                framesToIgnore > 0 -> {
-                    framesToIgnore--
-                    limiterGain
-                }
+                ignorePeak -> limiterGain
                 else -> {
                     var peak = 0f
                     for (i in peakChannelsForFormat) peak = max(peak, abs(frame[i]))
