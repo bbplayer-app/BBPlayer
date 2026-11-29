@@ -188,6 +188,8 @@ function useCurrentAudioQuality(trackKey: string | undefined) {
 
 	useEffect(() => {
 		let disposed = false
+		// 事件比初始读取更新，收到过事件就不再用初始读取的结果覆盖
+		let receivedEvent = false
 
 		setInfo(null)
 
@@ -198,7 +200,7 @@ function useCurrentAudioQuality(trackKey: string | undefined) {
 			try {
 				const result = await Orpheus.getCurrentAudioQuality()
 
-				if (!disposed) setInfo(result)
+				if (!disposed && !receivedEvent) setInfo(result)
 			} catch {
 				// 忽略，音质标题会退回显示编码名
 			}
@@ -209,6 +211,7 @@ function useCurrentAudioQuality(trackKey: string | undefined) {
 		const subscription = Orpheus.addListener(
 			'onAudioQualityChanged',
 			(next) => {
+				receivedEvent = true
 				setInfo(next)
 			},
 		)

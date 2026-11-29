@@ -318,7 +318,12 @@ export function buildPlaybackStatus(
 	const bufferedAheadMs =
 		bufferedAheadSec === null ? null : Math.round(bufferedAheadSec * 1000)
 
+	const host = get('播放状态', '来源主机')
+	const isLocalFile = host === 'file' || host === 'content'
+
+	// 本地文件不走网络，带宽估计是上一次联网留下的旧值，不能拿来比
 	const networkTooSlow =
+		!isLocalFile &&
 		!isFullyCached &&
 		bandwidthBps !== null &&
 		bitrateBps !== null &&
@@ -327,8 +332,6 @@ export function buildPlaybackStatus(
 			(bufferedAheadMs !== null && bufferedAheadMs < LOW_BUFFER_MS))
 
 	// 来源
-	const host = get('播放状态', '来源主机')
-	const isLocalFile = host === 'file' || host === 'content'
 	const downloaded = get('网络', '已完成加载 / 累计下载')?.split(' / ')[1]
 	const activeLoads = get('网络', '进行中的加载')
 	const sourceSub: string[] = []

@@ -178,7 +178,7 @@ export default function HealthTiles({
 						color: problemCount > 0 ? errColor : colors.onSurfaceVariant,
 					}}
 				>
-					{problemCount > 0 ? '见上方提示' : '一切正常'}
+					{problemCount > 0 ? '累计记录' : '一切正常'}
 				</Text>
 			</Tile>
 		</View>
