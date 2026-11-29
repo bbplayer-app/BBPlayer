@@ -1,17 +1,13 @@
-import {
-	Orpheus,
-	PlaybackState,
-	useIsPlaying,
-	usePlaybackState,
-} from '@bbplayer/orpheus'
+import { Orpheus } from '@bbplayer/orpheus'
 import LottieView, { type AnimationObject } from 'lottie-react-native'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Touchable } from 'react-native-gesture-handler'
 import { useTheme } from 'react-native-paper'
 
 import ActivityIndicator from '@/components/common/ActivityIndicator'
 import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
+import useStablePlaybackIndicator from '@/hooks/player/useStablePlaybackIndicator'
 import useTrackDuration from '@/hooks/player/useTrackProgress'
 import { seekWithinTrack } from '@/lib/player/seek'
 import { toastAndLogError } from '@/utils/error-handling'
@@ -49,68 +45,17 @@ export function MainPlaybackControls({
 	podcast = false,
 }: MainPlaybackControlsProps) {
 	const { colors } = useTheme()
-	const isPlaying = useIsPlaying()
-	const state = usePlaybackState()
 
-	// 对 isPlaying 状态添加防抖，避免 seek 时短暂闪烁图标
-	const [debouncedIsPlaying, setDebouncedIsPlaying] = useState(isPlaying)
-	const [debouncedBuffering, setDebouncedBuffering] = useState(false)
-	const playingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-	const bufferingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+	const {
+		isPlaying: debouncedIsPlaying,
+		isBuffering: debouncedBuffering,
+		setIsPlaying: setDebouncedIsPlaying,
+	} = useStablePlaybackIndicator()
 
 	const prevLottieRef = useRef<LottieView>(null)
 	const nextLottieRef = useRef<LottieView>(null)
 	const playPauseLottieRef = useRef<LottieView>(null)
 	const isFirstMount = useRef(true)
-
-	useEffect(() => {
-		if (state === PlaybackState.BUFFERING) {
-			if (bufferingTimeoutRef.current) {
-				clearTimeout(bufferingTimeoutRef.current)
-				bufferingTimeoutRef.current = null
-			}
-
-			bufferingTimeoutRef.current = setTimeout(() => {
-				setDebouncedBuffering(true)
-			}, 300)
-		} else {
-			if (bufferingTimeoutRef.current) {
-				clearTimeout(bufferingTimeoutRef.current)
-				bufferingTimeoutRef.current = null
-			}
-
-			setDebouncedBuffering(false)
-		}
-
-		return () => {
-			if (bufferingTimeoutRef.current) {
-				clearTimeout(bufferingTimeoutRef.current)
-			}
-		}
-	}, [state])
-
-	useEffect(() => {
-		if (playingTimeoutRef.current) {
-			clearTimeout(playingTimeoutRef.current)
-			playingTimeoutRef.current = null
-		}
-
-		if (isPlaying) {
-			// 播放状态立即更新
-			setDebouncedIsPlaying(true)
-		} else {
-			// 暂停状态延迟更新，避免 seek 时短暂闪烁
-			playingTimeoutRef.current = setTimeout(() => {
-				setDebouncedIsPlaying(false)
-			}, 200)
-		}
-
-		return () => {
-			if (playingTimeoutRef.current) {
-				clearTimeout(playingTimeoutRef.current)
-			}
-		}
-	}, [isPlaying])
 
 	useEffect(() => {
 		if (isFirstMount.current) {

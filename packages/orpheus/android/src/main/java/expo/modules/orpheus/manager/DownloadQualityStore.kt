@@ -62,6 +62,7 @@ object DownloadQualityStore {
         put("bandwidth", info.bandwidth ?: JSONObject.NULL)
         put("isFallback", info.isFallback)
         put("availableQualities", JSONArray(info.availableQualities))
+        put("qualityBandwidths", JSONObject(info.qualityBandwidths))
     }.toString()
 
     private fun decode(json: String): AudioQualityInfo? = runCatching {
@@ -77,6 +78,7 @@ object DownloadQualityStore {
             availableQualities = raw.optJSONArray("availableQualities")?.let { array ->
                 (0 until array.length()).mapNotNull { index -> array.optString(index).takeIf { it.isNotBlank() } }
             }.orEmpty(),
+            qualityBandwidths = decodeQualityBandwidths(raw.optJSONObject("qualityBandwidths")),
         )
     }.getOrNull()
 }

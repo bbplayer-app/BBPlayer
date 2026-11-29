@@ -35,9 +35,11 @@ import SignalChain from '@/components/playback-status/SignalChain'
 import { toneColors } from '@/components/playback-status/tone'
 import { formatActualAudioQuality } from '@/constants/audioQuality'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import { useModalStore } from '@/hooks/stores/useModalStore'
 import { MAX_WIDTH } from '@/hooks/ui/useResponsiveLayout'
 import {
 	buildPlaybackStatus,
+	type ChainItem,
 	type DismissedAlerts,
 	isAlertDismissed,
 	type PlaybackStateKind,
@@ -556,6 +558,25 @@ export default function PlaybackStatusScreen() {
 		)
 	}, [sections, track])
 
+	const openModal = useModalStore((state) => state.open)
+
+	const openChainItem = useCallback(
+		(item: ChainItem) => {
+			switch (item.key) {
+				case 'loudness':
+					router.push('/settings/playback')
+					break
+				case 'equalizer':
+					router.push('/settings/equalizer')
+					break
+				case 'speed':
+					openModal('PlaybackSpeed', undefined)
+					break
+			}
+		},
+		[router, openModal],
+	)
+
 	const hasTrack = track !== null && track !== undefined
 	const isUnsupported = loaded && !error && sections.length === 0
 
@@ -705,7 +726,10 @@ export default function PlaybackStatusScreen() {
 				/>
 
 				<SectionTitle>信号路径</SectionTitle>
-				<SignalChain nodes={status.chain} />
+				<SignalChain
+					nodes={status.chain}
+					onItemPress={openChainItem}
+				/>
 
 				<SectionTitle>运行状况</SectionTitle>
 				<HealthTiles

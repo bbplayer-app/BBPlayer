@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
 	createAudioQualityReadVersion,
+	estimateAudioQualitySizes,
 	formatActualAudioQuality,
 	formatAudioQualityLabel,
 	getAudioQualityAccessHint,
@@ -641,5 +642,58 @@ test('resolveAudioQualityEventOutcome 结果未确认时返回 awaiting，保留
 			'hires',
 		),
 		'fallback',
+	)
+})
+
+test('estimateAudioQualitySizes：按码率和时长估算每档大小', () => {
+	const sizes = estimateAudioQualitySizes({
+		info: {
+			preferredQuality: 'high',
+			actualKind: 'normal',
+			actualStreamId: 30280,
+			codecs: 'mp4a.40.2',
+			bandwidth: 192000,
+			isFallback: false,
+			isFromDownloadCache: false,
+			qualityBandwidths: { standard: 128000, high: 192000, hires: 900000 },
+		},
+		durationSeconds: 240,
+	})
+
+	assert.deepEqual(sizes, {
+		standard: '约 3.7 MB · 128 kbps',
+		high: '约 5.5 MB · 192 kbps',
+		hires: '约 25.7 MB · 900 kbps',
+	})
+})
+
+test('estimateAudioQualitySizes：已下载、没时长、没数据', () => {
+	const base = {
+		preferredQuality: 'high',
+		actualKind: 'normal',
+		actualStreamId: 30280,
+		codecs: null,
+		bandwidth: null,
+		isFallback: false,
+		qualityBandwidths: { high: 192000 },
+	}
+
+	assert.deepEqual(
+		estimateAudioQualitySizes({
+			info: { ...base, isFromDownloadCache: true },
+			durationSeconds: 240,
+		}),
+		{},
+	)
+	assert.deepEqual(
+		estimateAudioQualitySizes({
+			info: { ...base, isFromDownloadCache: false },
+			durationSeconds: 0,
+		}),
+		{ high: '192 kbps' },
+	)
+	assert.deepEqual(
+		estimateAudioQualitySizes({ info: null, durationSeconds: 240 }),
+		{},
 	)
 })

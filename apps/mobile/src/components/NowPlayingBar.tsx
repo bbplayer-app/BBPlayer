@@ -1,10 +1,4 @@
-import {
-	Orpheus,
-	PlaybackState,
-	useAdjacentTracks,
-	useIsPlaying,
-	usePlaybackState,
-} from '@bbplayer/orpheus'
+import { Orpheus, useAdjacentTracks } from '@bbplayer/orpheus'
 import { useValue } from '@legendapp/state/react'
 import { Image } from 'expo-image'
 import { useRouter, useSegments } from 'expo-router'
@@ -39,6 +33,7 @@ import { scheduleOnRN } from 'react-native-worklets'
 
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import useSmoothProgress from '@/hooks/player/useSmoothProgress'
+import useStablePlaybackIndicator from '@/hooks/player/useStablePlaybackIndicator'
 import {
 	nowPlayingBarStore$,
 	shouldHideNowPlayingBar,
@@ -113,11 +108,11 @@ const resolveBarCover = (
 	return Platform.OS === 'ios' ? resolveBilibiliImageUrl(cover, 200) : cover
 }
 
-const playPause = async () => {
+// 按显示的图标决定操作：短暂缓冲时原生 isPlaying 会变成 false，但图标仍是暂停，点了应该暂停
+const playPause = async (showingPause: boolean) => {
 	void Haptics.performHaptics(Haptics.AndroidHaptics.Context_Click)
-	const isPlaying = await Orpheus.getIsPlaying()
 
-	if (isPlaying) {
+	if (showingPause) {
 		void Orpheus.pause()
 	} else {
 		await Orpheus.play()
@@ -142,8 +137,7 @@ function NowPlayingBar() {
 
 const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 	const { colors } = useTheme()
-	const isPlaying = useIsPlaying()
-	const state = usePlaybackState()
+	const { isPlaying, isBuffering } = useStablePlaybackIndicator()
 	const currentTrack = useCurrentTrack()
 	const router = useRouter()
 	const insets = useSafeAreaInsets()
@@ -462,9 +456,9 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 								<Touchable
 									testID='now-playing-play-pause'
 									style={styles.nowPlayingBarControlButton}
-									onPress={() => playPause()}
+									onPress={() => playPause(isPlaying)}
 								>
-									{state === PlaybackState.BUFFERING ? (
+									{isBuffering ? (
 										<ActivityIndicator size='small' />
 									) : (
 										<Icon

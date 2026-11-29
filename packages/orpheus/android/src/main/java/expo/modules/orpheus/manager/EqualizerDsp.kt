@@ -195,8 +195,10 @@ class EqualizerDsp(
             for (channel in 0 until channelCount) {
                 val raw = src.getFloat().toDouble()
                 val sample = if (raw.isFinite()) raw else 0.0
-                val processed = softLimit(filterBands(sample * preamp, channel))
-                dst.putFloat(processed.toFloat())
+                // 浮点输出允许超过满刻度，由 PcmProcessingAudioSink 链尾的限制器统一处理，
+                // 不在这里逐个采样削波
+                val processed = filterBands(sample * preamp, channel)
+                dst.putFloat(if (processed.isFinite()) processed.toFloat() else 0f)
             }
         }
         commitPositions(input, output, src, dst)

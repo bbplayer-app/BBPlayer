@@ -464,3 +464,46 @@ export function resolveSelectedAudioQualityPreference(
 
 	return selected.value
 }
+
+function formatMegabytes(bytes: number): string {
+	const mb = bytes / (1024 * 1024)
+
+	return mb >= 100 ? mb.toFixed(0) : mb.toFixed(1)
+}
+
+/**
+ * 按 B 站标注的平均码率 × 时长估算每档大小，例如「约 6.2 MB · 192 kbps」。
+ * 没有时长时只给码率
+ */
+export function estimateAudioQualitySizes(params: {
+	info: AudioQualityInfo | null
+	durationSeconds: number
+}): Partial<Record<AudioQualityPreference, string>> {
+	const { info, durationSeconds } = params
+
+	const result: Partial<Record<AudioQualityPreference, string>> = {}
+
+	if (info === null || info.isFromDownloadCache) {
+		return result
+	}
+
+	const bandwidths = info.qualityBandwidths ?? {}
+
+	for (const { value: preference } of AUDIO_QUALITY_OPTIONS) {
+		const bandwidth = bandwidths[preference]
+
+		if (bandwidth === undefined || bandwidth <= 0) continue
+
+		const kbps = Math.round(bandwidth / 1000)
+
+		if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+			result[preference] = `${kbps} kbps`
+			continue
+		}
+
+		const bytes = (bandwidth * durationSeconds) / 8
+		result[preference] = `约 ${formatMegabytes(bytes)} MB · ${kbps} kbps`
+	}
+
+	return result
+}

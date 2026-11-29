@@ -20,6 +20,8 @@ export interface AudioQualityOptionListProps {
 	notices?: Partial<
 		Record<AudioQualityPreference, { disabled: boolean; text: string }>
 	>
+	/** 这首歌每档的预估大小，没有数据的档位不显示 */
+	sizes?: Partial<Record<AudioQualityPreference, string>>
 }
 
 export function AudioQualityOptionList({
@@ -28,6 +30,7 @@ export function AudioQualityOptionList({
 	onSelect,
 	accessHint,
 	notices,
+	sizes,
 }: AudioQualityOptionListProps) {
 	const colors = useTheme().colors
 
@@ -62,6 +65,7 @@ export function AudioQualityOptionList({
 					const isSelected = option.value === selected
 					const notice = notices?.[option.value]
 					const disabled = notice?.disabled === true
+					const size = sizes?.[option.value]
 
 					return (
 						<TouchableRipple
@@ -97,14 +101,28 @@ export function AudioQualityOptionList({
 									/>
 								</View>
 								<View style={styles.optionText}>
-									<View style={styles.optionHeader}>
-										<Text variant='titleSmall'>{option.label}</Text>
-										<Text
-											variant='labelSmall'
-											style={[styles.optionBadge, { color: colors.primary }]}
-										>
-											{option.badge}
-										</Text>
+									<View style={styles.optionHeaderRow}>
+										<View style={styles.optionHeader}>
+											<Text variant='titleSmall'>{option.label}</Text>
+											<Text
+												variant='labelSmall'
+												style={[styles.optionBadge, { color: colors.primary }]}
+											>
+												{option.badge}
+											</Text>
+										</View>
+										{size && (
+											<Text
+												variant='labelSmall'
+												numberOfLines={1}
+												style={[
+													styles.optionSize,
+													{ color: colors.onSurfaceVariant },
+												]}
+											>
+												{size}
+											</Text>
+										)}
 									</View>
 									<Text
 										variant='bodySmall'

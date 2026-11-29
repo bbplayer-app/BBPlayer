@@ -12,12 +12,15 @@ import {
 	getAudioQualityAccessHint,
 	getDolbyOptionNotice,
 	getVisibleAudioQualityOptions,
+	estimateAudioQualitySizes,
 	resolveSelectedAudioQualityPreference,
 } from '@/constants/audioQuality'
 import useDolbySupport from '@/hooks/player/useDolbySupport'
 import usePreferredAudioQuality from '@/hooks/player/usePreferredAudioQuality'
+import { useTrackDuration } from '@/hooks/player/useTrackProgress'
 import { useBilibiliAccountAccess } from '@/hooks/queries/bilibili/user'
 import { useModalStore } from '@/hooks/stores/useModalStore'
+import type { ModalPropsMap } from '@/types/navigation'
 import { toastAndLogError } from '@/utils/error-handling'
 
 import { AudioQualityCard } from './AudioQualityCard'
@@ -27,7 +30,9 @@ import { styles } from './audioQualityModalStyles'
 import { AudioQualityOptionList } from './AudioQualityOptionList'
 import { useAudioQualitySwitch } from './useAudioQualitySwitch'
 
-const AudioQualityModal = () => {
+const AudioQualityModal = ({ scope }: ModalPropsMap['AudioQuality']) => {
+	const isTrackScope = scope === 'track'
+
 	const close = useModalStore((state) => state.close)
 
 	const preference = usePreferredAudioQuality()
@@ -190,8 +195,12 @@ const AudioQualityModal = () => {
 
 	const visibleOptions = getVisibleAudioQualityOptions({
 		accountTier: accountAccess.tier,
-		availableQualities: actualQuality?.availableQualities,
-		isFromDownloadCache: actualQuality?.isFromDownloadCache,
+		availableQualities: isTrackScope
+			? actualQuality?.availableQualities
+			: undefined,
+		isFromDownloadCache: isTrackScope
+			? actualQuality?.isFromDownloadCache
+			: undefined,
 	})
 
 	const selectedPreference = resolveSelectedAudioQualityPreference(
@@ -200,6 +209,15 @@ const AudioQualityModal = () => {
 	)
 
 	const accessHint = getAudioQualityAccessHint(accountAccess.tier)
+
+	const duration = useTrackDuration()
+
+	const sizes = isTrackScope
+		? estimateAudioQualitySizes({
+				info: actualQuality,
+				durationSeconds: duration,
+			})
+		: undefined
 
 	const dolbySupport = useDolbySupport()
 	const dolbyNotice = getDolbyOptionNotice(dolbySupport?.level ?? null)
@@ -213,20 +231,22 @@ const AudioQualityModal = () => {
 					contentContainerStyle={styles.scrollContent}
 					showsVerticalScrollIndicator={false}
 				>
-					<AudioQualityCard
-						showPendingIndicator={pendingTarget !== null}
-						titleText={actualTitleText}
-						subtitleText={actualSubtitleText}
-						showSpinner={pendingTarget !== null}
-						showRecheckButton={
-							pendingTarget === null &&
-							(qualityUnconfirmed || (qualityLoadFailed && actual === null))
-						}
-						recheckLabel={qualityUnconfirmed ? '重新检查' : '重试'}
-						onRecheck={() => {
-							void loadCurrentQuality(true)
-						}}
-					/>
+					{isTrackScope && (
+						<AudioQualityCard
+							showPendingIndicator={pendingTarget !== null}
+							titleText={actualTitleText}
+							subtitleText={actualSubtitleText}
+							showSpinner={pendingTarget !== null}
+							showRecheckButton={
+								pendingTarget === null &&
+								(qualityUnconfirmed || (qualityLoadFailed && actual === null))
+							}
+							recheckLabel={qualityUnconfirmed ? '重新检查' : '重试'}
+							onRecheck={() => {
+								void loadCurrentQuality(true)
+							}}
+						/>
+					)}
 					<AudioQualityOptionList
 						options={visibleOptions}
 						selected={selectedPreference}
@@ -235,6 +255,7 @@ const AudioQualityModal = () => {
 						}}
 						accessHint={accessHint}
 						notices={dolbyNotice ? { dolby: dolbyNotice } : undefined}
+						sizes={sizes}
 					/>
 				</ScrollView>
 			</Dialog.Content>

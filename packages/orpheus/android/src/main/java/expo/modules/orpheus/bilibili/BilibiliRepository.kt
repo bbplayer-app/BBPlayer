@@ -28,6 +28,8 @@ data class ResolvedAudio(
     val codecs: String?,
     val bandwidth: Long?,
     val availableQualities: List<String> = emptyList(),
+    /** 每个可用档位标称的平均码率（bps），key 同 [availableQualities]，用来估算各档文件大小 */
+    val qualityBandwidths: Map<String, Long> = emptyMap(),
 )
 
 object BilibiliRepository {
@@ -228,13 +230,14 @@ object BilibiliRepository {
         }
 
         val availableQualities = collectAvailableQualities(dash)
+        val qualityBandwidths = collectQualityBandwidths(dash)
 
         if (enableDolby && dash.dolby?.audio?.isNotEmpty() == true) {
-            return selected(bvid, "dolby", dash.dolby.audio[0], volume, availableQualities)
+            return selected(bvid, "dolby", dash.dolby.audio[0], volume, availableQualities, qualityBandwidths)
         }
 
         if (enableHiRes && dash.flac?.audio != null) {
-            return selected(bvid, "hires", dash.flac.audio, volume, availableQualities)
+            return selected(bvid, "hires", dash.flac.audio, volume, availableQualities, qualityBandwidths)
         }
 
         if (dash.audio.isNullOrEmpty()) {
@@ -259,7 +262,20 @@ object BilibiliRepository {
             targetAudio ?: selectClosestAudio(dash.audio, audioQuality),
             volume,
             availableQualities,
+            qualityBandwidths,
         )
+    }
+
+    private fun collectQualityBandwidths(dash: DashData): Map<String, Long> = buildMap {
+        fun putPositive(quality: String, bandwidth: Long?) {
+            if (bandwidth != null && bandwidth > 0) put(quality, bandwidth)
+        }
+        val audio = dash.audio.orEmpty()
+        putPositive("low", audio.find { it.id == BilibiliAudioQualityId.LOW }?.bandwidth)
+        putPositive("standard", audio.find { it.id == BilibiliAudioQualityId.STANDARD }?.bandwidth)
+        putPositive("high", audio.find { it.id == BilibiliAudioQualityId.HIGH }?.bandwidth)
+        putPositive("hires", dash.flac?.audio?.bandwidth)
+        putPositive("dolby", dash.dolby?.audio?.firstOrNull()?.bandwidth)
     }
 
     private fun collectAvailableQualities(dash: DashData): List<String> {
@@ -285,6 +301,7 @@ object BilibiliRepository {
         audio: DashAudioItem,
         volume: VolumeData?,
         availableQualities: List<String>,
+        qualityBandwidths: Map<String, Long>,
     ): ResolvedAudio {
         val urls = streamUrls(audio.baseUrl, audio.backupUrl)
         NativeLog.info(
@@ -299,7 +316,7 @@ object BilibiliRepository {
                 "stream.hosts" to urls.joinToString { Uri.parse(it).host.orEmpty() },
             ),
         )
-        return ResolvedAudio(urls, volume, kind, audio.id, audio.codecs, audio.bandwidth, availableQualities)
+        return ResolvedAudio(urls, volume, kind, audio.id, audio.codecs, audio.bandwidth, availableQualities, qualityBandwidths)
     }
 
     private fun streamUrls(primary: String, backups: List<String>?): List<String> {
