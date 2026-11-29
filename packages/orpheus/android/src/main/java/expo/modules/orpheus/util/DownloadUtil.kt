@@ -522,6 +522,7 @@ object DownloadUtil {
                         isFallback = AudioQualityStore.isFallback(preferred, resolved.kind, resolved.streamId),
                         isFromDownloadCache = false,
                         availableQualities = resolved.availableQualities,
+                        qualityBandwidths = resolved.qualityBandwidths,
                     )
                     // 下载和播放可能是同一首歌，下载取到的流不能覆盖播放的，各存各的
                     if (!forPlayback) {

@@ -21,6 +21,8 @@ data class AudioQualityInfo(
     val isFallback: Boolean,
     val isFromDownloadCache: Boolean,
     val availableQualities: List<String> = emptyList(),
+    /** 各档位标称平均码率（bps），只有在线解析过的 B 站音轨才有 */
+    val qualityBandwidths: Map<String, Long> = emptyMap(),
 ) {
     fun toMap(): Map<String, Any?> = mapOf(
         "preferredQuality" to preferredQuality,
@@ -31,7 +33,18 @@ data class AudioQualityInfo(
         "isFallback" to isFallback,
         "isFromDownloadCache" to isFromDownloadCache,
         "availableQualities" to availableQualities,
+        "qualityBandwidths" to qualityBandwidths,
     )
+}
+
+internal fun decodeQualityBandwidths(raw: JSONObject?): Map<String, Long> {
+    if (raw == null) return emptyMap()
+    return buildMap {
+        raw.keys().forEach { key ->
+            val value = raw.optLong(key, 0L)
+            if (value > 0) put(key, value)
+        }
+    }
 }
 
 data class AudioQualityRequest(
@@ -239,6 +252,7 @@ object AudioQualityStore {
         put("isFallback", info.isFallback)
         put("isFromDownloadCache", info.isFromDownloadCache)
         put("availableQualities", JSONArray(info.availableQualities))
+        put("qualityBandwidths", JSONObject(info.qualityBandwidths))
     }
 
     private fun decode(raw: JSONObject): AudioQualityInfo? = runCatching {
@@ -253,6 +267,7 @@ object AudioQualityStore {
             availableQualities = raw.optJSONArray("availableQualities")?.let { array ->
                 (0 until array.length()).mapNotNull { index -> array.optString(index).takeIf { it.isNotBlank() } }
             }.orEmpty(),
+            qualityBandwidths = decodeQualityBandwidths(raw.optJSONObject("qualityBandwidths")),
         )
     }.getOrNull()
 
