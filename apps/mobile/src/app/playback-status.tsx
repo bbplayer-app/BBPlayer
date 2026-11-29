@@ -277,8 +277,12 @@ function QualityHero({
 	const theme = useTheme()
 	const { colors } = theme
 
+	// 已缓存的旧曲目没有记录音质档位，原生会一直报 unknown，这时直接用编码名
+	const knownQuality =
+		qualityInfo?.actualKind === 'unknown' ? null : qualityInfo
+
 	const tier =
-		formatActualAudioQuality(qualityInfo)?.title ?? status.codec ?? '识别中'
+		formatActualAudioQuality(knownQuality)?.title ?? status.codec ?? '识别中'
 
 	const verdictColor =
 		status.verdict.tone === 'ok'
