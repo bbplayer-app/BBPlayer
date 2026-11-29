@@ -1393,13 +1393,16 @@ class ExpoOrpheusModule : Module() {
             } else {
                 applyEqualizerSettings { state ->
                     val gains = state.copyOfGains()
-                    gains[bandIndex] = gainDb.toFloat()
+                    val requested = gainDb.toFloat()
+                    val unchanged = gains[bandIndex] == requested
+                    gains[bandIndex] = requested
                     EqualizerUpdate(
                         enabled = state.enabled,
                         preampDb = state.preampDb,
                         limiterEnabled = state.limiterEnabled,
                         gainsDb = gains,
-                        activePresetId = null,
+                        activePresetId =
+                            if (unchanged) GeneralStorage.getEqualizerActivePresetId() else null,
                     )
                 }
             }
@@ -1407,12 +1410,18 @@ class ExpoOrpheusModule : Module() {
 
         AsyncFunction("setEqualizerPreamp") { preampDb: Double ->
             applyEqualizerSettings { state ->
+                val requested = preampDb.toFloat()
                 EqualizerUpdate(
                     enabled = state.enabled,
-                    preampDb = preampDb.toFloat(),
+                    preampDb = requested,
                     limiterEnabled = state.limiterEnabled,
                     gainsDb = state.copyOfGains(),
-                    activePresetId = null,
+                    activePresetId =
+                        if (state.preampDb == requested) {
+                            GeneralStorage.getEqualizerActivePresetId()
+                        } else {
+                            null
+                        },
                 )
             }
         }

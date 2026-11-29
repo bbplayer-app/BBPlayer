@@ -58,8 +58,6 @@ const INITIAL_SETTINGS: EqualizerSettings = {
 
 const PREAMP_STEP_DB = 0.5
 
-const PREAMP_THROTTLE_MS = 50
-
 const NATIVE_SEND_THROTTLE_MS = 40
 
 const PRESET_TRANSITION_MS = 260
@@ -108,8 +106,6 @@ function PreampControl({
 
 	const draggingRef = useRef(false)
 
-	const lastEmitRef = useRef(0)
-
 	useEffect(() => {
 		latestValueRef.current = value
 
@@ -120,8 +116,6 @@ function PreampControl({
 		if (!draggingRef.current) return
 
 		draggingRef.current = false
-
-		lastEmitRef.current = 0
 
 		onDragActiveChange(false)
 	}, [onDragActiveChange])
@@ -145,16 +139,8 @@ function PreampControl({
 			if (!draggingRef.current) {
 				draggingRef.current = true
 
-				lastEmitRef.current = 0
-
 				onDragActiveChange(true)
 			}
-
-			const now = Date.now()
-
-			if (now - lastEmitRef.current < PREAMP_THROTTLE_MS) return
-
-			lastEmitRef.current = now
 
 			onChange(quantized)
 		},
@@ -552,6 +538,8 @@ export default function EqualizerSettingsPage() {
 				const next = await action()
 
 				applySettledSettings(next)
+
+				return true
 			} catch (error) {
 				toastAndLogError(failureMessage, error, 'Equalizer')
 
@@ -566,6 +554,8 @@ export default function EqualizerSettingsPage() {
 						reloadError,
 					)
 				}
+
+				return false
 			}
 		},
 		[applySettledSettings],
@@ -627,8 +617,6 @@ export default function EqualizerSettingsPage() {
 
 			pushVisualTarget(preset.gainsDb, preset.preampDb, true)
 
-			setEditingCustomPresetId(preset.isBuiltin ? null : preset.id)
-
 			void runEqualizerAction(
 				() =>
 					Orpheus.setEqualizerSettings(
@@ -639,7 +627,11 @@ export default function EqualizerSettingsPage() {
 						next.activePresetId,
 					),
 				'应用均衡器预设失败',
-			)
+			).then((succeeded) => {
+				if (succeeded) {
+					setEditingCustomPresetId(preset.isBuiltin ? null : preset.id)
+				}
+			})
 		},
 		[
 			commitSettings,

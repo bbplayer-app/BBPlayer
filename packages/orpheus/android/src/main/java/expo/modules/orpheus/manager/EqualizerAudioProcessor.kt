@@ -45,12 +45,15 @@ class EqualizerAudioProcessor(
         val enabled = configHolder.get().enabled
         if (enabled != wasEnabled) {
             wasEnabled = enabled
-            pendingTailSize = 0
             dsp.reset()
         }
         if (!enabled || frameSize <= 0) {
-            val output = replaceOutputBuffer(inputBuffer.remaining())
+            val output = replaceOutputBuffer(pendingTailSize + inputBuffer.remaining())
             output.order(ByteOrder.nativeOrder())
+            if (pendingTailSize > 0) {
+                output.put(pendingTail, 0, pendingTailSize)
+                pendingTailSize = 0
+            }
             output.put(inputBuffer)
             output.flip()
             return
