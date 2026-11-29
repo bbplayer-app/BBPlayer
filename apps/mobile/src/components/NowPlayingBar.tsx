@@ -1,10 +1,4 @@
-import {
-	Orpheus,
-	PlaybackState,
-	useAdjacentTracks,
-	useIsPlaying,
-	usePlaybackState,
-} from '@bbplayer/orpheus'
+import { Orpheus, useAdjacentTracks } from '@bbplayer/orpheus'
 import { useValue } from '@legendapp/state/react'
 import { Image } from 'expo-image'
 import { useRouter, useSegments } from 'expo-router'
@@ -39,6 +33,7 @@ import { scheduleOnRN } from 'react-native-worklets'
 
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import useSmoothProgress from '@/hooks/player/useSmoothProgress'
+import useStablePlaybackIndicator from '@/hooks/player/useStablePlaybackIndicator'
 import {
 	nowPlayingBarStore$,
 	shouldHideNowPlayingBar,
@@ -142,8 +137,7 @@ function NowPlayingBar() {
 
 const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 	const { colors } = useTheme()
-	const isPlaying = useIsPlaying()
-	const state = usePlaybackState()
+	const { isPlaying, isBuffering } = useStablePlaybackIndicator()
 	const currentTrack = useCurrentTrack()
 	const router = useRouter()
 	const insets = useSafeAreaInsets()
@@ -464,7 +458,7 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 									style={styles.nowPlayingBarControlButton}
 									onPress={() => playPause()}
 								>
-									{state === PlaybackState.BUFFERING ? (
+									{isBuffering ? (
 										<ActivityIndicator size='small' />
 									) : (
 										<Icon
