@@ -57,7 +57,9 @@ export function MusicFunctionalMenu({
 						icon='music-note'
 					/>
 				)}
-				onPress={() => handleAction(() => openModal('AudioQuality', undefined))}
+				onPress={() =>
+					handleAction(() => openModal('AudioQuality', { scope: 'track' }))
+				}
 			/>
 			{Platform.OS === 'android' && (
 				<List.Item

@@ -2,16 +2,14 @@ package expo.modules.orpheus.manager
 
 import androidx.media3.common.C
 import androidx.media3.common.Format
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.Timeline
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.ForwardingRenderer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RendererConfiguration
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.SampleStream
 import expo.modules.bbplayernative.telemetry.NativeLog
@@ -21,7 +19,6 @@ import expo.modules.orpheus.util.LoudnessStorage
 import expo.modules.orpheus.util.calculateLoudnessGainDb
 import expo.modules.orpheus.util.dbToLinear
 import java.nio.ByteBuffer
-import kotlin.math.roundToInt
 
 /*
  * 响度均衡直接作用在 PCM 上，不再改 player.volume。
@@ -29,28 +26,31 @@ import kotlin.math.roundToInt
  * 难点是让增益正好在两首歌的分界处切换。无缝切歌时 sink 不会重新 configure，但渲染器开始输出
  * 新流之前一定会先调用 AudioSink.setOutputStreamOffsetUs（MediaCodecAudioRenderer 在处理完旧流最后
  * 一个 buffer 之后，DecoderAudioRenderer 在新流第一个 buffer 之前），接着 handleDiscontinuity。
- * DefaultAudioSink 收到下一个 buffer 时会把处理器链 drain 到底再 flush。所以只要在
- * setOutputStreamOffsetUs 时记下新流，到处理器 flush 时再切换增益，旧流的每个采样就都用旧增益，
- * 新流的每个采样都用新增益。
+ * PcmProcessingAudioSink 收到 setOutputStreamOffsetUs 时记下新流，在下一个 buffer 之前 flush 处理器，
+ * 处理器在 flush 时切换增益，旧流的每个采样就都用旧增益，新流的每个采样都用新增益。
  *
  * offsetUs 对应哪首歌，要从渲染器的 enable / replaceStream 拿到 MediaPeriodId，再到 Timeline 里查。
  * FfmpegAudioRenderer 是 final 的，所以用 ForwardingRenderer 包一层。
  */
 
-/** 记录每个渲染器流（按 offsetUs 区分）属于哪个 period，所有调用都在播放线程 */
+/** 记录每个渲染器流（按 offsetUs 区分）属于哪个 period、是不是杜比音轨，所有调用都在播放线程 */
 @UnstableApi
 class LoudnessStreamTracker {
+    private class StreamInfo(val periodUid: Any, val isDolby: Boolean)
+
     private val lock = Any()
-    private val periodUids = object : LinkedHashMap<Long, Any>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Any>?) = size > MAX_STREAMS
+    private val streams = object : LinkedHashMap<Long, StreamInfo>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, StreamInfo>?) = size > MAX_STREAMS
     }
 
     @Volatile
     private var timeline: Timeline = Timeline.EMPTY
 
-    fun onStream(offsetUs: Long, mediaPeriodId: MediaSource.MediaPeriodId) = synchronized(lock) {
-        periodUids[offsetUs] = mediaPeriodId.periodUid
-    }
+    fun onStream(offsetUs: Long, mediaPeriodId: MediaSource.MediaPeriodId, formats: Array<out Format>) =
+        synchronized(lock) {
+            val isDolby = formats.any { DolbySupport.isDolbyMimeType(it.sampleMimeType) }
+            streams[offsetUs] = StreamInfo(mediaPeriodId.periodUid, isDolby)
+        }
 
     fun onTimeline(timeline: Timeline) {
         this.timeline = timeline
@@ -58,13 +58,19 @@ class LoudnessStreamTracker {
 
     /** 该流对应的媒体 URI，也就是 LoudnessStorage 的键 */
     fun loudnessKeyFor(offsetUs: Long): String? {
-        val periodUid = synchronized(lock) { periodUids[offsetUs] } ?: return null
+        val periodUid = synchronized(lock) { streams[offsetUs] }?.periodUid ?: return null
         val timeline = timeline
         val periodIndex = timeline.getIndexOfPeriod(periodUid)
         if (periodIndex == C.INDEX_UNSET) return null
         val windowIndex = timeline.getPeriod(periodIndex, Timeline.Period()).windowIndex
         return timeline.getWindow(windowIndex, Timeline.Window()).mediaItem.localConfiguration?.uri?.toString()
     }
+
+    /**
+     * 该流是不是杜比音轨。B 站只给一份响度数据，是按 AAC 测的；杜比音轨是另外混的，
+     * 实测和这份数据差 -12 到 +3 LU，套用上去会太小声，或者提升后削波，所以杜比音轨不做响度均衡。
+     */
+    fun isDolby(offsetUs: Long): Boolean = synchronized(lock) { streams[offsetUs]?.isDolby == true }
 
     private companion object {
         const val MAX_STREAMS = 16
@@ -89,7 +95,7 @@ class LoudnessTrackingRenderer(
         offsetUs: Long,
         mediaPeriodId: MediaSource.MediaPeriodId,
     ) {
-        tracker.onStream(offsetUs, mediaPeriodId)
+        tracker.onStream(offsetUs, mediaPeriodId, formats)
         super.enable(
             configuration,
             formats,
@@ -110,7 +116,7 @@ class LoudnessTrackingRenderer(
         offsetUs: Long,
         mediaPeriodId: MediaSource.MediaPeriodId,
     ) {
-        tracker.onStream(offsetUs, mediaPeriodId)
+        tracker.onStream(offsetUs, mediaPeriodId, formats)
         super.replaceStream(formats, stream, startPositionUs, offsetUs, mediaPeriodId)
     }
 
@@ -120,46 +126,9 @@ class LoudnessTrackingRenderer(
     }
 }
 
-/** 渲染器切换到新流时通知 [LoudnessGainProcessor] */
-@UnstableApi
-class LoudnessAudioSink(
-    sink: AudioSink,
-    private val processor: LoudnessGainProcessor,
-) : ForwardingAudioSink(sink) {
-    override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
-        super.setOutputStreamOffsetUs(outputStreamOffsetUs)
-        processor.onStreamStarted(outputStreamOffsetUs)
-    }
-
-    // 响度归一化或均衡器任一开启时拒绝直通：sink 若接受压缩格式，
-    // MediaCodecAudioRenderer 会把压缩数据原样交给 sink，不经过处理器链，响度增益与均衡器都不会生效。
-    // 拒绝后渲染器改解码成 PCM；系统无对应解码器时由 FfmpegAudioRenderer 解码。
-    //
-    // 杜比格式例外：直通是保留全景声最可靠的路，为了响度均衡或均衡器放弃它得不偿失，所以杜比音轨不拒绝直通。
-    // 设备能直通时保留全景声、既不做响度均衡也不做均衡器；设备不能直通时（手机扬声器、普通蓝牙耳机多属此类）
-    // 由系统解码器解成 PCM，响度均衡与均衡器照常生效。
-    //
-    // 注意渲染器能力是在选轨时确定的：若当前曲目正以直通方式播放（选轨时响度归一化与均衡器都关闭，
-    // 且不是杜比格式），播放中打开均衡器或响度归一化都不会立刻生效，需要换曲后才走 PCM 处理链。
-    // 已在 PCM 处理链上的曲目（包括响度归一化已开启时的压缩格式曲目）切换开关立即生效。
-    override fun supportsFormat(format: Format): Boolean =
-        !rejectsPassthrough(format) && super.supportsFormat(format)
-
-    override fun getFormatSupport(format: Format): Int =
-        if (rejectsPassthrough(format)) AudioSink.SINK_FORMAT_UNSUPPORTED else super.getFormatSupport(format)
-
-    private fun rejectsPassthrough(format: Format) =
-        format.sampleMimeType != MimeTypes.AUDIO_RAW &&
-            !DolbySupport.isDolbyMimeType(format.sampleMimeType) &&
-            (GeneralStorage.isLoudnessNormalizationEnabled() || EqualizerConfigHolder.get().enabled)
-}
-
 /**
- * 按当前流的响度数据给 PCM 乘增益。
- *
- * 只能放在 DefaultAudioSink 的 audioProcessorChain 里（setAudioProcessors），那里的输入一定是
- * 16 位整数 PCM：开启 float 输出时 DefaultAudioSink 不会经过这条链，所以不要开启 float 输出。
- * 增益越界时硬限幅；提升量已经按真峰值留了余量，正常情况下碰不到。
+ * 按当前流的响度数据给 PCM 乘增益，输出一律是浮点，不截断。由 [PcmProcessingAudioSink] 在 DefaultAudioSink 之前调用，
+ * 超过满刻度的部分交给链尾的 [PcmOutputLimiter]。
  */
 @UnstableApi
 class LoudnessGainProcessor(private val tracker: LoudnessStreamTracker) : BaseAudioProcessor() {
@@ -175,51 +144,60 @@ class LoudnessGainProcessor(private val tracker: LoudnessStreamTracker) : BaseAu
         pendingStreamOffsetUs = offsetUs
     }
 
-    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        return when (inputAudioFormat.encoding) {
-            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_FLOAT -> inputAudioFormat
-            else -> AudioProcessor.AudioFormat.NOT_SET // 其他编码不处理，原样通过
-        }
-    }
-
     override fun queueInput(inputBuffer: ByteBuffer) {
         val size = inputBuffer.remaining()
         if (size == 0) return
-        val output = replaceOutputBuffer(size)
+        val encoding = inputAudioFormat.encoding
+        val isFloat = encoding == C.ENCODING_PCM_FLOAT
+        val sampleSize = Util.getByteDepth(encoding)
+        val output = replaceOutputBuffer(size / sampleSize * 4)
 
         val target = targetGain()
         if (target != rampTarget) startRamp(target)
-        if (currentGain == 1f && rampFramesLeft == 0) {
+        if (isFloat && currentGain == 1f && rampFramesLeft == 0) {
             output.put(inputBuffer)
             output.flip()
             return
         }
 
         val channels = inputAudioFormat.channelCount
-        when (inputAudioFormat.encoding) {
-            C.ENCODING_PCM_16BIT -> {
-                val frameSize = 2 * channels
-                while (inputBuffer.remaining() >= frameSize) {
-                    val gain = nextFrameGain()
-                    repeat(channels) {
-                        val value = (inputBuffer.getShort() * gain).roundToInt()
-                        output.putShort(value.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
-                    }
-                }
-            }
-            C.ENCODING_PCM_FLOAT -> {
-                val frameSize = 4 * channels
-                while (inputBuffer.remaining() >= frameSize) {
-                    val gain = nextFrameGain()
-                    repeat(channels) {
-                        output.putFloat((inputBuffer.getFloat() * gain).coerceIn(-1f, 1f))
-                    }
-                }
+        val frameSize = sampleSize * channels
+        while (inputBuffer.remaining() >= frameSize) {
+            val gain = nextFrameGain()
+            for (i in 0 until channels) {
+                val sample = readSample(inputBuffer, encoding)
+                output.putFloat(sample * gain)
             }
         }
-        // 不足一帧的尾巴（正常不会出现）原样带过
-        output.put(inputBuffer)
+        // 不足一帧的尾巴（正常不会出现）丢掉
+        inputBuffer.position(inputBuffer.limit())
         output.flip()
+    }
+
+    private fun readSample(buffer: ByteBuffer, encoding: Int): Float = when (encoding) {
+        C.ENCODING_PCM_FLOAT -> buffer.getFloat()
+        C.ENCODING_PCM_16BIT -> buffer.getShort() / SHORT_SCALE
+        // 小端 3 字节，最高字节带符号
+        C.ENCODING_PCM_24BIT -> {
+            val low = buffer.get().toInt() and 0xFF
+            val mid = buffer.get().toInt() and 0xFF
+            val high = buffer.get().toInt()
+            ((high shl 16) or (mid shl 8) or low) / INT24_SCALE
+        }
+        else -> buffer.getInt() / INT32_SCALE // ENCODING_PCM_32BIT
+    }
+
+    // 整数 PCM 统一转成浮点交给后面的处理器
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        return when (inputAudioFormat.encoding) {
+            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT ->
+                AudioProcessor.AudioFormat(
+                    inputAudioFormat.sampleRate,
+                    inputAudioFormat.channelCount,
+                    C.ENCODING_PCM_FLOAT,
+                )
+            else -> AudioProcessor.AudioFormat.NOT_SET // 其他编码不处理，交给 DefaultAudioSink 自己转换
+        }
     }
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
@@ -236,6 +214,9 @@ class LoudnessGainProcessor(private val tracker: LoudnessStreamTracker) : BaseAu
     }
 
     override fun onReset() {
+        // 处理器 reset（停止播放、清空队列）后不再有当前流，调试面板不该再显示上一首的状态
+        activeSkippedDolby = false
+        activeGainDb = 0.0
         streamGain = 1f
         currentGain = 1f
         rampTarget = 1f
@@ -262,6 +243,13 @@ class LoudnessGainProcessor(private val tracker: LoudnessStreamTracker) : BaseAu
 
     private fun resolveStreamGain(offsetUs: Long): Float {
         val key = tracker.loudnessKeyFor(offsetUs)
+        if (tracker.isDolby(offsetUs)) {
+            activeGainDb = 0.0
+            activeSkippedDolby = true
+            NativeLog.debug(LogTags.LOUDNESS, "audio.loudness.dolby_skipped", mapOf("track.id" to key))
+            return 1f
+        }
+        activeSkippedDolby = false
         val gainDb = key?.let {
             calculateLoudnessGainDb(LoudnessStorage.getLoudnessData(it), LoudnessStorage.getTruePeak(it))
         } ?: 0.0
@@ -276,6 +264,14 @@ class LoudnessGainProcessor(private val tracker: LoudnessStreamTracker) : BaseAu
 
     companion object {
         private const val RAMP_MS = 50
+        private const val SHORT_SCALE = 32768f
+        private const val INT24_SCALE = 8388608f
+        private const val INT32_SCALE = 2147483648f
+
+        /** 当前流是杜比音轨，没有做响度均衡，给调试面板看 */
+        @Volatile
+        var activeSkippedDolby = false
+            private set
 
         /** 最近一次切换到的流增益（dB），给调试面板看 */
         @Volatile

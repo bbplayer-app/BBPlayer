@@ -32,7 +32,10 @@ export interface ModalPropsMap {
 	SaveQueueToPlaylist: { trackIds: string[] }
 	DonationQR: { type: 'wechat' | 'alipay' }
 	PlaybackSpeed: undefined
-	AudioQuality: undefined
+	AudioQuality: {
+		/** default：设置页改默认音质，列出账号能用的全部档位；track：播放器菜单，只列这首歌有的档位并估算大小 */
+		scope: 'default' | 'track'
+	}
 	EqPresetName: {
 		mode: 'create' | 'rename'
 		initialName?: string

@@ -103,6 +103,8 @@ export interface AudioQualityInfo {
 	isFromDownloadCache: boolean
 	availableQualities?: AudioQuality[]
 	fallbackReason?: AudioQualityFallbackReason
+	/** 当前曲目各档音质 B 站标注的平均码率（bps），用于估算大小；没有的档位不出现 */
+	qualityBandwidths?: Partial<Record<AudioQuality, number>>
 }
 
 /**

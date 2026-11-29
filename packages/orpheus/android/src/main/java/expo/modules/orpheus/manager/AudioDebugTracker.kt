@@ -335,11 +335,15 @@ class AudioDebugTracker : AnalyticsListener {
             "已缓冲（领先播放位置）" to "${bufferedAheadMs / 1000.0}s",
             "倍速 / 音调" to "${player.playbackParameters.speed}x / ${player.playbackParameters.pitch}",
             "音量" to String.format(Locale.US, "%.3f", player.volume),
-            "响度均衡增益" to if (GeneralStorage.isLoudnessNormalizationEnabled()) {
-                String.format(Locale.US, "%+.1f dB", LoudnessGainProcessor.activeGainDb)
-            } else {
+            "响度均衡增益" to if (!GeneralStorage.isLoudnessNormalizationEnabled()) {
                 "已关闭"
+            } else if (player.currentMediaItem != null && LoudnessGainProcessor.activeSkippedDolby) {
+                // 播放状态页会匹配这段文字
+                "杜比音轨不调整"
+            } else {
+                String.format(Locale.US, "%+.1f dB", LoudnessGainProcessor.activeGainDb)
             },
+            "均衡器" to equalizerSummary(),
             "音频会话 ID" to player.audioSessionId.toString(),
             "来源主机" to uri?.let { android.net.Uri.parse(it).host ?: it.substringBefore("://") },
             "已完整缓存" to uri?.let { yesNo(CachedUriManager.isFullyCached(it)) },
@@ -531,5 +535,25 @@ class AudioDebugTracker : AnalyticsListener {
         bytes >= 1_048_576 -> String.format(Locale.US, "%.2f MB", bytes / 1_048_576.0)
         bytes >= 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
         else -> "$bytes B"
+    }
+
+    /**
+     * 格式：「已关闭」，或「已开启，前级 -2.0 dB，限幅器开，频段 +3.0 +1.0 …」。
+     * 前级和频段全为 0 时写成「已开启（平直），…」，不要让页面从一位小数的文本推断（±0.04 会显示成 0.0）。
+     * 播放状态页会解析这一项，改格式时要同步改 apps/mobile/src/lib/player/playbackStatus.ts。
+     */
+    private fun equalizerSummary(): String {
+        val state = EqualizerConfigHolder.get()
+        if (!state.enabled) return "已关闭"
+        val gains = state.copyOfGains().joinToString(" ") { String.format(Locale.US, "%+.1f", it) }
+        val flat = state.preampDb == 0f && state.copyOfGains().all { it == 0f }
+        return String.format(
+            Locale.US,
+            "已开启%s，前级 %+.1f dB，限幅器%s，频段 %s",
+            if (flat) "（平直）" else "",
+            state.preampDb,
+            if (state.limiterEnabled) "开" else "关",
+            gains,
+        )
     }
 }
