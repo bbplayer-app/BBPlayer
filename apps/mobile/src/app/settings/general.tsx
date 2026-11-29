@@ -1,6 +1,4 @@
-import * as FileSystem from 'expo-file-system'
 import { useRouter } from 'expo-router'
-import * as Sharing from 'expo-sharing'
 import { useRef, useState, useSyncExternalStore } from 'react'
 import { ScrollView, StyleSheet, View } from 'react-native'
 import { Appbar, Text, useTheme } from 'react-native-paper'
@@ -17,7 +15,7 @@ import { useModalStore } from '@/hooks/stores/useModalStore'
 import { useMenuActions } from '@/hooks/ui/useMenuActions'
 import { checkForAppUpdate } from '@/lib/services/updateService'
 import { toastAndLogError } from '@/utils/error-handling'
-import { flushLogs } from '@/utils/log'
+import { shareTodayLogFile } from '@/utils/shareLog'
 import {
 	getStartupScreen,
 	setStartupScreen as persistStartupScreen,
@@ -228,19 +226,9 @@ async function performShareLog(
 	isSharingRef: { current: boolean },
 ) {
 	try {
-		await flushLogs()
-		const d = new Date()
-		const dateString = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+		const shared = await shareTodayLogFile()
 
-		const file = new FileSystem.File(
-			FileSystem.Paths.document,
-			'logs',
-			`${dateString}.log`,
-		)
-
-		if (file.exists) {
-			await Sharing.shareAsync(file.uri)
-		} else {
+		if (!shared) {
 			toastAndLogError('', new Error('无法分享日志：未找到日志文件'), 'UI.Test')
 		}
 	} catch (e) {

@@ -365,7 +365,7 @@ const styles = StyleSheet.create({
 
 export default function MyPage() {
 	return (
-		<NativeTabPage>
+		<NativeTabPage name='(tabs)/my'>
 			<MyPageContent />
 		</NativeTabPage>
 	)

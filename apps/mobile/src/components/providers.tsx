@@ -26,7 +26,7 @@ import { MD3DarkTheme, MD3LightTheme, PaperProvider } from 'react-native-paper'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import RNShake from 'react-native-shake'
 
-import GlobalErrorFallback from '@/components/ErrorBoundary'
+import RootErrorFallback from '@/components/error-boundary/RootErrorFallback'
 import { alert } from '@/components/modals/AlertModal'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { useModalStore } from '@/hooks/stores/useModalStore'
@@ -161,12 +161,22 @@ export default function AppProviders({ children }: { children: ReactNode }) {
 						{ backgroundColor: paperTheme.colors.background },
 					]}
 				>
-					<Sentry.ErrorBoundary
+					<Sentry.GlobalErrorBoundary
+						beforeCapture={(scope) => {
+							scope.setTag('errorBoundary', 'root')
+						}}
 						// oxlint-disable-next-line @typescript-eslint/unbound-method
-						fallback={({ error, resetError }) => (
-							<GlobalErrorFallback
-								error={error}
-								resetError={resetError}
+						fallback={({ error, componentStack, eventId, resetError }) => (
+							<RootErrorFallback
+								error={
+									error instanceof Error ? error : new Error(String(error))
+								}
+								boundary='root'
+								route={undefined}
+								eventId={eventId || undefined}
+								componentStack={componentStack || undefined}
+								canRetry
+								reset={resetError}
 							/>
 						)}
 					>
@@ -179,7 +189,7 @@ export default function AppProviders({ children }: { children: ReactNode }) {
 								</PaperProvider>
 							</QueryClientProvider>
 						</GestureHandlerRootView>
-					</Sentry.ErrorBoundary>
+					</Sentry.GlobalErrorBoundary>
 					<SystemBars style={pureWhiteBackground ? 'dark' : 'auto'} />
 				</View>
 			</KeyboardProvider>
