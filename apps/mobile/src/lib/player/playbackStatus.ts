@@ -199,6 +199,37 @@ function guessDecodePath(decoderName: string | undefined): string | undefined {
 		: '系统解码器'
 }
 
+interface EqualizerStatus {
+	enabled: boolean
+	/** 前级和各频段都是 0 dB，开着也不改变声音 */
+	flat: boolean
+	preampDb: number
+	preampText: string
+}
+
+/**
+ * 解析原生 AudioDebugTracker.equalizerSummary() 的输出：
+ * 「已关闭」或「已开启，前级 -2.0 dB，限幅器开，频段 +3.0 +1.0 …」
+ */
+function parseEqualizer(text: string | undefined): EqualizerStatus | null {
+	if (!text) return null
+
+	if (text === '已关闭') {
+		return { enabled: false, flat: true, preampDb: 0, preampText: '' }
+	}
+
+	const preampText = text.match(/前级 ([+-]?[\d.]+ dB)/)?.[1] ?? ''
+	const preampDb = parseFloatSafe(preampText) ?? 0
+
+	const gains = (text.match(/频段 (.+)$/)?.[1] ?? '')
+		.split(' ')
+		.map((gain) => parseFloatSafe(gain))
+
+	const flat = preampDb === 0 && gains.every((gain) => !gain)
+
+	return { enabled: true, flat, preampDb, preampText }
+}
+
 function formatGain(gain: string): string {
 	return gain.replace('-', '−')
 }
@@ -417,6 +448,10 @@ export function buildPlaybackStatus(
 		effects.push(`响度均衡 ${formatGain(gainText)}`)
 	}
 
+	const equalizer = parseEqualizer(get('播放状态', '均衡器'))
+
+	if (equalizer?.enabled && !equalizer.flat) effects.push('均衡器')
+
 	if (speed !== null && speed !== 1) effects.push(`倍速 ${speed}×`)
 
 	if (pitch !== null && pitch !== 1) effects.push(`音调 ${pitch}`)
@@ -425,6 +460,12 @@ export function buildPlaybackStatus(
 
 	if (gainText === '已关闭') dspSub.push('响度均衡已关闭')
 	else if (gainDb === 0) dspSub.push('响度均衡 0 dB')
+
+	if (equalizer && !equalizer.enabled) dspSub.push('均衡器已关闭')
+	else if (equalizer?.flat) dspSub.push('均衡器已开启（平直）')
+	else if (equalizer?.preampDb) {
+		dspSub.push(`均衡器前级 ${formatGain(equalizer.preampText)}`)
+	}
 
 	if (speed === 1) dspSub.push('倍速 1.0×')
 

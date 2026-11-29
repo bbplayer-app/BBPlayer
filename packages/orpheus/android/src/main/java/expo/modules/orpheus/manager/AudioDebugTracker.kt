@@ -340,6 +340,7 @@ class AudioDebugTracker : AnalyticsListener {
             } else {
                 "已关闭"
             },
+            "均衡器" to equalizerSummary(),
             "音频会话 ID" to player.audioSessionId.toString(),
             "来源主机" to uri?.let { android.net.Uri.parse(it).host ?: it.substringBefore("://") },
             "已完整缓存" to uri?.let { yesNo(CachedUriManager.isFullyCached(it)) },
@@ -531,5 +532,22 @@ class AudioDebugTracker : AnalyticsListener {
         bytes >= 1_048_576 -> String.format(Locale.US, "%.2f MB", bytes / 1_048_576.0)
         bytes >= 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
         else -> "$bytes B"
+    }
+
+    /**
+     * 格式：「已关闭」，或「已开启，前级 -2.0 dB，限幅器开，频段 +3.0 +1.0 …」。
+     * 播放状态页会解析这一项，改格式时要同步改 apps/mobile/src/lib/player/playbackStatus.ts。
+     */
+    private fun equalizerSummary(): String {
+        val state = EqualizerConfigHolder.get()
+        if (!state.enabled) return "已关闭"
+        val gains = state.copyOfGains().joinToString(" ") { String.format(Locale.US, "%+.1f", it) }
+        return String.format(
+            Locale.US,
+            "已开启，前级 %+.1f dB，限幅器%s，频段 %s",
+            state.preampDb,
+            if (state.limiterEnabled) "开" else "关",
+            gains,
+        )
     }
 }

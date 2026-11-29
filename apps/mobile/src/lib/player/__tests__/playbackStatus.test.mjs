@@ -233,3 +233,57 @@ test('蓝牙播放无损音源时提醒二次编码', () => {
 	assert.equal(status.chain[2].main, '未处理')
 	assert.equal(status.verdict.tone, 'warn')
 })
+
+test('均衡器：开启且有增益时算作处理', () => {
+	const status = buildPlaybackStatus(
+		snapshot({
+			播放状态: {
+				响度均衡增益: '已关闭',
+				均衡器: '已开启，前级 -2.0 dB，限幅器开，频段 +3.0 +1.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0',
+			},
+		}),
+	)
+
+	assert.equal(status.chain[2].main, '均衡器')
+	assert.equal(status.chain[2].tone, 'dsp')
+	assert.ok(status.chain[2].sub.includes('均衡器前级 −2.0 dB'))
+	assert.equal(status.verdict.text, '无损解码，均衡器')
+})
+
+test('均衡器：只调前级也算作处理', () => {
+	const status = buildPlaybackStatus(
+		snapshot({
+			播放状态: {
+				响度均衡增益: '已关闭',
+				均衡器: '已开启，前级 +1.5 dB，限幅器关，频段 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0',
+			},
+		}),
+	)
+
+	assert.equal(status.chain[2].main, '均衡器')
+	assert.ok(status.chain[2].sub.includes('均衡器前级 +1.5 dB'))
+})
+
+test('均衡器：开启但全为 0 dB 时不算处理', () => {
+	const status = buildPlaybackStatus(
+		snapshot({
+			播放状态: {
+				响度均衡增益: '已关闭',
+				均衡器: '已开启，前级 +0.0 dB，限幅器开，频段 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0',
+			},
+		}),
+	)
+
+	assert.equal(status.chain[2].main, '未处理')
+	assert.ok(status.chain[2].sub.includes('均衡器已开启（平直）'))
+	assert.equal(status.verdict.text, '无损解码，未经处理原样输出')
+})
+
+test('均衡器：关闭时写在小字里', () => {
+	const status = buildPlaybackStatus(
+		snapshot({ 播放状态: { 响度均衡增益: '已关闭', 均衡器: '已关闭' } }),
+	)
+
+	assert.equal(status.chain[2].main, '未处理')
+	assert.ok(status.chain[2].sub.includes('均衡器已关闭'))
+})
