@@ -293,9 +293,13 @@ object DownloadUtil {
      * 用于续读时一直只能拿到另一条流、已缓存的部分没法接着用的情况
      */
     fun purgePlaybackCache(context: Context, uriString: String): String {
-        val quality = pinnedCacheQualities[uriString]
+        // 和 open 时一样：去掉定档参数后再查锁定的档位、拼 key
+        val uri = uriString.toUri()
+        val baseUri = stripQuality(uri).toString()
+        val quality = qualityParamOf(uri)
+            ?: pinnedCacheQualities[baseUri]
             ?: playableQualityOf(GeneralStorage.getPreferredAudioQuality())
-        val cacheKey = playbackCacheKeyOf(uriString, quality)
+        val cacheKey = playbackCacheKeyOf(baseUri, quality)
         val cache = DownloadCache.getLruCache(context)
         cache.removeResource(cacheKey)
         // 有读写锁时 removeResource 只删 span、不删条目，元数据还在，要单独清掉流标识
@@ -322,12 +326,22 @@ object DownloadUtil {
 
     /**
      * 第一次写入时记下流标识；之后每次取流（续读、seek、重试）都和它比对，不一致就拒绝打开。
-     * 缓存里还没有字节时（新 key 或已被淘汰）以本次取到的流为准
+     *
+     * 只要记过标识就必须一致，哪怕现在还没有已提交的字节：可能还有别的加载正在往这个 key 写，
+     * 改掉标识就会让它写完的字节和后面另一条流的字节拼在一起。
+     * 不用担心标识残留：缓存条目没有字节、也没人在写时会被 SimpleCache 整个删掉（连同元数据），
+     * 主动清缓存时也会一起清掉标识
      */
     private fun checkStreamIdentity(cache: Cache, cacheKey: String, identity: String) {
-        val cached = cache.getContentMetadata(cacheKey).get(STREAM_IDENTITY_METADATA_KEY, null as String?)
+        val cached = try {
+            cache.getContentMetadata(cacheKey).get(STREAM_IDENTITY_METADATA_KEY, null as String?)
+        } catch (e: Cache.CacheException) {
+            // 缓存没初始化成功时 CacheDataSource 会绕过缓存直接读网络，不会写入，不用比对
+            NativeLog.warning(LogTags.STREAM, "stream.cache.identity_unavailable", mapOf("stream.cache_key" to cacheKey), e)
+            return
+        }
         if (cached == identity) return
-        if (cached != null && cache.getCachedSpans(cacheKey).isNotEmpty()) {
+        if (cached != null) {
             NativeLog.warning(
                 LogTags.STREAM,
                 "stream.cache.mismatch",
@@ -339,7 +353,7 @@ object DownloadUtil {
             )
             throw StreamMismatchException(cacheKey, cached, identity)
         }
-        // 升级前写入的缓存没有标识，无从比对，只能从现在起记下
+        // 还没记过标识：新 key，或升级前写入的缓存（无从比对，只能从现在起记下）
         cache.applyContentMetadataMutations(
             cacheKey,
             ContentMetadataMutations().set(STREAM_IDENTITY_METADATA_KEY, identity),
