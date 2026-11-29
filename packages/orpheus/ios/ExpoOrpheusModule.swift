@@ -210,9 +210,11 @@ public class ExpoOrpheusModule: Module {
         return OrpheusPlayerManager.shared.getCurrentAudioQuality()?.dictionary
     }.runOnQueue(.main)
 
-    AsyncFunction("reloadCurrentTrackForQualityChange") { () -> [String: Any] in
-        let result = OrpheusPlayerManager.shared.reloadCurrentTrackForQualityChange()
-        return ["reloaded": result.reloaded, "reason": result.reason]
+    // Resolves once the new stream's lookup is done, so a failed lookup reaches JS as "failed".
+    AsyncFunction("reloadCurrentTrackForQualityChange") { (promise: Promise) in
+        OrpheusPlayerManager.shared.reloadCurrentTrackForQualityChange { result in
+            promise.resolve(["reloaded": result.reloaded, "reason": result.reason])
+        }
     }.runOnQueue(.main)
 
     AsyncFunction("getRepeatMode") { () -> Int in

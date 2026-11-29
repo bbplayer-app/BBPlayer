@@ -122,8 +122,17 @@ export interface DolbySupportInfo {
 
 export interface ReloadAudioQualityResult {
 	reloaded: boolean
-	/** spectrum：iOS 开着频谱时只能放 MP4，不重新加载，所选音质在关掉频谱后生效 */
-	reason: 'reloaded' | 'downloaded' | 'not_bilibili' | 'no_track' | 'spectrum'
+	/**
+	 * spectrum：iOS 开着频谱时只能放 MP4，不重新加载，所选音质在关掉频谱后生效
+	 * failed：iOS 取新音质的流失败或没有可用链接，这首接着放原来的流
+	 */
+	reason:
+		| 'reloaded'
+		| 'downloaded'
+		| 'not_bilibili'
+		| 'no_track'
+		| 'spectrum'
+		| 'failed'
 }
 
 export interface AndroidPlaybackErrorEvent {
