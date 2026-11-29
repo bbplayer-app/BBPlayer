@@ -6,6 +6,8 @@ import { Component } from 'react'
 import { ProjectScope } from '@/types/core/scope'
 import log from '@/utils/log'
 
+import { toError } from './toError'
+
 const logger = log.extend('UI.ErrorBoundary')
 
 /** 两次出错间隔小于这个时间，视为重试没能解决问题 */
@@ -57,15 +59,6 @@ const INITIAL_STATE: BoundaryState = {
 	eventId: undefined,
 	componentStack: undefined,
 	canRetry: true,
-}
-
-// oxlint-disable-next-line anti-slop/no-unknown-parameters -- JS 可以 throw 任意值，这里就是把它归一化成 Error 的地方
-function toError(thrown: unknown): Error {
-	if (thrown instanceof Error) return thrown
-
-	return new Error(`渲染时抛出了非 Error 值：${String(thrown)}`, {
-		cause: thrown,
-	})
 }
 
 function keysChanged(

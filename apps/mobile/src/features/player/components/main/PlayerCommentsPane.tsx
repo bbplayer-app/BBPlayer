@@ -99,33 +99,40 @@ export function PlayerCommentsPane({ bvid }: { bvid: string | undefined }) {
 					testID='player-comments-close'
 				/>
 			</View>
-			{/* 错误边界放在面板外壳里，出错卡片随面板一起收起，不占歌词区域 */}
-			<SectionErrorBoundary
-				name='player.comments'
-				scope={ProjectScope.Player}
-				resetKeys={[loadedBvid]}
-				title='评论显示出错了'
-			>
-				{loadedBvid && (
-					<>
-						<View style={[styles.fill, replyId !== null && styles.hidden]}>
+			{/* 错误边界放在面板外壳里，出错卡片随面板一起收起，不占歌词区域。
+			    主列表和回复列表各用一个，回复出错后点返回仍能回到主列表 */}
+			{loadedBvid && (
+				<>
+					<View style={[styles.fill, replyId !== null && styles.hidden]}>
+						<SectionErrorBoundary
+							name='player.comments'
+							scope={ProjectScope.Player}
+							resetKeys={[loadedBvid]}
+							title='评论显示出错了'
+						>
 							<CommentsList
 								bvid={loadedBvid}
 								onReplyPress={(item) =>
 									usePlayerCommentsPaneStore.getState().openReply(item.rpid)
 								}
 							/>
-						</View>
-						{replyId !== null && (
+						</SectionErrorBoundary>
+					</View>
+					{replyId !== null && (
+						<SectionErrorBoundary
+							key={replyId}
+							name='player.comment_replies'
+							scope={ProjectScope.Player}
+							title='评论回复显示出错了'
+						>
 							<CommentRepliesList
-								key={replyId}
 								bvid={loadedBvid}
 								rpid={replyId}
 							/>
-						)}
-					</>
-				)}
-			</SectionErrorBoundary>
+						</SectionErrorBoundary>
+					)}
+				</>
+			)}
 		</Animated.View>
 	)
 }

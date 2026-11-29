@@ -1,3 +1,5 @@
+import { toError } from './toError'
+
 type FatalErrorListener = (error: Error) => void
 
 const listeners = new Set<FatalErrorListener>()
@@ -19,8 +21,11 @@ export function subscribeFatalError(listener: FatalErrorListener) {
  *
  * @returns 有订阅者接手时为 true，调用方不应再交给 RN 默认处理（会直接崩溃退出）
  */
-export function publishFatalError(error: Error): boolean {
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- ErrorUtils 的 handler 可能收到 null、字符串等任意值
+export function publishFatalError(thrown: unknown): boolean {
 	if (listeners.size === 0) return false
+
+	const error = toError(thrown)
 
 	for (const listener of listeners) {
 		try {
