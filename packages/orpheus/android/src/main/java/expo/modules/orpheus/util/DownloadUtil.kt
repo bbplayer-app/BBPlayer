@@ -13,6 +13,7 @@ import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadNotificationHelper
@@ -59,7 +60,7 @@ object DownloadUtil {
                 context,
                 databaseProvider,
                 DownloadCache.getStableCache(context),
-                getDownloadDataSourceFactory(),
+                getDownloadDataSourceFactory(context),
                 Executors.newFixedThreadPool(6)
             ).apply {
                 maxParallelDownloads = this@DownloadUtil.maxParallelDownloads
@@ -87,10 +88,10 @@ object DownloadUtil {
     @Synchronized
     fun getPlayerDataSourceFactory(context: Context): DataSource.Factory {
         if (playerDataSourceFactory == null) {
-            val upstreamFactory = getUpstreamFactory(forPlayback = true)
-
             val downloadCache = DownloadCache.getStableCache(context)
             val lruCache = DownloadCache.getLruCache(context)
+
+            val upstreamFactory = getUpstreamFactory(forPlayback = true, cache = lruCache)
 
             val cacheFactory = CacheDataSource.Factory()
                 .setCache(lruCache)
@@ -277,14 +278,75 @@ object DownloadUtil {
 
 
     @Synchronized
-    private fun getDownloadDataSourceFactory(): DataSource.Factory {
+    private fun getDownloadDataSourceFactory(context: Context): DataSource.Factory {
         if (downloadDataSourceFactory == null) {
-            downloadDataSourceFactory = getUpstreamFactory(forPlayback = false)
+            downloadDataSourceFactory = getUpstreamFactory(
+                forPlayback = false,
+                cache = DownloadCache.getStableCache(context),
+            )
         }
         return downloadDataSourceFactory!!
     }
 
-    private fun getUpstreamFactory(forPlayback: Boolean): DataSource.Factory {
+    /**
+     * 清掉这首歌当前档位的在线播放缓存（连同记录的流标识），下次打开会从头重新取流。
+     * 用于缓存内容已经损坏、解析失败的情况
+     */
+    fun purgePlaybackCache(context: Context, uriString: String): String {
+        val quality = pinnedCacheQualities[uriString]
+            ?: playableQualityOf(GeneralStorage.getPreferredAudioQuality())
+        val cacheKey = playbackCacheKeyOf(uriString, quality)
+        val cache = DownloadCache.getLruCache(context)
+        cache.removeResource(cacheKey)
+        // 有读写锁时 removeResource 只删 span、不删条目，元数据还在，要单独清掉流标识
+        try {
+            cache.applyContentMetadataMutations(
+                cacheKey,
+                ContentMetadataMutations().remove(STREAM_IDENTITY_METADATA_KEY),
+            )
+        } catch (e: Cache.CacheException) {
+            NativeLog.warning(LogTags.STREAM, "stream.cache.purge_metadata_failed", emptyMap(), e)
+        }
+        return cacheKey
+    }
+
+    /** 缓存元数据里记录这个 key 已缓存的字节来自哪条流 */
+    private const val STREAM_IDENTITY_METADATA_KEY = "orpheus_stream"
+
+    /**
+     * 续读时取到的流和缓存里已有的不是同一条（比如请求 Hi-Res 这次 B 站没给 flac，退回了普通音质）。
+     * 不同流的字节不能拼进同一个缓存文件，否则文件会损坏
+     */
+    class StreamMismatchException(cacheKey: String, cached: String, resolved: String) :
+        IOException("Resolved stream $resolved does not match cached stream $cached for $cacheKey")
+
+    /**
+     * 第一次写入时记下流标识；之后每次取流（续读、seek、重试）都和它比对，不一致就拒绝打开。
+     * 缓存里还没有字节时（新 key 或已被淘汰）以本次取到的流为准
+     */
+    private fun checkStreamIdentity(cache: Cache, cacheKey: String, identity: String) {
+        val cached = cache.getContentMetadata(cacheKey).get(STREAM_IDENTITY_METADATA_KEY, null as String?)
+        if (cached == identity) return
+        if (cached != null && cache.getCachedSpans(cacheKey).isNotEmpty()) {
+            NativeLog.warning(
+                LogTags.STREAM,
+                "stream.cache.mismatch",
+                mapOf(
+                    "stream.cache_key" to cacheKey,
+                    "stream.cached_identity" to cached,
+                    "stream.resolved_identity" to identity,
+                ),
+            )
+            throw StreamMismatchException(cacheKey, cached, identity)
+        }
+        // 升级前写入的缓存没有标识，无从比对，只能从现在起记下
+        cache.applyContentMetadataMutations(
+            cacheKey,
+            ContentMetadataMutations().set(STREAM_IDENTITY_METADATA_KEY, identity),
+        )
+    }
+
+    private fun getUpstreamFactory(forPlayback: Boolean, cache: Cache): DataSource.Factory {
         val httpDataSourceFactory = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(
             expo.modules.orpheus.network.OkHttpClientManager.okHttpClient
         )
@@ -292,7 +354,7 @@ object DownloadUtil {
 
         return ResolvingDataSource.Factory(
             DataSource.Factory { BilibiliFallbackDataSource(httpDataSourceFactory) },
-            BilibiliResolver(forPlayback)
+            BilibiliResolver(forPlayback, cache)
         )
     }
 
@@ -374,8 +436,10 @@ object DownloadUtil {
         }
     }
 
-    private class BilibiliResolver(private val forPlayback: Boolean) :
-        ResolvingDataSource.Resolver {
+    private class BilibiliResolver(
+        private val forPlayback: Boolean,
+        private val cache: Cache,
+    ) : ResolvingDataSource.Resolver {
         override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
             val requestUri = dataSpec.uri
             if (isBilibiliUri(requestUri)) {
@@ -401,6 +465,13 @@ object DownloadUtil {
                         parent = resolveSpan,
                     )
                     val urls = resolved.urls
+                    // 缓存 key 要和外层 CacheDataSource 的 key 工厂一致
+                    val cacheKey = if (forPlayback) playbackCacheKeyOf(requestUri) else downloadCacheKeyOf(requestUri)
+                    checkStreamIdentity(
+                        cache,
+                        cacheKey,
+                        "${resolved.kind}:${resolved.streamId ?: resolved.codecs ?: "unknown"}",
+                    )
                     val qualityInfo = AudioQualityInfo(
                         preferredQuality = preferred,
                         actualKind = resolved.kind,
@@ -455,6 +526,8 @@ object DownloadUtil {
                         .build()
                     resolveStatus = SpanStatus.OK
                     return resolvedSpec
+                } catch (e: StreamMismatchException) {
+                    throw e
                 } catch (e: Exception) {
                     if (forPlayback) OrpheusTelemetry.recordStream(uri.toString(), mapOf("kind" to "resolve_failed"))
                     // 播放器会重试，重试耗尽才会变成 onPlayerError

@@ -14,6 +14,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.ParserException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
@@ -21,6 +22,9 @@ import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -70,6 +74,7 @@ import expo.modules.orpheus.util.TrackResumeStorage
 import expo.modules.orpheus.util.toMediaItem
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 
 class OrpheusMusicService : MediaLibraryService() {
@@ -129,6 +134,10 @@ class OrpheusMusicService : MediaLibraryService() {
 
     companion object {
         private const val RESUME_SAVE_INTERVAL_MS = 5000L
+        private const val CORRUPT_CACHE_RECOVERY_COOLDOWN_MS = 60_000L
+
+        private inline fun <reified T : Throwable> Throwable.hasCause(): Boolean =
+            generateSequence(this) { it.cause }.take(16).any { it is T }
 
         var instance: OrpheusMusicService? = null
             private set(value) {
@@ -389,6 +398,7 @@ class OrpheusMusicService : MediaLibraryService() {
             tracker.onAudioFormatChangedListener = ::onAudioFormatChanged
             player?.addAnalyticsListener(tracker)
         }
+        player?.addAnalyticsListener(corruptCacheListener)
 
         shuffleManager = ShuffleManager { player }
 
@@ -571,6 +581,89 @@ class OrpheusMusicService : MediaLibraryService() {
             next.takeIf { it != C.INDEX_UNSET }
                 ?.let { player.getMediaItemAt(it).localConfiguration?.uri?.toString() },
         )
+    }
+
+    /** 每首歌最近一次因缓存损坏自动重载的时间，防止缓存以外的原因导致反复重载 */
+    private val corruptCacheRecoveredAt = HashMap<String, Long>()
+
+    /** 预加载时就发现缓存损坏的歌，等它成为当前曲目时再重载 */
+    private val pendingCorruptCacheReloads = HashSet<String>()
+
+    @OptIn(UnstableApi::class)
+    private val corruptCacheListener = object : AnalyticsListener {
+        override fun onLoadError(
+            eventTime: AnalyticsListener.EventTime,
+            loadEventInfo: LoadEventInfo,
+            mediaLoadData: MediaLoadData,
+            error: IOException,
+            wasCanceled: Boolean,
+        ) {
+            // 解析失败不会重试，播放器也不会报错，只会卡住直到卡死检测超时
+            if (!error.hasCause<ParserException>()) return
+            if (eventTime.timeline.isEmpty) return
+            val uri = eventTime.timeline
+                .getWindow(eventTime.windowIndex, Timeline.Window())
+                .mediaItem.localConfiguration?.uri?.toString() ?: return
+            val player = player ?: return
+            if (eventTime.windowIndex == player.currentMediaItemIndex) {
+                recoverFromCorruptCache(uri, error)
+            } else if (canRecoverFromCorruptCache(uri)) {
+                purgeCorruptCache(uri, error)
+                pendingCorruptCacheReloads.add(uri)
+            }
+        }
+    }
+
+    /**
+     * 这个播放错误会不会被自动恢复（清掉当前曲目的播放缓存后重载）：
+     * 续读时取到的流和已缓存的不一致、重试几次仍然如此，说明这首歌现在只能拿到另一条流；
+     * 或者缓存内容本身已经损坏、解析失败
+     */
+    fun isRecoverableCacheError(error: androidx.media3.common.PlaybackException): Boolean {
+        if (!error.hasCause<DownloadUtil.StreamMismatchException>() && !error.hasCause<ParserException>()) {
+            return false
+        }
+        val uri = player?.currentMediaItem?.localConfiguration?.uri?.toString() ?: return false
+        return canRecoverFromCorruptCache(uri)
+    }
+
+    /** 只处理在线播放缓存里的 B 站音轨：下载的文件坏了清 LRU 也没用 */
+    private fun canRecoverFromCorruptCache(uriString: String): Boolean {
+        val uri = uriString.toUri()
+        if (uri.scheme != "orpheus" || uri.host != "bilibili") return false
+        if (DownloadUtil.pinnedPlaybackSourceIsDownloadOf(uriString) == true) return false
+        val last = corruptCacheRecoveredAt[uriString] ?: return true
+        return System.currentTimeMillis() - last > CORRUPT_CACHE_RECOVERY_COOLDOWN_MS
+    }
+
+    private fun purgeCorruptCache(uriString: String, error: Throwable) {
+        corruptCacheRecoveredAt[uriString] = System.currentTimeMillis()
+        val cacheKey = DownloadUtil.purgePlaybackCache(this, uriString)
+        NativeLog.warning(
+            LogTags.STREAM,
+            "stream.cache.corrupt_purged",
+            mapOf("stream.cache_key" to cacheKey),
+            error,
+        )
+    }
+
+    /** 清掉当前曲目损坏的播放缓存并从原位置重新加载；返回是否处理了 */
+    private fun recoverFromCorruptCache(uriString: String, error: Throwable): Boolean {
+        val player = player ?: return false
+        if (player.currentMediaItem?.localConfiguration?.uri?.toString() != uriString) return false
+        if (!canRecoverFromCorruptCache(uriString)) return false
+        pendingCorruptCacheReloads.remove(uriString)
+        // 先停掉播放器，释放还持有这个缓存 key 的数据源，再删缓存
+        val index = player.currentMediaItemIndex
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = player.playWhenReady
+        audioDebugTracker?.invalidateInputFormat()
+        player.stop()
+        purgeCorruptCache(uriString, error)
+        player.seekTo(index, position)
+        player.prepare()
+        if (wasPlaying) player.play()
+        return true
     }
 
     @OptIn(UnstableApi::class)
@@ -964,6 +1057,14 @@ class OrpheusMusicService : MediaLibraryService() {
                     return
                 }
                 currentMediaId = mediaId
+                mediaItem?.localConfiguration?.uri?.toString()
+                    ?.takeIf { it in pendingCorruptCacheReloads }
+                    ?.let { uri ->
+                        // 当前这次切歌回调里直接 stop 会打断播放器内部状态，放到下一轮
+                        serviceHandler.post {
+                            recoverFromCorruptCache(uri, IOException("Preloaded cache was corrupt"))
+                        }
+                    }
                 mediaItem?.localConfiguration?.uri?.let { uri ->
                     broadcastAudioQuality(currentAudioQualityInfo(uri))
                 }
@@ -1007,6 +1108,11 @@ class OrpheusMusicService : MediaLibraryService() {
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 PlaybackTracer.onPlayerError(error.errorCodeName, error)
+                // 放到下一轮再处理，其他监听（ExpoOrpheusModule）还要用重载前的状态判断要不要报给 JS
+                if (isRecoverableCacheError(error)) {
+                    val uri = player?.currentMediaItem?.localConfiguration?.uri?.toString()
+                    if (uri != null) serviceHandler.post { recoverFromCorruptCache(uri, error) }
+                }
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
