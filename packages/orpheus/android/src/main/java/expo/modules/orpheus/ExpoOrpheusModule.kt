@@ -170,7 +170,7 @@ class ExpoOrpheusModule : Module() {
         override fun onPlayerError(error: PlaybackException) {
             val service = OrpheusMusicService.instance
             val mediaId = player?.currentMediaItem?.mediaId
-            // 播放缓存损坏，服务会清缓存后自动重载，用户无感知，不报给 JS
+            // 续读时流对不上，服务会清缓存后从原位置自动重载，用户无感知，不报给 JS
             if (service?.isRecoverableCacheError(error) == true) {
                 NativeLog.warning(
                     LogTags.PLAYER,

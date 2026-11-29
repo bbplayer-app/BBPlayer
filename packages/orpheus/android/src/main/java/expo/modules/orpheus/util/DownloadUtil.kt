@@ -290,7 +290,7 @@ object DownloadUtil {
 
     /**
      * 清掉这首歌当前档位的在线播放缓存（连同记录的流标识），下次打开会从头重新取流。
-     * 用于缓存内容已经损坏、解析失败的情况
+     * 用于续读时一直只能拿到另一条流、已缓存的部分没法接着用的情况
      */
     fun purgePlaybackCache(context: Context, uriString: String): String {
         val quality = pinnedCacheQualities[uriString]
