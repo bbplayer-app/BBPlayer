@@ -382,7 +382,7 @@ const styles = StyleSheet.create({
 
 export default function SearchPage() {
 	return (
-		<NativeTabPage>
+		<NativeTabPage name='(tabs)/index'>
 			<SearchPageContent />
 		</NativeTabPage>
 	)

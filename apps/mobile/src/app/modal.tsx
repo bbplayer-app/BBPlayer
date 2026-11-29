@@ -5,6 +5,7 @@ import { Portal } from 'react-native-paper'
 
 import ActivityIndicator from '@/components/common/ActivityIndicator'
 import AnimatedModalOverlay from '@/components/common/AnimatedModalOverlay'
+import { SectionErrorBoundary } from '@/components/error-boundary'
 import { modalRegistry } from '@/components/ModalRegistry'
 import usePreventRemove from '@/hooks/router/usePreventRemove'
 import { useModalStore } from '@/hooks/stores/useModalStore'
@@ -69,17 +70,25 @@ export default function ModalHost() {
 						}}
 						contentStyle={{ zIndex }}
 					>
-						<Suspense
-							fallback={
-								<View style={styles.loadingContainer}>
-									<ActivityIndicator size='large' />
-								</View>
-							}
+						<SectionErrorBoundary
+							name={`modal.${m.key}`}
+							title='窗口出错了'
+							style={styles.errorCard}
+							// 出错后无论 dismissible 与否都要能关掉
+							onClose={() => useModalStore.getState().close(m.key)}
 						>
-							{/*
-            // @ts-expect-error -- 懒得管了*/}
-							<Component {...m.props} />
-						</Suspense>
+							<Suspense
+								fallback={
+									<View style={styles.loadingContainer}>
+										<ActivityIndicator size='large' />
+									</View>
+								}
+							>
+								{/*
+	            // @ts-expect-error -- 懒得管了*/}
+								<Component {...m.props} />
+							</Suspense>
+						</SectionErrorBoundary>
 					</AnimatedModalOverlay>
 				)
 			})}
@@ -91,6 +100,11 @@ export default function ModalHost() {
 }
 
 const styles = StyleSheet.create({
+	errorCard: {
+		width: 320,
+		maxWidth: '90%',
+		alignSelf: 'center',
+	},
 	loadingContainer: {
 		width: 200,
 		height: 150,

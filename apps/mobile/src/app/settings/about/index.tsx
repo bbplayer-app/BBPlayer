@@ -1,7 +1,5 @@
-import * as Application from 'expo-application'
 import * as Clipboard from 'expo-clipboard'
 import { useRouter } from 'expo-router'
-import * as Updates from 'expo-updates'
 import * as WebBrowser from 'expo-web-browser'
 import { ScrollView, StyleSheet, View } from 'react-native'
 import {
@@ -18,6 +16,7 @@ import Button from '@/components/common/Button'
 import { useSettingsSplit } from '@/components/layout/SettingsNavigation'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import { getDiagnosticId } from '@/lib/config/sentry'
+import { appVersionText } from '@/utils/appVersion'
 import toast from '@/utils/toast'
 
 const openExternalLink = async (url: string) => {
@@ -46,10 +45,6 @@ const copyDiagnosticId = async (id: string) => {
 	})
 }
 
-const updateTime = Updates.createdAt
-	? `${Updates.createdAt.getFullYear()}-${Updates.createdAt.getMonth() + 1}-${Updates.createdAt.getDate()}`
-	: ''
-
 export default function AboutSettingsPage() {
 	const router = useRouter()
 	const split = useSettingsSplit()
@@ -59,11 +54,7 @@ export default function AboutSettingsPage() {
 
 	const diagnosticId = getDiagnosticId()
 
-	const versionText = `v${Application.nativeApplicationVersion}:${Application.nativeBuildVersion}${
-		Updates.updateId
-			? ` hotfix-${Updates.updateId.slice(0, 7)}-${updateTime}`
-			: ''
-	}`
+	const versionText = appVersionText
 
 	return (
 		<View style={[styles.container, { backgroundColor: colors.background }]}>

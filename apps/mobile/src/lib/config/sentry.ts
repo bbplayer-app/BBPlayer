@@ -12,6 +12,7 @@ import * as Application from 'expo-application'
 import * as Updates from 'expo-updates'
 import { Platform } from 'react-native'
 
+import { publishFatalError } from '@/components/error-boundary/fatalErrorBus'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { getNativeModuleFingerprint } from '@/lib/config/sentryFingerprint'
 import { configuredChannel } from '@/lib/services/updateTelemetry'
@@ -309,6 +310,8 @@ export function initializeSentry() {
 
 	// 设置全局错误处理器，捕获未被处理的 JS 错误
 	if (!development) {
+		// init 时未启用的话 Sentry 不会安装 ReactNativeErrorHandlers，会话中途再开启也不会补装
+		const sentryHandlesFatals = isSentryTelemetryEnabled()
 		// oxlint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
 		const errorUtils = (global as any).ErrorUtils
 
@@ -324,6 +327,10 @@ export function initializeSentry() {
 						isFatal: String(isFatal),
 					},
 				})
+
+				// Sentry 未启用时它的错误处理集成不会安装，GlobalErrorBoundary 收不到致命错误，
+				// 这里自己通知根错误页，不交给 RN 默认 handler 直接崩溃
+				if (isFatal && !sentryHandlesFatals && publishFatalError(error)) return
 
 				// oxlint-disable-next-line @typescript-eslint/no-unsafe-call
 				originalErrorHandler(error, isFatal)

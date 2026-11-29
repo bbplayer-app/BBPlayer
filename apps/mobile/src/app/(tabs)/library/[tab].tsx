@@ -184,7 +184,7 @@ const styles = StyleSheet.create({
 
 export default function Library() {
 	return (
-		<NativeTabPage>
+		<NativeTabPage name='(tabs)/library/[tab]'>
 			<LibraryContent />
 		</NativeTabPage>
 	)
