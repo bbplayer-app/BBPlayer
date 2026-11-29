@@ -23,6 +23,12 @@ import {
 
 export const QUALITY_CONFIRM_TIMEOUT_MS = 3_000
 
+/**
+ * 等原生回答 reload 的上限。iOS 要取到新的流、加载好以后才回答，回答之后再给
+ * QUALITY_CONFIRM_TIMEOUT_MS 等新的流开始播放；Android 立刻回答，等于没有这一段
+ */
+export const QUALITY_RELOAD_TIMEOUT_MS = 15_000
+
 const SWITCH_IN_PROGRESS_MESSAGE = {
 	message: '正在切换，请稍等',
 	description: '这次切换完成后再选别的档位',
@@ -84,7 +90,7 @@ export function useAudioQualitySwitch({
 		pendingRef.current = target
 		switchingRef.current = true
 		setPendingTarget(target)
-		switchTimerRef.current?.start()
+		switchTimerRef.current?.start(QUALITY_RELOAD_TIMEOUT_MS)
 	}, [])
 
 	useEffect(() => {
@@ -182,6 +188,9 @@ export function useAudioQualitySwitch({
 			const result = await Orpheus.reloadCurrentTrackForQualityChange()
 
 			if (result.reloaded) {
+				// 新的流已经换上，从现在起给它确认的时间；事件先到、切换已结束时 restart 什么也不做
+				switchTimerRef.current?.restart(QUALITY_CONFIRM_TIMEOUT_MS)
+
 				return
 			}
 

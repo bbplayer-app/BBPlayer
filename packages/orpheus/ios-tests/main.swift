@@ -814,10 +814,12 @@ test("a new quality choice reloads the track where playback has got to") {
     check(result.reloaded && result.reason == "reloaded", "A should reload")
     check(BilibiliApi.shared.streamRequests.map(\.quality) == [.hires], "with the new choice")
     check(f.player.currentItem?.url == hlsPlaylist && f.player.rate > 0, "A should play on meanwhile")
-    f.player.advance(to: 33)
     f.player.calls.removeAll()
     answerHls("A")
-    check(f.player.calls.contains("seek:33"), "at the position reached when the stream came back")
+    check(f.player.count("replace:\(hlsPlaylist)") == 0, "the old item should play on while the new asset loads")
+    f.player.advance(to: 33)
+    check(finishTrackLoad(hlsPlaylist), "the new asset should be loading")
+    check(f.player.calls.contains("seek:33"), "at the position reached once the new asset was ready")
     check(f.player.rate > 0, "and keep playing")
     check(f.events.errors.isEmpty, "a reload is not an error")
 }
@@ -874,6 +876,7 @@ test("a lookup a failure started during a reload doesn't replace the reloaded st
     pump()
     check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [true, false], "the reload and the MP4 fallback should both be on their way")
     answerHls("A")
+    check(finishTrackLoad(hlsPlaylist), "the new asset should be loading")
     check(f.player.currentItem?.url == hlsPlaylist, "the reloaded stream should be loaded")
     answer("A")
     check(f.player.currentItem?.url == hlsPlaylist, "the older MP4 lookup must not replace it")
@@ -888,6 +891,7 @@ test("a reload that lands after a failure resumes where the failure happened") {
     pump()
     f.player.calls.removeAll()
     answerHls("A")
+    check(finishTrackLoad(hlsPlaylist), "the new asset should be loading")
     check(f.player.calls.contains("seek:42"), "the reloaded stream should start where the failed one stopped, not from the top")
 }
 
@@ -902,6 +906,7 @@ test("a reload that lands before the failure is handled resumes where the item f
     BilibiliApi.shared.answerStream(.success(BilibiliStream(urls: ["https://cdn0.test/A.m4s"], segmentBase: segmentBase, measuredLoudness: nil)))
     f.player.failItem(offline)
     pump()
+    check(finishTrackLoad(hlsPlaylist), "the new asset should be loading")
     check(f.player.calls.contains("seek:42"), "the reloaded stream should start where the item failed, not from the top")
 }
 
@@ -967,7 +972,34 @@ test("with the spectrum on, an HLS item the move couldn't replace switches, then
     check(BilibiliApi.shared.streamRequests.map(\.quality) == [.hires], "with the new choice")
     check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [true], "as audio")
     answerHls("A")
+    check(finishTrackLoad(hlsPlaylist), "the new asset should be loading")
     check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [false], "the new item should move to the MP4 again")
+}
+
+test("a skip while the new asset loads drops the switch") {
+    let f = playingHlsA()
+    var answers: [OrpheusPlayerManager.QualityReloadResult] = []
+    _ = f.manager.reloadCurrentTrackForQualityChange { answers.append($0) }
+    answerHls("A")
+    f.manager.playNext()
+    check(answers.map(\.reason) == ["no_track"], "the switch should be answered as replaced")
+    f.player.calls.removeAll()
+    check(finishTrackLoad(hlsPlaylist), "the new asset was loading")
+    check(f.player.count("replace:\(hlsPlaylist)") == 0, "A's new stream must not load over B")
+}
+
+test("a failover while the new asset loads answers failed and lets the spectrum move go ahead") {
+    let f = playingHlsA(mirrors: 1)
+    var answers: [OrpheusPlayerManager.QualityReloadResult] = []
+    _ = f.manager.reloadCurrentTrackForQualityChange { answers.append($0) }
+    answerHls("A")
+    setSpectrum(f, true)
+    check(BilibiliApi.shared.streamRequests.isEmpty, "the spectrum's move should wait for the switch")
+    f.player.failItem(offline)
+    pump()
+    check(finishTrackLoad(hlsPlaylist), "the new asset was loading")
+    check(answers.map(\.reason) == ["failed"], "the mirror kept the old choice, so the switch failed")
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [false], "the move to the MP4 should go ahead for the mirror")
 }
 
 test("with the spectrum on, a new choice is kept for when it is off") {
@@ -1044,6 +1076,8 @@ test("a reload's lookup that fails is answered as failed") {
     var reloaded: [OrpheusPlayerManager.QualityReloadResult] = []
     _ = g.manager.reloadCurrentTrackForQualityChange { reloaded.append($0) }
     answerHls("A")
+    check(reloaded.isEmpty, "not before the new asset has loaded")
+    check(finishTrackLoad(hlsPlaylist), "the new asset should be loading")
     check(reloaded.map(\.reason) == ["reloaded"] && reloaded.first?.reloaded == true, "a new stream should read as reloaded")
 }
 
