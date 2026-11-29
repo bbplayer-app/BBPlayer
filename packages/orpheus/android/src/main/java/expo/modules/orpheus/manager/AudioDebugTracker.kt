@@ -335,10 +335,13 @@ class AudioDebugTracker : AnalyticsListener {
             "已缓冲（领先播放位置）" to "${bufferedAheadMs / 1000.0}s",
             "倍速 / 音调" to "${player.playbackParameters.speed}x / ${player.playbackParameters.pitch}",
             "音量" to String.format(Locale.US, "%.3f", player.volume),
-            "响度均衡增益" to if (GeneralStorage.isLoudnessNormalizationEnabled()) {
-                String.format(Locale.US, "%+.1f dB", LoudnessGainProcessor.activeGainDb)
-            } else {
+            "响度均衡增益" to if (!GeneralStorage.isLoudnessNormalizationEnabled()) {
                 "已关闭"
+            } else if (LoudnessGainProcessor.activeSkippedDolby) {
+                // 播放状态页会匹配这段文字
+                "杜比音轨不调整"
+            } else {
+                String.format(Locale.US, "%+.1f dB", LoudnessGainProcessor.activeGainDb)
             },
             "均衡器" to equalizerSummary(),
             "音频会话 ID" to player.audioSessionId.toString(),

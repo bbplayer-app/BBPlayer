@@ -1137,12 +1137,12 @@ export default function EqualizerSettingsPage() {
 						/>
 						<View style={styles.row}>
 							<View style={styles.rowText}>
-								<Text variant='bodyLarge'>防破音保护（软限幅）</Text>
+								<Text variant='bodyLarge'>防破音保护</Text>
 								<Text
 									variant='bodySmall'
 									style={{ color: colors.onSurfaceVariant }}
 								>
-									抑制提升带来的削波失真，可能略微压缩动态。
+									音量超过上限时短暂压低音量，避免破音。关闭后超出的部分直接截掉。
 								</Text>
 							</View>
 							<UniversalSwitch

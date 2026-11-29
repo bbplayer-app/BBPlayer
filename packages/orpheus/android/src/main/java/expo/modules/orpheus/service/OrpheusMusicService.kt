@@ -50,10 +50,10 @@ import expo.modules.orpheus.manager.LyricsConsumer
 import expo.modules.orpheus.manager.LyriconBackend
 import expo.modules.orpheus.manager.MeizuStatusBarLyricsBackend
 import expo.modules.orpheus.manager.FfmpegFirstMediaCodecAudioRenderer
-import expo.modules.orpheus.manager.LoudnessAudioSink
 import expo.modules.orpheus.manager.LoudnessGainProcessor
 import expo.modules.orpheus.manager.LoudnessStreamTracker
 import expo.modules.orpheus.manager.LoudnessTrackingRenderer
+import expo.modules.orpheus.manager.PcmProcessingAudioSink
 import expo.modules.orpheus.manager.SpectrumCaptureAudioSink
 import expo.modules.orpheus.manager.StatusBarLyricsManager
 import expo.modules.orpheus.manager.SuperLyricBackend
@@ -328,16 +328,20 @@ class OrpheusMusicService : MediaLibraryService() {
             ): AudioSink? {
                 this.enableFloatOutput = enableFloatOutput
                 this.enableAudioOutputPlaybackParams = enableAudioOutputPlaybackParams
-                // 响度均衡在 audioProcessorChain 里做，开启 float 输出会绕过这条链，见 LoudnessGainProcessor
-                val loudnessProcessor = LoudnessGainProcessor(loudnessTracker)
-                val equalizerProcessor = EqualizerAudioProcessor(EqualizerConfigHolder)
+                // 响度均衡和均衡器在 PcmProcessingAudioSink 里用浮点做，交给 DefaultAudioSink 的已经是 16 位，
+                // 所以 DefaultAudioSink 自己不需要处理器。开启 float 输出会绕过倍速，所以不要开启
                 val audioSink = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
-                    .setAudioProcessors(arrayOf<AudioProcessor>(loudnessProcessor, equalizerProcessor))
+                    .setAudioProcessors(arrayOf<AudioProcessor>())
                     .build()
+                val pcmSink = PcmProcessingAudioSink(
+                    audioSink,
+                    LoudnessGainProcessor(loudnessTracker),
+                    EqualizerAudioProcessor(EqualizerConfigHolder),
+                )
                 // 包一层，让频谱可以直接拿到播放器自己的 PCM
-                return SpectrumCaptureAudioSink(LoudnessAudioSink(audioSink, loudnessProcessor))
+                return SpectrumCaptureAudioSink(pcmSink)
             }
 
             override fun buildAudioRenderers(
