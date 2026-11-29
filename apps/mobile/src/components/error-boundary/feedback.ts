@@ -81,6 +81,11 @@ export async function openErrorFeedback(input: ErrorReportInput) {
 
 	alert('已复制错误信息', '可以粘贴到 GitHub issue 里反馈给我们', [
 		{ text: '好' },
-		{ text: '去 GitHub 反馈', onPress: openIssuePage },
+		{
+			text: '去 GitHub 反馈',
+			onPress: openIssuePage,
+			// 从弹窗里的错误卡片进来时原弹窗还开着，不能等所有弹窗关闭后才跳转
+			afterModalHostClosed: false,
+		},
 	])
 }

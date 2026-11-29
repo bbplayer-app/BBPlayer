@@ -35,6 +35,8 @@ export interface AppErrorBoundaryProps {
 	/** 任意一项变化时自动清除错误状态，例如换歌、换路由参数 */
 	resetKeys?: readonly unknown[]
 	onReset?: () => void
+	/** 捕获到错误后调用，用于让依赖子树挂载的外部状态（如等待挂载的 promise）收尾 */
+	onError?: (error: Error) => void
 	/**
 	 * 渲染函数（会被直接调用，不是组件），里面不能用 hook，需要 hook 时返回一个组件元素。
 	 * 为 null 时出错的部分直接不渲染
@@ -116,6 +118,8 @@ class BoundaryCore extends Component<
 			componentStack,
 			canRetry: this.quickFailures < MAX_QUICK_FAILURES,
 		})
+
+		this.props.onError?.(error)
 	}
 
 	componentDidUpdate(prevProps: AppErrorBoundaryProps) {

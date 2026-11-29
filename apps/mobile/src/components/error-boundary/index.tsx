@@ -12,7 +12,7 @@ export { default as AppErrorBoundary } from './AppErrorBoundary'
 
 type BoundaryOptions = Pick<
 	AppErrorBoundaryProps,
-	'name' | 'scope' | 'resetKeys' | 'onReset' | 'children'
+	'name' | 'scope' | 'resetKeys' | 'onReset' | 'onError' | 'children'
 >
 
 /** 页面级 boundary：页面出错时显示整页的错误界面，提供重试、返回和反馈 */

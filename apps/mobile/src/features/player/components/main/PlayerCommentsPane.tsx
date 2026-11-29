@@ -11,11 +11,13 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import IconButton from '@/components/common/IconButton'
+import { SectionErrorBoundary } from '@/components/error-boundary'
 import {
 	CommentsList,
 	CommentRepliesList,
 } from '@/features/comments/components/CommentsList'
 import { usePlayerCommentsPaneStore } from '@/hooks/stores/usePlayerCommentsPaneStore'
+import { ProjectScope } from '@/types/core/scope'
 
 const closeComments = () => usePlayerCommentsPaneStore.getState().close()
 const closeReply = () => usePlayerCommentsPaneStore.getState().closeReply()
@@ -97,25 +99,33 @@ export function PlayerCommentsPane({ bvid }: { bvid: string | undefined }) {
 					testID='player-comments-close'
 				/>
 			</View>
-			{loadedBvid && (
-				<>
-					<View style={[styles.fill, replyId !== null && styles.hidden]}>
-						<CommentsList
-							bvid={loadedBvid}
-							onReplyPress={(item) =>
-								usePlayerCommentsPaneStore.getState().openReply(item.rpid)
-							}
-						/>
-					</View>
-					{replyId !== null && (
-						<CommentRepliesList
-							key={replyId}
-							bvid={loadedBvid}
-							rpid={replyId}
-						/>
-					)}
-				</>
-			)}
+			{/* 错误边界放在面板外壳里，出错卡片随面板一起收起，不占歌词区域 */}
+			<SectionErrorBoundary
+				name='player.comments'
+				scope={ProjectScope.Player}
+				resetKeys={[loadedBvid]}
+				title='评论显示出错了'
+			>
+				{loadedBvid && (
+					<>
+						<View style={[styles.fill, replyId !== null && styles.hidden]}>
+							<CommentsList
+								bvid={loadedBvid}
+								onReplyPress={(item) =>
+									usePlayerCommentsPaneStore.getState().openReply(item.rpid)
+								}
+							/>
+						</View>
+						{replyId !== null && (
+							<CommentRepliesList
+								key={replyId}
+								bvid={loadedBvid}
+								rpid={replyId}
+							/>
+						)}
+					</>
+				)}
+			</SectionErrorBoundary>
 		</Animated.View>
 	)
 }

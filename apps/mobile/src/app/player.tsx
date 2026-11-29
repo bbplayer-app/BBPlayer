@@ -117,6 +117,9 @@ function writeCachedPalette(key: string, palette: ExtractedPalette) {
 	}
 }
 
+const unmountChaptersSheet = () =>
+	usePlayerChaptersSheetStore.getState().unmount()
+
 export default function PlayerPage() {
 	const theme = useTheme()
 	const colors = theme.colors
@@ -530,14 +533,7 @@ export default function PlayerPage() {
 											]}
 										>
 											<PlayerCommentsCovered>{reader}</PlayerCommentsCovered>
-											<SectionErrorBoundary
-												name='player.comments'
-												scope={ProjectScope.Player}
-												resetKeys={[bvid]}
-												title='评论显示出错了'
-											>
-												<PlayerCommentsPane bvid={bvid} />
-											</SectionErrorBoundary>
+											<PlayerCommentsPane bvid={bvid} />
 										</View>
 									</View>
 								) : (
@@ -572,6 +568,8 @@ export default function PlayerPage() {
 							name='player.chapters'
 							scope={ProjectScope.Player}
 							resetKeys={[trackKey]}
+							// 首次渲染就失败时挂载 effect 不会执行，要在这里结束 open() 的挂载等待
+							onError={unmountChaptersSheet}
 						>
 							<PlayerChaptersSheet />
 						</SilentErrorBoundary>
