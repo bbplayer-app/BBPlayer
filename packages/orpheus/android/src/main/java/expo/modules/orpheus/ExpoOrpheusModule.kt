@@ -178,6 +178,16 @@ class ExpoOrpheusModule : Module() {
         override fun onPlayerError(error: PlaybackException) {
             val service = OrpheusMusicService.instance
             val mediaId = player?.currentMediaItem?.mediaId
+            // 续读时流对不上，服务会清缓存后从原位置自动重载，用户无感知，不报给 JS
+            if (service?.isRecoverableCacheError(error) == true) {
+                NativeLog.warning(
+                    LogTags.PLAYER,
+                    "player.error.recovering",
+                    mapOf("error.code_name" to error.errorCodeName, "track.id" to mediaId),
+                    error,
+                )
+                return
+            }
             val audioState = service?.audioDebugTracker?.describeAudioState()
             // 先写 context 再发事件：JS 收到事件后上报的 issue 才能带上它
             OrpheusTelemetry.update(

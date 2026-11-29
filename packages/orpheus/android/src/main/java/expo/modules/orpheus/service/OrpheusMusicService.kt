@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
@@ -132,6 +133,10 @@ class OrpheusMusicService : MediaLibraryService() {
 
     companion object {
         private const val RESUME_SAVE_INTERVAL_MS = 5000L
+        private const val STREAM_MISMATCH_RECOVERY_COOLDOWN_MS = 60_000L
+
+        private inline fun <reified T : Throwable> Throwable.hasCause(): Boolean =
+            generateSequence(this) { it.cause }.take(16).any { it is T }
 
         var instance: OrpheusMusicService? = null
             private set(value) {
@@ -578,6 +583,52 @@ class OrpheusMusicService : MediaLibraryService() {
         )
     }
 
+    /** 每首歌最近一次因流对不上而自动重载的时间，防止缓存以外的原因导致反复重载 */
+    private val streamMismatchRecoveredAt = HashMap<String, Long>()
+
+    /**
+     * 这个播放错误会不会被自动恢复：续读时取到的流和已缓存的不一致，重试几次仍然如此，
+     * 说明这首歌现在只能拿到另一条流，此时清掉它的播放缓存，从原位置用新的流重新加载
+     */
+    fun isRecoverableCacheError(error: androidx.media3.common.PlaybackException): Boolean {
+        if (!error.hasCause<DownloadUtil.StreamMismatchException>()) return false
+        val uri = player?.currentMediaItem?.localConfiguration?.uri?.toString() ?: return false
+        return canRecoverFromStreamMismatch(uri)
+    }
+
+    /** 只处理在线播放的 B 站音轨：播放下载文件时不会重新取流 */
+    private fun canRecoverFromStreamMismatch(uriString: String): Boolean {
+        val uri = uriString.toUri()
+        if (uri.scheme != "orpheus" || uri.host != "bilibili") return false
+        if (DownloadUtil.pinnedPlaybackSourceIsDownloadOf(uriString) == true) return false
+        val last = streamMismatchRecoveredAt[uriString] ?: return true
+        return SystemClock.elapsedRealtime() - last > STREAM_MISMATCH_RECOVERY_COOLDOWN_MS
+    }
+
+    /** 清掉当前曲目的播放缓存并从原位置重新加载 */
+    private fun recoverFromStreamMismatch(uriString: String, error: Throwable) {
+        val player = player ?: return
+        if (player.currentMediaItem?.localConfiguration?.uri?.toString() != uriString) return
+        if (!canRecoverFromStreamMismatch(uriString)) return
+        streamMismatchRecoveredAt[uriString] = SystemClock.elapsedRealtime()
+        // 先停掉播放器，释放还持有这个缓存 key 的数据源，再删缓存
+        val index = player.currentMediaItemIndex
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = player.playWhenReady
+        audioDebugTracker?.invalidateInputFormat()
+        player.stop()
+        val cacheKey = DownloadUtil.purgePlaybackCache(this, uriString)
+        NativeLog.warning(
+            LogTags.STREAM,
+            "stream.cache.mismatch_purged",
+            mapOf("stream.cache_key" to cacheKey),
+            error,
+        )
+        player.seekTo(index, position)
+        player.prepare()
+        if (wasPlaying) player.play()
+    }
+
     @OptIn(UnstableApi::class)
     fun reloadCurrentTrackForQualityChange(): Map<String, Any> {
         val player = player ?: return mapOf("reloaded" to false, "reason" to "no_track")
@@ -1011,7 +1062,14 @@ class OrpheusMusicService : MediaLibraryService() {
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                PlaybackTracer.onPlayerError(error.errorCodeName, error)
+                // 能自动恢复的不算失败：起播事务留着，等恢复后的播放结果来结束
+                if (!isRecoverableCacheError(error)) {
+                    PlaybackTracer.onPlayerError(error.errorCodeName, error)
+                    return
+                }
+                // 放到下一轮再处理，其他监听（ExpoOrpheusModule）还要用重载前的状态判断要不要报给 JS
+                val uri = player?.currentMediaItem?.localConfiguration?.uri?.toString()
+                if (uri != null) serviceHandler.post { recoverFromStreamMismatch(uri, error) }
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
