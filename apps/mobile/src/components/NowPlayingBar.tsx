@@ -108,11 +108,11 @@ const resolveBarCover = (
 	return Platform.OS === 'ios' ? resolveBilibiliImageUrl(cover, 200) : cover
 }
 
-const playPause = async () => {
+// 按显示的图标决定操作：短暂缓冲时原生 isPlaying 会变成 false，但图标仍是暂停，点了应该暂停
+const playPause = async (showingPause: boolean) => {
 	void Haptics.performHaptics(Haptics.AndroidHaptics.Context_Click)
-	const isPlaying = await Orpheus.getIsPlaying()
 
-	if (isPlaying) {
+	if (showingPause) {
 		void Orpheus.pause()
 	} else {
 		await Orpheus.play()
@@ -456,7 +456,7 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 								<Touchable
 									testID='now-playing-play-pause'
 									style={styles.nowPlayingBarControlButton}
-									onPress={() => playPause()}
+									onPress={() => playPause(isPlaying)}
 								>
 									{isBuffering ? (
 										<ActivityIndicator size='small' />

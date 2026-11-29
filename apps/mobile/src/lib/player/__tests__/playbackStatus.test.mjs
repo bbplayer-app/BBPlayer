@@ -286,7 +286,7 @@ test('均衡器：开启但全为 0 dB 时不算处理', () => {
 		snapshot({
 			播放状态: {
 				响度均衡增益: '已关闭',
-				均衡器: '已开启，前级 +0.0 dB，限幅器开，频段 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0',
+				均衡器: '已开启（平直），前级 +0.0 dB，限幅器开，频段 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0',
 			},
 		}),
 	)
@@ -295,6 +295,21 @@ test('均衡器：开启但全为 0 dB 时不算处理', () => {
 	assert.equal(item(status, 'equalizer').value, '已开启（平直）')
 	assert.equal(item(status, 'equalizer').active, false)
 	assert.equal(status.verdict.text, '无损解码，未经处理原样输出')
+})
+
+test('均衡器：没有平直标记时，即使显示成 0.0 也算处理', () => {
+	// 原生 ±0.04 dB 按一位小数会写成 +0.0 / -0.0
+	const status = buildPlaybackStatus(
+		snapshot({
+			播放状态: {
+				响度均衡增益: '已关闭',
+				均衡器: '已开启，前级 +0.0 dB，限幅器开，频段 -0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0 +0.0',
+			},
+		}),
+	)
+
+	assert.equal(status.chain[2].main, '均衡器')
+	assert.equal(item(status, 'equalizer').active, true)
 })
 
 test('均衡器：关闭时分项显示已关闭', () => {

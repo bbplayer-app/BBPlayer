@@ -1142,7 +1142,7 @@ export default function EqualizerSettingsPage() {
 									variant='bodySmall'
 									style={{ color: colors.onSurfaceVariant }}
 								>
-									音量超过上限时短暂压低音量，避免破音。关闭后超出的部分直接截掉。
+									音量超过上限时短暂压低音量，避免破音。关闭后超出的部分直接截掉；均衡器关闭时保护始终开启。
 								</Text>
 							</View>
 							<UniversalSwitch

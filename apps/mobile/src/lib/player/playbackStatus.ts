@@ -223,7 +223,8 @@ interface EqualizerStatus {
 
 /**
  * 解析原生 AudioDebugTracker.equalizerSummary() 的输出：
- * 「已关闭」或「已开启，前级 -2.0 dB，限幅器开，频段 +3.0 +1.0 …」
+ * 「已关闭」或「已开启，前级 -2.0 dB，限幅器开，频段 +3.0 +1.0 …」；
+ * 前级和频段全为 0 时原生写成「已开启（平直），…」，不能从一位小数的文本判断（±0.04 会显示成 0.0）
  */
 function parseEqualizer(text: string | undefined): EqualizerStatus | null {
 	if (!text) return null
@@ -235,11 +236,7 @@ function parseEqualizer(text: string | undefined): EqualizerStatus | null {
 	const preampText = text.match(/前级 ([+-]?[\d.]+ dB)/)?.[1] ?? ''
 	const preampDb = parseFloatSafe(preampText) ?? 0
 
-	const gains = (text.match(/频段 (.+)$/)?.[1] ?? '')
-		.split(' ')
-		.map((gain) => parseFloatSafe(gain))
-
-	const flat = preampDb === 0 && gains.every((gain) => !gain)
+	const flat = text.startsWith('已开启（平直）')
 
 	return { enabled: true, flat, preampDb, preampText }
 }
