@@ -158,7 +158,7 @@ export default function EqPresetBar({
 					variant='bodySmall'
 					style={[styles.hint, { color: colors.onSurfaceVariant }]}
 				>
-					均衡器已关闭，选择预设后开启即可生效。
+					均衡器已关闭，此时调整预设、频段和前置增益都会保存，开启后生效。
 				</Text>
 			) : null}
 		</View>

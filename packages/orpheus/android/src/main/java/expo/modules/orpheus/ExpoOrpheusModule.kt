@@ -41,6 +41,7 @@ import expo.modules.orpheus.manager.CoverDownloadManager
 import expo.modules.orpheus.manager.EQ_BAND_COUNT
 import expo.modules.orpheus.manager.EqualizerConfigHolder
 import expo.modules.orpheus.manager.EqualizerState
+import expo.modules.orpheus.manager.sanitizeEqGain
 import expo.modules.orpheus.manager.DownloadCache
 import expo.modules.orpheus.manager.LyricsConsumer
 import expo.modules.orpheus.manager.LyriconBackend
@@ -55,6 +56,7 @@ import expo.modules.orpheus.telemetry.OrpheusTelemetry
 import expo.modules.orpheus.util.DownloadUtil
 import expo.modules.orpheus.util.ExportOptions
 import expo.modules.orpheus.util.GeneralStorage
+import expo.modules.orpheus.util.StoredEqualizerConfig
 import expo.modules.orpheus.util.LoudnessStorage
 import expo.modules.orpheus.util.TrackResumeStorage
 import expo.modules.orpheus.util.runExportDownloads
@@ -238,7 +240,7 @@ class ExpoOrpheusModule : Module() {
                 "preampDb" to state.preampDb.toDouble(),
                 "limiterEnabled" to state.limiterEnabled,
                 "gainsDb" to state.copyOfGains().map { it.toDouble() },
-                "activePresetId" to GeneralStorage.getEqualizerActivePresetId(),
+                "activePresetId" to GeneralStorage.getEqualizerConfig().activePresetId,
             )
         }
 
@@ -261,11 +263,15 @@ class ExpoOrpheusModule : Module() {
         synchronized(equalizerLock) {
             val state = EqualizerConfigHolder.get()
             val next = update(state)
-            GeneralStorage.setEqualizerEnabled(next.enabled)
-            GeneralStorage.setEqualizerPreampDb(next.preampDb)
-            GeneralStorage.setEqualizerLimiterEnabled(next.limiterEnabled)
-            GeneralStorage.setEqualizerGains(next.gainsDb)
-            GeneralStorage.setEqualizerActivePresetId(next.activePresetId)
+            GeneralStorage.setEqualizerConfig(
+                StoredEqualizerConfig(
+                    enabled = next.enabled,
+                    preampDb = next.preampDb,
+                    limiterEnabled = next.limiterEnabled,
+                    gainsDb = next.gainsDb.toList(),
+                    activePresetId = next.activePresetId,
+                )
+            )
             EqualizerConfigHolder.update(
                 enabled = next.enabled,
                 preampDb = next.preampDb,
@@ -1370,19 +1376,41 @@ class ExpoOrpheusModule : Module() {
             buildEqualizerSettingsMap()
         }
 
-        AsyncFunction("setEqualizerSettings") {
-                enabled: Boolean,
-                preampDb: Double,
-                limiterEnabled: Boolean,
-                gainsDb: List<Double>,
-                activePresetId: String? ->
-            applyEqualizerSettings {
+        // 以下写入都只改动自己负责的字段，其余字段以原生当前状态为准，避免 JS 端的旧快照覆盖并发写入
+        AsyncFunction("setEqualizerEnabled") { enabled: Boolean ->
+            applyEqualizerSettings { state ->
                 EqualizerUpdate(
                     enabled = enabled,
+                    preampDb = state.preampDb,
+                    limiterEnabled = state.limiterEnabled,
+                    gainsDb = state.copyOfGains(),
+                    activePresetId = GeneralStorage.getEqualizerConfig().activePresetId,
+                )
+            }
+        }
+
+        AsyncFunction("applyEqualizerPreset") { presetId: String, preampDb: Double, gainsDb: List<Double> ->
+            applyEqualizerSettings { state ->
+                EqualizerUpdate(
+                    enabled = state.enabled,
                     preampDb = preampDb.toFloat(),
-                    limiterEnabled = limiterEnabled,
+                    limiterEnabled = state.limiterEnabled,
                     gainsDb = toEqualizerGains(gainsDb),
-                    activePresetId = activePresetId,
+                    activePresetId = presetId,
+                )
+            }
+        }
+
+        AsyncFunction("clearEqualizerActivePreset") { presetId: String ->
+            applyEqualizerSettings { state ->
+                val current = GeneralStorage.getEqualizerConfig().activePresetId
+                EqualizerUpdate(
+                    enabled = state.enabled,
+                    preampDb = state.preampDb,
+                    limiterEnabled = state.limiterEnabled,
+                    gainsDb = state.copyOfGains(),
+                    // 只有仍指向被删除的预设时才清掉，期间切到别的预设则保持不变
+                    activePresetId = current.takeIf { it != presetId },
                 )
             }
         }
@@ -1393,7 +1421,7 @@ class ExpoOrpheusModule : Module() {
             } else {
                 applyEqualizerSettings { state ->
                     val gains = state.copyOfGains()
-                    val requested = gainDb.toFloat()
+                    val requested = sanitizeEqGain(gainDb.toFloat())
                     val unchanged = gains[bandIndex] == requested
                     gains[bandIndex] = requested
                     EqualizerUpdate(
@@ -1402,7 +1430,7 @@ class ExpoOrpheusModule : Module() {
                         limiterEnabled = state.limiterEnabled,
                         gainsDb = gains,
                         activePresetId =
-                            if (unchanged) GeneralStorage.getEqualizerActivePresetId() else null,
+                            if (unchanged) GeneralStorage.getEqualizerConfig().activePresetId else null,
                     )
                 }
             }
@@ -1410,7 +1438,7 @@ class ExpoOrpheusModule : Module() {
 
         AsyncFunction("setEqualizerPreamp") { preampDb: Double ->
             applyEqualizerSettings { state ->
-                val requested = preampDb.toFloat()
+                val requested = sanitizeEqGain(preampDb.toFloat())
                 EqualizerUpdate(
                     enabled = state.enabled,
                     preampDb = requested,
@@ -1418,7 +1446,7 @@ class ExpoOrpheusModule : Module() {
                     gainsDb = state.copyOfGains(),
                     activePresetId =
                         if (state.preampDb == requested) {
-                            GeneralStorage.getEqualizerActivePresetId()
+                            GeneralStorage.getEqualizerConfig().activePresetId
                         } else {
                             null
                         },
@@ -1433,7 +1461,7 @@ class ExpoOrpheusModule : Module() {
                     preampDb = state.preampDb,
                     limiterEnabled = enabled,
                     gainsDb = state.copyOfGains(),
-                    activePresetId = GeneralStorage.getEqualizerActivePresetId(),
+                    activePresetId = GeneralStorage.getEqualizerConfig().activePresetId,
                 )
             }
         }

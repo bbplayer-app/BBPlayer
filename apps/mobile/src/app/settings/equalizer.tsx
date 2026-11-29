@@ -295,14 +295,6 @@ export default function EqualizerSettingsPage() {
 
 	const bandErrorRef = useRef(false)
 
-	const bandTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-	const pendingBandRef = useRef<{ bandIndex: number; gainDb: number } | null>(
-		null,
-	)
-
-	const lastBandSentAtRef = useRef(0)
-
 	const preampErrorRef = useRef(false)
 
 	const preampTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -588,14 +580,6 @@ export default function EqualizerSettingsPage() {
 
 	const applyPreset = useCallback(
 		(preset: EqualizerPreset) => {
-			if (bandTimerRef.current !== null) {
-				clearTimeout(bandTimerRef.current)
-
-				bandTimerRef.current = null
-			}
-
-			pendingBandRef.current = null
-
 			if (preampTimerRef.current !== null) {
 				clearTimeout(preampTimerRef.current)
 
@@ -619,13 +603,9 @@ export default function EqualizerSettingsPage() {
 
 			void runEqualizerAction(
 				() =>
-					Orpheus.setEqualizerSettings(
-						next.enabled,
-						next.preampDb,
-						next.limiterEnabled,
-						next.gainsDb,
-						next.activePresetId,
-					),
+					Orpheus.applyEqualizerPreset(preset.id, preset.preampDb, [
+						...preset.gainsDb,
+					]),
 				'应用均衡器预设失败',
 			).then((succeeded) => {
 				if (succeeded) {
@@ -643,22 +623,6 @@ export default function EqualizerSettingsPage() {
 	)
 
 	const handleToggleEnabled = useCallback(() => {
-		if (bandTimerRef.current !== null) {
-			clearTimeout(bandTimerRef.current)
-
-			bandTimerRef.current = null
-		}
-
-		pendingBandRef.current = null
-
-		if (preampTimerRef.current !== null) {
-			clearTimeout(preampTimerRef.current)
-
-			preampTimerRef.current = null
-		}
-
-		pendingPreampRef.current = null
-
 		if (!isAndroid || readiness.settings !== 'ready') return
 
 		const current = settingsRef.current
@@ -668,14 +632,7 @@ export default function EqualizerSettingsPage() {
 		commitSettings(() => next)
 
 		void runEqualizerAction(
-			() =>
-				Orpheus.setEqualizerSettings(
-					next.enabled,
-					next.preampDb,
-					next.limiterEnabled,
-					next.gainsDb,
-					next.activePresetId,
-				),
+			() => Orpheus.setEqualizerEnabled(next.enabled),
 			'切换均衡器失败',
 		)
 	}, [commitSettings, isAndroid, readiness, runEqualizerAction])
@@ -696,14 +653,6 @@ export default function EqualizerSettingsPage() {
 	}, [commitSettings, isAndroid, readiness, runEqualizerAction])
 
 	const handleReset = useCallback(() => {
-		if (bandTimerRef.current !== null) {
-			clearTimeout(bandTimerRef.current)
-
-			bandTimerRef.current = null
-		}
-
-		pendingBandRef.current = null
-
 		if (preampTimerRef.current !== null) {
 			clearTimeout(preampTimerRef.current)
 
@@ -744,42 +693,7 @@ export default function EqualizerSettingsPage() {
 		[applyPreset],
 	)
 
-	const flushBandGain = useCallback(() => {
-		if (bandErrorRef.current) {
-			pendingBandRef.current = null
-
-			return
-		}
-
-		const pending = pendingBandRef.current
-
-		if (pending === null) return
-
-		pendingBandRef.current = null
-
-		lastBandSentAtRef.current = Date.now()
-
-		void (async () => {
-			try {
-				await Orpheus.setEqualizerBandGain(pending.bandIndex, pending.gainDb)
-			} catch (error) {
-				if (bandErrorRef.current) {
-					eqLogger.error(
-						'equalizer.band_gain.write_failed',
-						{ 'operation.message': '调整均衡器失败（已忽略重复提示）' },
-						error,
-					)
-
-					return
-				}
-
-				bandErrorRef.current = true
-
-				toastAndLogError('调整均衡器失败', error, 'Equalizer')
-			}
-		})()
-	}, [])
-
+	// 滑块组件在手势里已经按 50ms 节流并去重，这里直接下发即可
 	const handleBandChange = useCallback(
 		(bandIndex: number, gainDb: number) => {
 			lastVisualTargetRef.current.gainsDb[bandIndex] = gainDb
@@ -792,37 +706,31 @@ export default function EqualizerSettingsPage() {
 
 			if (!isAndroid || bandErrorRef.current) return
 
-			pendingBandRef.current = { bandIndex, gainDb }
+			void (async () => {
+				try {
+					await Orpheus.setEqualizerBandGain(bandIndex, gainDb)
+				} catch (error) {
+					if (bandErrorRef.current) {
+						eqLogger.error(
+							'equalizer.band_gain.write_failed',
+							{ 'operation.message': '调整均衡器失败（已忽略重复提示）' },
+							error,
+						)
 
-			if (bandTimerRef.current !== null) return
+						return
+					}
 
-			const elapsed = Date.now() - lastBandSentAtRef.current
+					bandErrorRef.current = true
 
-			if (elapsed >= NATIVE_SEND_THROTTLE_MS) {
-				flushBandGain()
-
-				return
-			}
-
-			bandTimerRef.current = setTimeout(() => {
-				bandTimerRef.current = null
-
-				flushBandGain()
-			}, NATIVE_SEND_THROTTLE_MS - elapsed)
+					toastAndLogError('调整均衡器失败', error, 'Equalizer')
+				}
+			})()
 		},
-		[commitSettings, flushBandGain, isAndroid],
+		[commitSettings, isAndroid],
 	)
 
 	const handleBandCommit = useCallback(
 		(bandIndex: number, gainDb: number) => {
-			if (bandTimerRef.current !== null) {
-				clearTimeout(bandTimerRef.current)
-
-				bandTimerRef.current = null
-			}
-
-			pendingBandRef.current = null
-
 			bandErrorRef.current = false
 
 			lastVisualTargetRef.current.gainsDb[bandIndex] = gainDb
@@ -946,10 +854,6 @@ export default function EqualizerSettingsPage() {
 
 	useEffect(
 		() => () => {
-			if (bandTimerRef.current !== null) {
-				clearTimeout(bandTimerRef.current)
-			}
-
 			if (preampTimerRef.current !== null) {
 				clearTimeout(preampTimerRef.current)
 			}
@@ -1063,17 +967,8 @@ export default function EqualizerSettingsPage() {
 
 			if (!isAndroid || readiness.settings !== 'ready') return
 
-			const current = settingsRef.current
-
 			void runEqualizerAction(
-				() =>
-					Orpheus.setEqualizerSettings(
-						current.enabled,
-						current.preampDb,
-						current.limiterEnabled,
-						current.gainsDb,
-						null,
-					),
+				() => Orpheus.clearEqualizerActivePreset(id),
 				'更新当前预设失败',
 			)
 		},

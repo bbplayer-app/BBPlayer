@@ -131,34 +131,24 @@ function BandSlider({
 	const panGesture = usePanGesture({
 		minDistance: 0,
 		shouldCancelWhenOutside: false,
-		onBegin: (event) => {
-			cancelAnimation(gainSharedValue)
-
+		// 单击不改变增益：拖动才跟手设值，双击归零。若单击也跳到点击位置，
+		// 双击归零前会先跳一下并多写一次原生。
+		onBegin: () => {
 			moved.set(false)
 
 			scheduleOnRN(onDragActiveChange, index, true)
-
-			const now = Date.now()
-
-			const maybeSecondTap =
-				lastTapAt.get() > 0 && now - lastTapAt.get() <= DOUBLE_TAP_INTERVAL_MS
-
-			if (maybeSecondTap) return
-
-			lastNativeSendAt.set(0)
-
-			const gain = yToGain(event.y)
-
-			gainSharedValue.set(gain)
-
-			const quantized = quantizeGainDb(gain)
-
-			lastSentGainDb.set(quantized)
-
-			scheduleOnRN(onChange, index, quantized)
 		},
 		onUpdate: (event) => {
-			moved.set(true)
+			if (!moved.get()) {
+				moved.set(true)
+
+				cancelAnimation(gainSharedValue)
+
+				lastNativeSendAt.set(0)
+
+				// 预设等外部改动不会同步到这里，开始拖动时作废旧值，保证首个值一定下发
+				lastSentGainDb.set(Number.NaN)
+			}
 
 			const gain = yToGain(event.y)
 
@@ -183,13 +173,19 @@ function BandSlider({
 
 			const now = Date.now()
 
-			const isTap = !moved.get()
+			if (!moved.get()) {
+				const isSecondTap =
+					lastTapAt.get() > 0 && now - lastTapAt.get() <= DOUBLE_TAP_INTERVAL_MS
 
-			const isSecondTap =
-				isTap && now - lastTapAt.get() <= DOUBLE_TAP_INTERVAL_MS
+				if (!isSecondTap) {
+					lastTapAt.set(now)
 
-			if (isSecondTap) {
+					return
+				}
+
 				lastTapAt.set(0)
+
+				cancelAnimation(gainSharedValue)
 
 				lastSentGainDb.set(0)
 
@@ -210,7 +206,7 @@ function BandSlider({
 				return
 			}
 
-			lastTapAt.set(isTap ? now : 0)
+			lastTapAt.set(0)
 
 			const target = quantizeGainDb(yToGain(event.y))
 

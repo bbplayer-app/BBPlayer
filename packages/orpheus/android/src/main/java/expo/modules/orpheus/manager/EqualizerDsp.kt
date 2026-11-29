@@ -37,6 +37,9 @@ private const val EQ_BYPASS_GAIN_DB = 0.01
 private const val EQ_NYQUIST_RATIO = 0.45
 private const val EQ_COEFFICIENT_COUNT = 5
 private const val EQ_PREAMP_RAMP_SAMPLES = 96
+/** 系数变化时分若干步线性插值过去，避免拖动滑块时系数突变产生拉链噪声 */
+private const val EQ_COEFFICIENT_RAMP_STEPS = 8
+private const val EQ_COEFFICIENT_RAMP_STEP_FRAMES = 32
 private const val EQ_SOFT_LIMIT_THRESHOLD = 0.85
 private const val EQ_SOFT_LIMIT_RANGE = 0.145
 private const val EQ_SOFT_LIMIT_CEILING = 0.9949999999999999
@@ -79,22 +82,17 @@ object EqualizerConfigHolder {
         preampDb: Float,
         limiterEnabled: Boolean,
         gainsDb: FloatArray,
-    ): EqualizerState = publish {
-        EqualizerState(
+    ): EqualizerState {
+        // 新状态不依赖旧状态，直接整体替换即可；写入方本身已在 equalizerConfigLock 内串行
+        val next = EqualizerState(
             enabled = enabled,
             preampDb = preampDb,
             limiterEnabled = limiterEnabled,
             gainsDb = gainsDb,
             version = versionCounter.incrementAndGet(),
         )
-    }
-
-    private fun publish(transform: (EqualizerState) -> EqualizerState): EqualizerState {
-        while (true) {
-            val current = stateRef.get()
-            val next = transform(current)
-            if (stateRef.compareAndSet(current, next)) return next
-        }
+        stateRef.set(next)
+        return next
     }
 }
 
@@ -104,6 +102,10 @@ class EqualizerDsp(
     private var sampleRate = 0
     private var channelCount = 0
     private var coefficients = DoubleArray(EQ_BAND_COUNT * EQ_COEFFICIENT_COUNT)
+    private val rampStartCoefficients = DoubleArray(EQ_BAND_COUNT * EQ_COEFFICIENT_COUNT)
+    private val rampTargetCoefficients = DoubleArray(EQ_BAND_COUNT * EQ_COEFFICIENT_COUNT)
+    private var coefficientRampStep = 0
+    private var coefficientRampFrames = 0
     private var z1 = DoubleArray(0)
     private var z2 = DoubleArray(0)
     private var appliedVersion = Long.MIN_VALUE
@@ -126,25 +128,26 @@ class EqualizerDsp(
         this.channelCount = channelCount
         z1 = DoubleArray(stateSize)
         z2 = DoubleArray(stateSize)
-        appliedVersion = Long.MIN_VALUE
-        targetPreampGain = 1.0
-        currentPreampGain = 1.0
-        preampStep = 0.0
-        preampRampRemaining = 0
-        if (sampleRate > 0 && channelCount > 0) {
-            applyState(configHolder.get())
-        }
+        reset()
     }
 
+    /**
+     * 清空滤波器状态，并让系数与前级增益直接落到当前配置上。
+     * flush/seek 之后没有可以平滑的上一段音频，从 0 dB 渐变过去反而会让负前级的开头短暂偏响。
+     */
     fun reset() {
         z1.fill(0.0)
         z2.fill(0.0)
         appliedVersion = Long.MIN_VALUE
-        targetPreampGain = 1.0
-        currentPreampGain = 1.0
+        coefficientRampStep = 0
+        coefficientRampFrames = 0
         preampStep = 0.0
         preampRampRemaining = 0
-        limiterEnabled = true
+        val state = configHolder.get()
+        targetPreampGain = dbToLinear(state.preampDb.toDouble())
+        currentPreampGain = targetPreampGain
+        limiterEnabled = state.limiterEnabled
+        if (sampleRate > 0 && channelCount > 0) applyState(state)
     }
 
     fun processPcm16(input: ByteBuffer, output: ByteBuffer) {
@@ -160,6 +163,7 @@ class EqualizerDsp(
         val frameBytes = channelCount * EQ_PCM16_BYTES_PER_SAMPLE
         val frameCount = src.remaining() / frameBytes
         for (frame in 0 until frameCount) {
+            advanceCoefficientRamp()
             val preamp = advancePreampGain()
             for (channel in 0 until channelCount) {
                 val sample = src.getShort().toDouble() / EQ_PCM16_SAMPLE_SCALE
@@ -186,6 +190,7 @@ class EqualizerDsp(
         val frameBytes = channelCount * EQ_PCM_FLOAT_BYTES_PER_SAMPLE
         val frameCount = src.remaining() / frameBytes
         for (frame in 0 until frameCount) {
+            advanceCoefficientRamp()
             val preamp = advancePreampGain()
             for (channel in 0 until channelCount) {
                 val raw = src.getFloat().toDouble()
@@ -218,10 +223,17 @@ class EqualizerDsp(
             val gains = state.copyOfGains()
             for (band in 0 until EQ_BAND_COUNT) {
                 val designed = designBand(band, gains[band].toDouble())
-                val offset = band * EQ_COEFFICIENT_COUNT
-                for (index in 0 until EQ_COEFFICIENT_COUNT) {
-                    coefficients[offset + index] = designed[index]
-                }
+                designed.copyInto(rampTargetCoefficients, band * EQ_COEFFICIENT_COUNT)
+            }
+            if (appliedVersion == Long.MIN_VALUE) {
+                // 刚 reset，没有正在播放的旧系数，直接切换
+                rampTargetCoefficients.copyInto(coefficients)
+                coefficientRampStep = 0
+            } else {
+                // 从当前（可能处于上一次插值中途的）系数出发重新插值
+                coefficients.copyInto(rampStartCoefficients)
+                coefficientRampStep = EQ_COEFFICIENT_RAMP_STEPS
+                coefficientRampFrames = 0
             }
             appliedVersion = state.version
         }
@@ -321,6 +333,27 @@ class EqualizerDsp(
         return value
     }
 
+    /**
+     * 每 EQ_COEFFICIENT_RAMP_STEP_FRAMES 帧把系数向目标推进一步。
+     * 两组稳定双二阶滤波器的分母系数做凸组合仍落在稳定三角形内，所以插值过程不会失稳。
+     */
+    private fun advanceCoefficientRamp() {
+        if (coefficientRampStep <= 0) return
+        coefficientRampFrames += 1
+        if (coefficientRampFrames < EQ_COEFFICIENT_RAMP_STEP_FRAMES) return
+        coefficientRampFrames = 0
+        coefficientRampStep -= 1
+        if (coefficientRampStep == 0) {
+            rampTargetCoefficients.copyInto(coefficients)
+            return
+        }
+        val t = 1.0 - coefficientRampStep.toDouble() / EQ_COEFFICIENT_RAMP_STEPS
+        for (index in coefficients.indices) {
+            val start = rampStartCoefficients[index]
+            coefficients[index] = start + (rampTargetCoefficients[index] - start) * t
+        }
+    }
+
     private fun advancePreampGain(): Double {
         if (preampRampRemaining <= 0) return currentPreampGain
         currentPreampGain += preampStep
@@ -330,7 +363,7 @@ class EqualizerDsp(
     }
 
     private fun copyRemaining(src: ByteBuffer, dst: ByteBuffer) {
-        while (src.hasRemaining()) dst.put(src.get())
+        dst.put(src)
     }
 
     private fun commitPositions(

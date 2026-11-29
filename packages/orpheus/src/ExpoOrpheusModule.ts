@@ -536,14 +536,16 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	getAudioDebugInfo(): Promise<AudioDebugSection[]>
 	/** 返回原生均衡器当前设置。 */
 	getEqualizerSettings(): Promise<EqualizerSettings>
-	/** 覆盖全部均衡器设置，并返回应用后的状态。 */
-	setEqualizerSettings(
-		enabled: boolean,
+	/** 开关均衡器，其余设置保持原生当前状态。 */
+	setEqualizerEnabled(enabled: boolean): Promise<EqualizerSettings>
+	/** 应用预设的增益与前置增益并标记为当前预设，开关与限幅器保持不变。 */
+	applyEqualizerPreset(
+		presetId: string,
 		preampDb: number,
-		limiterEnabled: boolean,
 		gainsDb: number[],
-		activePresetId: string | null,
 	): Promise<EqualizerSettings>
+	/** 当前预设仍为 `presetId` 时把它清空（标记为自定义），否则不做修改。 */
+	clearEqualizerActivePreset(presetId: string): Promise<EqualizerSettings>
 	/**
 	 * 设置单个频段的增益（dB），并把当前预设标记为自定义。
 	 *
