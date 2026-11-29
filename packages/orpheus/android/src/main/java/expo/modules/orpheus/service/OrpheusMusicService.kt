@@ -1056,12 +1056,14 @@ class OrpheusMusicService : MediaLibraryService() {
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                PlaybackTracer.onPlayerError(error.errorCodeName, error)
-                // 放到下一轮再处理，其他监听（ExpoOrpheusModule）还要用重载前的状态判断要不要报给 JS
-                if (isRecoverableCacheError(error)) {
-                    val uri = player?.currentMediaItem?.localConfiguration?.uri?.toString()
-                    if (uri != null) serviceHandler.post { recoverFromStreamMismatch(uri, error) }
+                // 能自动恢复的不算失败：起播事务留着，等恢复后的播放结果来结束
+                if (!isRecoverableCacheError(error)) {
+                    PlaybackTracer.onPlayerError(error.errorCodeName, error)
+                    return
                 }
+                // 放到下一轮再处理，其他监听（ExpoOrpheusModule）还要用重载前的状态判断要不要报给 JS
+                val uri = player?.currentMediaItem?.localConfiguration?.uri?.toString()
+                if (uri != null) serviceHandler.post { recoverFromStreamMismatch(uri, error) }
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
