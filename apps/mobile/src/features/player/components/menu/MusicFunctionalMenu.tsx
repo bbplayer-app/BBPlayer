@@ -12,6 +12,7 @@ import {
 	HighFreqButton,
 	HighFreqRow,
 	PlayerDownloadButton,
+	PlaybackStatusAction,
 	PlayerModeSwitch,
 	SharedTrackActions,
 	ShareSongAction,
@@ -78,6 +79,7 @@ export function MusicFunctionalMenu({
 					/>
 				</>
 			)}
+			<PlaybackStatusAction onAction={handleAction} />
 			<PlayerModeSwitch onAction={handleAction} />
 			<Divider />
 			<SharedTrackActions onAction={handleAction} />

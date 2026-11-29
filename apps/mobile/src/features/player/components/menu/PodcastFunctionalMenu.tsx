@@ -16,6 +16,7 @@ import {
 	HighFreqButton,
 	HighFreqRow,
 	PlayerDownloadButton,
+	PlaybackStatusAction,
 	PlayerModeSwitch,
 	SharedTrackActions,
 	ShareSongAction,
@@ -56,6 +57,7 @@ export function PodcastFunctionalMenu({ onAction }: PlayerMenuContentProps) {
 			</HighFreqRow>
 			<PlayerModeSwitch onAction={onAction} />
 			<PodcastPlaybackSettings />
+			<PlaybackStatusAction onAction={onAction} />
 			<Divider />
 			<SharedTrackActions onAction={onAction} />
 			<ShareSongAction onAction={onAction} />
