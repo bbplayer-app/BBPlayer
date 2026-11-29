@@ -1,7 +1,7 @@
 import { DownloadState, Orpheus } from '@bbplayer/orpheus'
 import { useRouter } from 'expo-router'
 import { useCallback, type ReactNode } from 'react'
-import { View, type StyleProp, type ViewStyle } from 'react-native'
+import { Platform, View, type StyleProp, type ViewStyle } from 'react-native'
 import SquircleView from 'react-native-fast-squircle'
 import { Icon, List, Text, TouchableRipple, useTheme } from 'react-native-paper'
 
@@ -284,6 +284,28 @@ export function ShareSongAction({
 					openModal('SongShare', undefined)
 				})
 			}
+		/>
+	)
+}
+
+/** 播放状态的数据只有 Android 原生会给，iOS 上不显示入口 */
+export function PlaybackStatusAction({ onAction }: PlayerMenuContentProps) {
+	const router = useRouter()
+
+	if (Platform.OS !== 'android') return null
+
+	return (
+		<List.Item
+			testID='player-menu-playback-status'
+			title='播放状态'
+			description='音质、解码和输出链路'
+			left={(props) => (
+				<List.Icon
+					{...props}
+					icon='waveform'
+				/>
+			)}
+			onPress={() => onAction(() => router.navigate('/playback-status'))}
 		/>
 	)
 }
