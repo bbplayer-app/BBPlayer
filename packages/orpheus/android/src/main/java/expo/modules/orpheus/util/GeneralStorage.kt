@@ -7,19 +7,34 @@ import androidx.core.graphics.toColorInt
 import androidx.media3.common.MediaItem
 import com.tencent.mmkv.MMKV
 import expo.modules.orpheus.manager.AudioQualityStore
+import expo.modules.orpheus.manager.EQ_BAND_COUNT
+import expo.modules.orpheus.manager.EqualizerConfigHolder
+import expo.modules.orpheus.manager.sanitizeEqGain
 import expo.modules.orpheus.model.TrackRecord
 import expo.modules.orpheus.telemetry.LogTags
 import expo.modules.orpheus.telemetry.OrpheusTelemetry
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 object GeneralStorage {
+    /** 均衡器配置读写锁：模块的写入与冷启动恢复共用，避免并发时互相覆盖 */
+    val equalizerConfigLock = Any()
+
     private var kv: MMKV? = null
     private val json = Json { ignoreUnknownKeys = true }
     private var lastSavedQueueSnapshot: List<String>? = null
     private const val KEY_RESTORE_POSITION_ENABLED = "config_restore_position_enabled"
     private const val KEY_BILIBILI_CDN = "config_bilibili_cdn"
     private const val KEY_PREFERRED_AUDIO_QUALITY = "config_preferred_audio_quality"
+
+    /** EQ 的开关、前级、限幅、增益与当前预设整体存成一个 JSON，保证每次提交只有一次写入 */
+    private const val KEY_EQUALIZER_CONFIG_JSON = "config_equalizer_json"
+    private const val KEY_CUSTOM_EQUALIZER_PRESETS_JSON = "config_custom_equalizer_presets_json"
+
+    /** 空串表示存储不可用；"[]" 才是明确的空列表 */
+    private const val DEFAULT_CUSTOM_EQUALIZER_PRESETS_JSON = ""
 
     private const val KEY_LOUDNESS_NORMALIZATION_ENABLED = "config_loudness_normalization_enabled"
     private const val KEY_SAVED_QUEUE = "saved_queue_json_list"
@@ -239,6 +254,8 @@ object GeneralStorage {
             KEY_LOUDNESS_NORMALIZATION_ENABLED to isLoudnessNormalizationEnabled(),
             KEY_AUTOPLAY_ON_START_ENABLED to isAutoplayOnStartEnabled(),
             KEY_SPECTRUM_VISUALIZER_ENABLED to isSpectrumVisualizerEnabled(),
+            KEY_EQUALIZER_CONFIG_JSON to json.encodeToString(getEqualizerConfig()),
+            KEY_CUSTOM_EQUALIZER_PRESETS_JSON to getCustomEqualizerPresetsJson(),
             KEY_STATUS_BAR_LYRICS_ENABLED to isStatusBarLyricsEnabled(),
             KEY_STATUS_BAR_LYRICS_PROVIDER to getStatusBarLyricsProvider(),
             KEY_CAR_LYRICS_ENABLED to isCarLyricsEnabled(),
@@ -256,6 +273,18 @@ object GeneralStorage {
         (data[KEY_LOUDNESS_NORMALIZATION_ENABLED] as? Boolean)?.let { setLoudnessNormalizationEnabled(it) }
         (data[KEY_AUTOPLAY_ON_START_ENABLED] as? Boolean)?.let { setAutoplayOnStartEnabled(it) }
         (data[KEY_SPECTRUM_VISUALIZER_ENABLED] as? Boolean)?.let { setSpectrumVisualizerEnabled(it) }
+        (data[KEY_EQUALIZER_CONFIG_JSON] as? String)?.let { value ->
+            runCatching { setEqualizerConfig(json.decodeFromString<StoredEqualizerConfig>(value)) }
+                .onFailure {
+                    NativeLog.error(LogTags.STORAGE, "storage.equalizer.config.import_failed", error = it)
+                }
+        }
+        (data[KEY_CUSTOM_EQUALIZER_PRESETS_JSON] as? String)?.takeIf { it.isNotBlank() }?.let { value ->
+            runCatching { setCustomEqualizerPresetsJson(value) }
+                .onFailure {
+                    NativeLog.error(LogTags.STORAGE, "storage.equalizer.presets.import_failed", error = it)
+                }
+        }
         (data[KEY_STATUS_BAR_LYRICS_ENABLED] as? Boolean)?.let { setStatusBarLyricsEnabled(it) }
         (data[KEY_STATUS_BAR_LYRICS_PROVIDER] as? String)?.let { setStatusBarLyricsProvider(it) }
         (data[KEY_CAR_LYRICS_ENABLED] as? Boolean)?.let { setCarLyricsEnabled(it) }
@@ -263,5 +292,87 @@ object GeneralStorage {
         (data[KEY_DESKTOP_LYRICS_HIGHLIGHT_COLOR] as? Int)?.let { setDesktopLyricsHighlightColor(it) }
         (data[KEY_DESKTOP_LYRICS_TEXT_SIZE] as? Float)?.let { setDesktopLyricsTextSize(it) }
         (data[KEY_DESKTOP_LYRICS_Y] as? Int)?.let { setDesktopLyricsY(it) }
+        restoreEqualizerConfigToHolder()
     }
+
+    private val defaultEqualizerConfig = StoredEqualizerConfig()
+
+    /** 读取持久化的 EQ 配置；缺失或损坏时回退到默认值，所有数值都经过清洗 */
+    fun getEqualizerConfig(): StoredEqualizerConfig {
+        val raw = kv?.decodeString(KEY_EQUALIZER_CONFIG_JSON, null) ?: return defaultEqualizerConfig
+        return try {
+            json.decodeFromString<StoredEqualizerConfig>(raw).sanitized()
+        } catch (e: Exception) {
+            NativeLog.warning(LogTags.STORAGE, "storage.equalizer.config.parse_failed", error = e)
+            defaultEqualizerConfig
+        }
+    }
+
+    /** 一次 encode 写入整份配置，失败直接抛出，不会留下新旧混合的状态 */
+    fun setEqualizerConfig(config: StoredEqualizerConfig) {
+        val value = json.encodeToString(config.sanitized())
+        val saved = try {
+            safeKv.encode(KEY_EQUALIZER_CONFIG_JSON, value)
+        } catch (e: Exception) {
+            NativeLog.error(LogTags.STORAGE, "storage.equalizer.config.set_failed", error = e)
+            throw e
+        }
+        if (!saved) {
+            val error = IllegalStateException("storage.equalizer.config.set_failed: encode returned false")
+            NativeLog.error(LogTags.STORAGE, "storage.equalizer.config.set_failed", error = error)
+            throw error
+        }
+    }
+
+    fun isEqualizerEnabled(): Boolean = getEqualizerConfig().enabled
+
+    fun getCustomEqualizerPresetsJson(): String {
+        // 键不存在是首次使用，返回明确的空列表；键存在但读不到值才返回空串（视为存储不可用）
+        if (!safeKv.containsKey(KEY_CUSTOM_EQUALIZER_PRESETS_JSON)) return "[]"
+        return safeKv.decodeString(KEY_CUSTOM_EQUALIZER_PRESETS_JSON, DEFAULT_CUSTOM_EQUALIZER_PRESETS_JSON)
+            ?: DEFAULT_CUSTOM_EQUALIZER_PRESETS_JSON
+    }
+
+    fun setCustomEqualizerPresetsJson(value: String) {
+        val saved = try {
+            safeKv.encode(KEY_CUSTOM_EQUALIZER_PRESETS_JSON, value)
+        } catch (e: Exception) {
+            NativeLog.error(LogTags.STORAGE, "storage.equalizer.presets.set_failed", error = e)
+            throw e
+        }
+        if (!saved) {
+            val error = IllegalStateException("storage.equalizer.presets.set_failed: encode returned false")
+            NativeLog.error(LogTags.STORAGE, "storage.equalizer.presets.set_failed", error = error)
+            throw error
+        }
+    }
+
+    /** 冷启动时一次性把持久化状态写进 DSP 共用配置，避免逐项更新时反复重算滤波系数 */
+    fun restoreEqualizerConfigToHolder() {
+        synchronized(equalizerConfigLock) {
+            val config = getEqualizerConfig()
+            EqualizerConfigHolder.update(
+                enabled = config.enabled,
+                preampDb = config.preampDb,
+                limiterEnabled = config.limiterEnabled,
+                gainsDb = config.gainsDb.toFloatArray(),
+            )
+        }
+    }
+}
+
+@Serializable
+data class StoredEqualizerConfig(
+    val enabled: Boolean = false,
+    val preampDb: Float = 0f,
+    val limiterEnabled: Boolean = true,
+    val gainsDb: List<Float> = List(EQ_BAND_COUNT) { 0f },
+    /** null 表示当前增益不属于任何预设 */
+    val activePresetId: String? = "flat",
+) {
+    fun sanitized(): StoredEqualizerConfig = copy(
+        preampDb = sanitizeEqGain(preampDb),
+        gainsDb = List(EQ_BAND_COUNT) { index -> sanitizeEqGain(gainsDb.getOrElse(index) { 0f }) },
+        activePresetId = activePresetId?.takeIf { it.isNotBlank() },
+    )
 }

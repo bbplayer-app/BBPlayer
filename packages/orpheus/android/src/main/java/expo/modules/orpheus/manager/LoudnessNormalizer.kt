@@ -131,10 +131,17 @@ class LoudnessAudioSink(
         processor.onStreamStarted(outputStreamOffsetUs)
     }
 
-    // 开启均衡时拒绝直通：sink 接受压缩格式的话，MediaCodecAudioRenderer 会把压缩数据原样交给 sink，
-    // 不经过处理器链，增益就不会生效。拒绝后渲染器会解码成 PCM；系统没有对应解码器时由 FfmpegAudioRenderer 解码。
-    // 杜比格式例外：直通是保留全景声最可靠的路，为了响度均衡放弃它得不偿失，所以杜比音轨照常直通、不做均衡。
-    // 渲染器能力在选轨时确定，切换开关后从下一首开始生效
+    // 响度归一化或均衡器任一开启时拒绝直通：sink 若接受压缩格式，
+    // MediaCodecAudioRenderer 会把压缩数据原样交给 sink，不经过处理器链，响度增益与均衡器都不会生效。
+    // 拒绝后渲染器改解码成 PCM；系统无对应解码器时由 FfmpegAudioRenderer 解码。
+    //
+    // 杜比格式例外：直通是保留全景声最可靠的路，为了响度均衡或均衡器放弃它得不偿失，所以杜比音轨不拒绝直通。
+    // 设备能直通时保留全景声、既不做响度均衡也不做均衡器；设备不能直通时（手机扬声器、普通蓝牙耳机多属此类）
+    // 由系统解码器解成 PCM，响度均衡与均衡器照常生效。
+    //
+    // 注意渲染器能力是在选轨时确定的：若当前曲目正以直通方式播放（选轨时响度归一化与均衡器都关闭，
+    // 且不是杜比格式），播放中打开均衡器或响度归一化都不会立刻生效，需要换曲后才走 PCM 处理链。
+    // 已在 PCM 处理链上的曲目（包括响度归一化已开启时的压缩格式曲目）切换开关立即生效。
     override fun supportsFormat(format: Format): Boolean =
         !rejectsPassthrough(format) && super.supportsFormat(format)
 
@@ -144,7 +151,7 @@ class LoudnessAudioSink(
     private fun rejectsPassthrough(format: Format) =
         format.sampleMimeType != MimeTypes.AUDIO_RAW &&
             !DolbySupport.isDolbyMimeType(format.sampleMimeType) &&
-            GeneralStorage.isLoudnessNormalizationEnabled()
+            (GeneralStorage.isLoudnessNormalizationEnabled() || EqualizerConfigHolder.get().enabled)
 }
 
 /**

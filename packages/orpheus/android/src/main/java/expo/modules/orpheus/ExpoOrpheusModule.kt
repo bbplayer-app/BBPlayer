@@ -38,6 +38,10 @@ import expo.modules.orpheus.exception.ControllerNotInitializedException
 import expo.modules.orpheus.manager.AudioQualityInfo
 import expo.modules.orpheus.manager.AudioQualityStore
 import expo.modules.orpheus.manager.CoverDownloadManager
+import expo.modules.orpheus.manager.EQ_BAND_COUNT
+import expo.modules.orpheus.manager.EqualizerConfigHolder
+import expo.modules.orpheus.manager.EqualizerState
+import expo.modules.orpheus.manager.sanitizeEqGain
 import expo.modules.orpheus.manager.DownloadCache
 import expo.modules.orpheus.manager.LyricsConsumer
 import expo.modules.orpheus.manager.LyriconBackend
@@ -52,6 +56,7 @@ import expo.modules.orpheus.telemetry.OrpheusTelemetry
 import expo.modules.orpheus.util.DownloadUtil
 import expo.modules.orpheus.util.ExportOptions
 import expo.modules.orpheus.util.GeneralStorage
+import expo.modules.orpheus.util.StoredEqualizerConfig
 import expo.modules.orpheus.util.LoudnessStorage
 import expo.modules.orpheus.util.TrackResumeStorage
 import expo.modules.orpheus.util.runExportDownloads
@@ -95,6 +100,9 @@ class ExpoOrpheusModule : Module() {
     private var isAppInForeground = true
 
     private var tempBuffer: FloatArray? = null
+
+    /** EQ 的 holder 与 MMKV 是两份状态，读改写必须在同一把锁内完成 */
+    private val equalizerLock = GeneralStorage.equalizerConfigLock
 
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
@@ -234,6 +242,57 @@ class ExpoOrpheusModule : Module() {
         SpectrumAnalyzer.isCapturing = GeneralStorage.isSpectrumVisualizerEnabled()
     }
 
+    private fun buildEqualizerSettingsMap(): Map<String, Any?> =
+        synchronized(equalizerLock) {
+            val state = EqualizerConfigHolder.get()
+            mapOf<String, Any?>(
+                "enabled" to state.enabled,
+                "preampDb" to state.preampDb.toDouble(),
+                "limiterEnabled" to state.limiterEnabled,
+                "gainsDb" to state.copyOfGains().map { it.toDouble() },
+                "activePresetId" to GeneralStorage.getEqualizerConfig().activePresetId,
+            )
+        }
+
+    private fun toEqualizerGains(gainsDb: List<Double>): FloatArray =
+        FloatArray(EQ_BAND_COUNT) { index -> gainsDb.getOrElse(index) { 0.0 }.toFloat() }
+
+    private class EqualizerUpdate(
+        val enabled: Boolean,
+        val preampDb: Float,
+        val limiterEnabled: Boolean,
+        val gainsDb: FloatArray,
+        val activePresetId: String?
+    )
+
+    /**
+     * 以当前状态为基准写入一次 EQ 变更：读当前状态、落盘、更新 holder、生成快照与发送事件都在锁内，
+     * 保证并发提交时事件顺序与状态提交顺序一致；落盘失败会直接抛出，holder 保持旧值
+     */
+    private fun applyEqualizerSettings(update: (EqualizerState) -> EqualizerUpdate): Map<String, Any?> =
+        synchronized(equalizerLock) {
+            val state = EqualizerConfigHolder.get()
+            val next = update(state)
+            GeneralStorage.setEqualizerConfig(
+                StoredEqualizerConfig(
+                    enabled = next.enabled,
+                    preampDb = next.preampDb,
+                    limiterEnabled = next.limiterEnabled,
+                    gainsDb = next.gainsDb.toList(),
+                    activePresetId = next.activePresetId,
+                )
+            )
+            EqualizerConfigHolder.update(
+                enabled = next.enabled,
+                preampDb = next.preampDb,
+                limiterEnabled = next.limiterEnabled,
+                gainsDb = next.gainsDb,
+            )
+            buildEqualizerSettingsMap().also { settings ->
+                runCatching { sendEvent("onEqualizerChanged", settings) }
+            }
+        }
+
     @OptIn(UnstableApi::class)
     override fun definition() = ModuleDefinition {
         Name("Orpheus")
@@ -253,7 +312,8 @@ class ExpoOrpheusModule : Module() {
             "onSpectrumVisualizerEnabledChanged",
             "onRequestClearLyrics",
             "onQueueChanged",
-            "onAudioQualityChanged"
+            "onAudioQualityChanged",
+            "onEqualizerChanged"
         )
 
         RegisterActivityContracts {
@@ -266,6 +326,7 @@ class ExpoOrpheusModule : Module() {
             // 模块可能在 Activity 已经退到后台时才创建，这时不会再补发后台事件
             isAppInForeground = (context as? ReactContext)?.let { it.lifecycleState == LifecycleState.RESUMED } ?: true
             GeneralStorage.initialize(context)
+            GeneralStorage.restoreEqualizerConfigToHolder()
             updateSpectrumCapture()
             LoudnessStorage.initialize(context)
             TrackResumeStorage.initialize(context)
@@ -442,6 +503,9 @@ class ExpoOrpheusModule : Module() {
                     )
                 }
             }
+
+        Property("isEqualizerEnabled")
+            .get { GeneralStorage.isEqualizerEnabled() }
 
         Property("isDesktopLyricsShown")
             .get { GeneralStorage.isDesktopLyricsShown() }
@@ -1318,6 +1382,124 @@ class ExpoOrpheusModule : Module() {
             SpectrumAnalyzer.isPassthrough
         }
 
+        AsyncFunction("getEqualizerSettings") {
+            buildEqualizerSettingsMap()
+        }
+
+        // 以下写入都只改动自己负责的字段，其余字段以原生当前状态为准，避免 JS 端的旧快照覆盖并发写入
+        AsyncFunction("setEqualizerEnabled") { enabled: Boolean ->
+            applyEqualizerSettings { state ->
+                EqualizerUpdate(
+                    enabled = enabled,
+                    preampDb = state.preampDb,
+                    limiterEnabled = state.limiterEnabled,
+                    gainsDb = state.copyOfGains(),
+                    activePresetId = GeneralStorage.getEqualizerConfig().activePresetId,
+                )
+            }
+        }
+
+        AsyncFunction("applyEqualizerPreset") { presetId: String, preampDb: Double, gainsDb: List<Double> ->
+            applyEqualizerSettings { state ->
+                EqualizerUpdate(
+                    enabled = state.enabled,
+                    preampDb = preampDb.toFloat(),
+                    limiterEnabled = state.limiterEnabled,
+                    gainsDb = toEqualizerGains(gainsDb),
+                    activePresetId = presetId,
+                )
+            }
+        }
+
+        AsyncFunction("clearEqualizerActivePreset") { presetId: String ->
+            applyEqualizerSettings { state ->
+                val current = GeneralStorage.getEqualizerConfig().activePresetId
+                EqualizerUpdate(
+                    enabled = state.enabled,
+                    preampDb = state.preampDb,
+                    limiterEnabled = state.limiterEnabled,
+                    gainsDb = state.copyOfGains(),
+                    // 只有仍指向被删除的预设时才清掉，期间切到别的预设则保持不变
+                    activePresetId = current.takeIf { it != presetId },
+                )
+            }
+        }
+
+        AsyncFunction("setEqualizerBandGain") { bandIndex: Int, gainDb: Double ->
+            if (bandIndex !in 0 until EQ_BAND_COUNT) {
+                buildEqualizerSettingsMap()
+            } else {
+                applyEqualizerSettings { state ->
+                    val gains = state.copyOfGains()
+                    val requested = sanitizeEqGain(gainDb.toFloat())
+                    val unchanged = gains[bandIndex] == requested
+                    gains[bandIndex] = requested
+                    EqualizerUpdate(
+                        enabled = state.enabled,
+                        preampDb = state.preampDb,
+                        limiterEnabled = state.limiterEnabled,
+                        gainsDb = gains,
+                        activePresetId =
+                            if (unchanged) GeneralStorage.getEqualizerConfig().activePresetId else null,
+                    )
+                }
+            }
+        }
+
+        AsyncFunction("setEqualizerPreamp") { preampDb: Double ->
+            applyEqualizerSettings { state ->
+                val requested = sanitizeEqGain(preampDb.toFloat())
+                EqualizerUpdate(
+                    enabled = state.enabled,
+                    preampDb = requested,
+                    limiterEnabled = state.limiterEnabled,
+                    gainsDb = state.copyOfGains(),
+                    activePresetId =
+                        if (state.preampDb == requested) {
+                            GeneralStorage.getEqualizerConfig().activePresetId
+                        } else {
+                            null
+                        },
+                )
+            }
+        }
+
+        AsyncFunction("setEqualizerLimiterEnabled") { enabled: Boolean ->
+            applyEqualizerSettings { state ->
+                EqualizerUpdate(
+                    enabled = state.enabled,
+                    preampDb = state.preampDb,
+                    limiterEnabled = enabled,
+                    gainsDb = state.copyOfGains(),
+                    activePresetId = GeneralStorage.getEqualizerConfig().activePresetId,
+                )
+            }
+        }
+
+        AsyncFunction("resetEqualizer") {
+            applyEqualizerSettings { state ->
+                EqualizerUpdate(
+                    enabled = state.enabled,
+                    preampDb = 0f,
+                    limiterEnabled = state.limiterEnabled,
+                    gainsDb = FloatArray(EQ_BAND_COUNT),
+                    activePresetId = "flat",
+                )
+            }
+        }
+
+        AsyncFunction("getCustomEqualizerPresetsJson") {
+            GeneralStorage.getCustomEqualizerPresetsJson()
+        }
+
+        AsyncFunction("setCustomEqualizerPresetsJson") { presetsJson: String ->
+            synchronized(equalizerLock) {
+                GeneralStorage.setCustomEqualizerPresetsJson(presetsJson)
+                runCatching { sendEvent("onEqualizerChanged", buildEqualizerSettingsMap()) }
+                Unit
+            }
+        }
+
         Function("updateSpectrumData") { destination: Float32Array ->
             val size = destination.length
             if (tempBuffer == null || tempBuffer!!.size != size) {
@@ -1332,7 +1514,7 @@ class ExpoOrpheusModule : Module() {
         }
 
         Function("exportData") {
-            val playerQueue = GeneralStorage.exportConfig()
+            val playerQueue = synchronized(equalizerLock) { GeneralStorage.exportConfig() }
             val loudness = LoudnessStorage.exportAll()
             val loudnessTruePeak = LoudnessStorage.exportTruePeaks()
             mapOf("playerQueue" to playerQueue, "loudness" to loudness, "loudnessTruePeak" to loudnessTruePeak)
@@ -1342,7 +1524,10 @@ class ExpoOrpheusModule : Module() {
         Function("importData") { data: Map<String, Any> ->
             val playerQueue = (data["playerQueue"] as? Map<String, Any>) ?: emptyMap()
             val loudness = (data["loudness"] as? Map<String, Any>) ?: emptyMap()
-            GeneralStorage.importConfig(playerQueue)
+            synchronized(equalizerLock) {
+                GeneralStorage.importConfig(playerQueue)
+                runCatching { sendEvent("onEqualizerChanged", buildEqualizerSettingsMap()) }
+            }
             loudness.forEach { (key, value) ->
                 LoudnessStorage.setLoudnessData(key, (value as Number).toDouble())
             }
