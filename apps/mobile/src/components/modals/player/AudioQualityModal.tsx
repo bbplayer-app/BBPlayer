@@ -137,6 +137,7 @@ const AudioQualityModal = () => {
 	const actual = formatActualAudioQuality(
 		actualQuality,
 		pendingTarget === null ? preference : undefined,
+		Orpheus.isSpectrumVisualizerEnabled,
 	)
 
 	const hasConfirmedActual =

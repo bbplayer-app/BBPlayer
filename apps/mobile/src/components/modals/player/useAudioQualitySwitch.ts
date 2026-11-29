@@ -195,6 +195,8 @@ export function useAudioQualitySwitch({
 				showQualityMessage(QUALITY_MESSAGES.setDefaultNoTrack(label))
 			} else if (result.reason === 'spectrum') {
 				showQualityMessage(QUALITY_MESSAGES.setDefaultSpectrum(label))
+			} else if (result.reason === 'not_loaded') {
+				showQualityMessage(QUALITY_MESSAGES.setDefaultNotLoaded(label))
 			} else {
 				toast.error(QUALITY_MESSAGES.switchFailed.message, {
 					description: QUALITY_MESSAGES.switchFailed.description,

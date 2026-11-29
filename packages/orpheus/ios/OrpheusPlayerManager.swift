@@ -321,6 +321,16 @@ class OrpheusPlayerManager: NSObject {
         return playerHoldsCurrentEntry ? player.currentTime().finiteSeconds : pendingStartPosition ?? 0
     }
 
+    /// Where a stream swapped in for the current entry carries on. A failed item still tells
+    /// where it stopped, as `handleStreamFailure` reads it, even before that has run.
+    private func swapPosition() -> Double {
+        if loadedTrackId == queueManager.getCurrentTrack()?.id, player.currentItem?.status == .failed {
+            let position = player.currentTime().finiteSeconds
+            return position > 0 ? position : pendingStartPosition ?? 0
+        }
+        return currentEntryPosition()
+    }
+
     private func currentEntryDuration() -> Double {
         if playerHoldsCurrentEntry, let duration = player.currentItem?.duration.finiteSeconds, duration > 0 {
             return duration
@@ -695,13 +705,13 @@ class OrpheusPlayerManager: NSObject {
                 self.pendingLookup = nil
                 switch result {
                 case .success(let stream):
-                    guard !stream.urls.isEmpty else {
+                    guard let url = stream.urls.first else {
                         self.failLoad("AudioStreamError: no playable stream")
                         return
                     }
                     // A seek made while the first stream was on the way moved where the entry starts.
                     let startPosition = self.loadedTrackId == nil ? self.pendingStartPosition : startPosition
-                    self.loadResolvedStream(stream, source: BilibiliSource(bvid: bvid, cid: cid), trackId: trackId,
+                    self.loadResolvedStream(stream, url: url, source: BilibiliSource(bvid: bvid, cid: cid), trackId: trackId,
                                             startPosition: startPosition, audioOnly: audioOnly, forSpectrum: forSpectrum, quality: quality,
                                             lookupQuality: lookupQuality)
                 case .failure(let error):
@@ -716,11 +726,11 @@ class OrpheusPlayerManager: NSObject {
     /// Both are looked up with the quality this stream was, not with the current choice.
     /// `audioOnly` is what was asked for, and `forSpectrum` that the spectrum made it the MP4.
     /// New links are asked for the same way, so they come as the MP4 only while the spectrum is on.
-    private func loadResolvedStream(_ stream: BilibiliStream, source: BilibiliSource, trackId: String, startPosition: Double?,
+    /// `url` is the stream's first link, which every caller has already checked for.
+    private func loadResolvedStream(_ stream: BilibiliStream, url: String, source: BilibiliSource, trackId: String, startPosition: Double?,
                                     audioOnly: Bool, forSpectrum: Bool, quality: AudioQualityPreference,
                                     lookupQuality: AudioQualityPreference? = nil) {
         let lookupQuality = lookupQuality ?? quality
-        guard let url = stream.urls.first else { return }
         if let measured = stream.measuredLoudness, let uri = queueManager.getCurrentTrack()?.url {
             GeneralStorage.shared.saveLoudness(uri: uri, measured: measured)
         }
@@ -979,20 +989,26 @@ class OrpheusPlayerManager: NSObject {
         if OrpheusDownloadManager.shared.getDownloadedFileUrl(id: track.id) != nil {
             return (false, "downloaded")
         }
-        // The spectrum needs the MP4, which comes in one quality. The choice applies once it is off.
-        if GeneralStorage.shared.isSpectrumVisualizerEnabled {
+        // With the spectrum on, what plays is its MP4, which comes in one quality, or soon will be:
+        // a lookup on its way and a move under way end there too, and so does a track not loaded
+        // yet. Only an HLS item the move couldn't replace switches, and moves to the MP4 again after.
+        let hlsDespiteSpectrum = loadedTrackId == track.id && pendingLookup == nil && tapSwitch == nil && currentLoad?.segmentBase != nil
+        if GeneralStorage.shared.isSpectrumVisualizerEnabled, !hlsDespiteSpectrum {
             return (false, "spectrum")
         }
         let quality = GeneralStorage.shared.preferredAudioQuality
-        guard loadedTrackId == track.id else {
-            // Nothing of this track plays yet. A lookup on its way is made again with the new
-            // choice; a restored or failed entry reads the choice when it is next played.
-            guard pendingLookup != nil else { return (false, "no_track") }
+        // A lookup on its way for this entry, its first or one after a failure, is made again
+        // with the new choice. A quality switch still waiting would land the earlier choice.
+        if pendingLookup != nil {
+            cancelQualitySwitch()
             resolveAndPlayBilibili(url: track.url, trackId: track.id, startPosition: pendingStartPosition, quality: quality)
             return (true, "reloaded")
         }
-        // A queue that has ended starts its last track over on play, which looks it up afresh.
-        guard !loadedTrackFinished, let source = currentLoad?.source, player.currentItem != nil else { return (false, "no_track") }
+        // Nothing of this track is loaded, as in a restored session before its first play or after
+        // a failed lookup. Play looks it up, with the new choice.
+        guard loadedTrackId == track.id, let source = currentLoad?.source, player.currentItem != nil else { return (false, "not_loaded") }
+        // A queue that has ended replays its last item as it is, so the choice applies from the next track.
+        guard !loadedTrackFinished else { return (false, "no_track") }
         startQualitySwitch(trackId: track.id, source: source, quality: quality, completion: completion)
         return (true, "switching")
     }
@@ -1028,7 +1044,8 @@ class OrpheusPlayerManager: NSObject {
         let token = UUID()
         qualitySwitch = token
         qualitySwitchCompletion = completion
-        // Only reached with the spectrum off. Turned on meanwhile, it moves the new item to the MP4.
+        // Asked for as audio: the spectrum is off, or on while an HLS item its move couldn't
+        // replace plays. Whenever the spectrum is on, the new item then moves to the MP4.
         BilibiliApi.shared.getPlayStream(bvid: source.bvid, cid: source.cid, audioOnly: true, quality: quality) { [weak self, weak item] result in
             DispatchQueue.main.async {
                 guard let self = self, self.qualitySwitch == token else { return }
@@ -1042,20 +1059,22 @@ class OrpheusPlayerManager: NSObject {
                     return
                 }
                 switch result {
-                case .success(let stream) where !stream.urls.isEmpty:
-                    let position = self.currentEntryPosition()
+                case .success(let stream):
+                    guard let url = stream.urls.first else {
+                        NSLog("[OrpheusPlayer] the stream for quality %@ has no links, keeping the current one", quality.rawValue)
+                        self.finishQualitySwitch((false, "failed"))
+                        self.resumeSpectrumMove()
+                        return
+                    }
+                    let position = self.swapPosition()
                     NSLog("[OrpheusPlayer] reloading for quality %@ at %.1fs", quality.rawValue, position)
                     // A refresh or the MP4 fallback that a failure started meanwhile must not land on top of this.
                     self.pendingLookup = nil
                     // Nothing is audible until the new stream has buffered, as at a failover.
                     self.beginTransitionTask()
-                    self.loadResolvedStream(stream, source: source, trackId: trackId, startPosition: position, audioOnly: true, forSpectrum: false,
+                    self.loadResolvedStream(stream, url: url, source: source, trackId: trackId, startPosition: position, audioOnly: true, forSpectrum: false,
                                             quality: quality)
                     self.finishQualitySwitch((true, "reloaded"))
-                case .success:
-                    NSLog("[OrpheusPlayer] the stream for quality %@ has no links, keeping the current one", quality.rawValue)
-                    self.finishQualitySwitch((false, "failed"))
-                    self.resumeSpectrumMove()
                 case .failure(let error):
                     NSLog("[OrpheusPlayer] couldn't reload for quality %@: %@", quality.rawValue, Self.describe(error))
                     self.finishQualitySwitch((false, "failed"))

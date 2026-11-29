@@ -127,6 +127,7 @@ export interface ReloadAudioQualityResult {
 	/**
 	 * spectrum：iOS 开着频谱时只能放 MP4，不重新加载，所选音质在关掉频谱后生效
 	 * failed：iOS 取新音质的流失败或没有可用链接，这首接着放原来的流
+	 * not_loaded：iOS 这首还没加载（恢复会话后还没按播放，或取流失败），按播放时用新音质加载
 	 */
 	reason:
 		| 'reloaded'
@@ -135,6 +136,7 @@ export interface ReloadAudioQualityResult {
 		| 'no_track'
 		| 'spectrum'
 		| 'failed'
+		| 'not_loaded'
 }
 
 export interface AndroidPlaybackErrorEvent {
