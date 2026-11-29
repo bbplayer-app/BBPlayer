@@ -218,14 +218,6 @@ export default function GeneralSettingsPage() {
 						onPress={() => router.navigate('/performance')}
 					/>
 				</View>
-				<View style={styles.settingRow}>
-					<Text>播放状态</Text>
-					<IconButton
-						icon='waveform'
-						size={20}
-						onPress={() => router.navigate('/playback-status')}
-					/>
-				</View>
 			</ScrollView>
 		</View>
 	)
