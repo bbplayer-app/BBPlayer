@@ -3,8 +3,10 @@ import test from 'node:test'
 
 import {
 	buildPlaybackStatus,
+	isAlertDismissed,
 	parseBitrate,
 	parseClock,
+	pruneDismissedAlerts,
 } from '../playbackStatus.ts'
 
 const section = (title, items) => ({
@@ -142,6 +144,46 @@ test('弱网欠载：提示置顶，相关环节标红', () => {
 	assert.equal(status.chain[0].tone, 'warn')
 	assert.equal(status.chain[3].tone, 'err')
 	assert.equal(status.verdict.tone, 'err')
+})
+
+function underrunSnapshot(count) {
+	return snapshot({
+		'音频输出（AudioTrack）': {
+			'欠载（underrun）次数': String(count),
+			最近一次欠载: '12 秒前，缓冲 186ms，距上次写入 412ms',
+		},
+	})
+}
+
+test('关掉的提示：次数不变时隐藏，结论不再报错', () => {
+	const dismissed = new Map([['underrun', 1]])
+	const status = buildPlaybackStatus(underrunSnapshot(1), dismissed)
+
+	assert.equal(status.alerts.length, 1)
+	assert.equal(isAlertDismissed(status.alerts[0], dismissed), true)
+	assert.notEqual(status.verdict.tone, 'err')
+})
+
+test('关掉的提示：次数再涨就重新出现', () => {
+	const dismissed = new Map([['underrun', 1]])
+	const status = buildPlaybackStatus(underrunSnapshot(2), dismissed)
+
+	assert.equal(isAlertDismissed(status.alerts[0], dismissed), false)
+	assert.equal(status.verdict.tone, 'err')
+})
+
+test('提示消失或计数清零后，关闭记录作废', () => {
+	const dismissed = new Map([['underrun', 3]])
+
+	assert.equal(pruneDismissedAlerts(dismissed, []).size, 0)
+
+	const reset = buildPlaybackStatus(underrunSnapshot(1), dismissed)
+
+	assert.equal(pruneDismissedAlerts(dismissed, reset.alerts).size, 0)
+
+	const same = buildPlaybackStatus(underrunSnapshot(3), dismissed)
+
+	assert.equal(pruneDismissedAlerts(dismissed, same.alerts).get('underrun'), 3)
 })
 
 test('杜比 FFmpeg 软解：全景声丢失要提示', () => {

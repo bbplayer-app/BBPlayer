@@ -27,6 +27,13 @@ export interface ChainNode {
 }
 
 export interface StatusAlert {
+	/** 同一类提示的固定标识，用来记住用户关掉了哪条 */
+	id: string
+	/**
+	 * 累计次数。用户关掉后，次数再涨才重新出现；
+	 * 按条件触发的提示（网速、全景声）固定为 1
+	 */
+	count: number
 	tone: 'warn' | 'err'
 	title: string
 	text?: string
@@ -52,7 +59,9 @@ export interface PlaybackStatus {
 	isFullyCached: boolean
 	isPassthrough: boolean
 	chain: ChainNode[]
+	/** 全部提示，包括用户关掉的；显示前用 isAlertDismissed 过滤 */
 	alerts: StatusAlert[]
+	/** 只看没被关掉的提示 */
 	verdict: StatusVerdict
 }
 
@@ -222,8 +231,42 @@ function parseOutputDevice(text: string | undefined): OutputDeviceInfo {
 	return match ? { type: match[1], product: match[2] } : { type: first }
 }
 
+/** 提示 id → 用户关掉它时的次数 */
+export type DismissedAlerts = ReadonlyMap<string, number>
+
+export function isAlertDismissed(
+	alert: StatusAlert,
+	dismissed: DismissedAlerts,
+): boolean {
+	const dismissedAt = dismissed.get(alert.id)
+
+	return dismissedAt !== undefined && alert.count <= dismissedAt
+}
+
+/**
+ * 去掉已经不成立的关闭记录：提示消失（比如播放器重建后计数清零、网速恢复）后，
+ * 下次再出现时应该重新提示
+ */
+export function pruneDismissedAlerts(
+	dismissed: DismissedAlerts,
+	alerts: StatusAlert[],
+): Map<string, number> {
+	const next = new Map<string, number>()
+
+	for (const alert of alerts) {
+		const dismissedAt = dismissed.get(alert.id)
+
+		if (dismissedAt !== undefined && alert.count >= dismissedAt) {
+			next.set(alert.id, dismissedAt)
+		}
+	}
+
+	return next
+}
+
 export function buildPlaybackStatus(
 	sections: AudioDebugSection[],
+	dismissed: DismissedAlerts = new Map(),
 ): PlaybackStatus | null {
 	if (sections.length === 0) return null
 
@@ -458,6 +501,8 @@ export function buildPlaybackStatus(
 
 	if (underruns > 0) {
 		alerts.push({
+			id: 'underrun',
+			count: underruns,
 			tone: 'err',
 			title: `音频欠载 ${underruns} 次`,
 			text: get('音频输出（AudioTrack）', '最近一次欠载')?.replace(
@@ -469,6 +514,8 @@ export function buildPlaybackStatus(
 
 	if (errors > 0) {
 		alerts.push({
+			id: 'error',
+			count: errors,
 			tone: 'err',
 			title: `播放出错 ${errors} 次`,
 			text: get('音频输出（AudioTrack）', '最近一次音频错误'),
@@ -477,6 +524,8 @@ export function buildPlaybackStatus(
 
 	if (networkTooSlow && bandwidthBps !== null && bitrateBps !== null) {
 		alerts.push({
+			id: 'slow-network',
+			count: 1,
 			tone: 'warn',
 			title: '网速跟不上码率',
 			text: `带宽估计 ${formatBitrate(bandwidthBps)}，低于音频码率 ${formatBitrate(bitrateBps)}`,
@@ -484,7 +533,13 @@ export function buildPlaybackStatus(
 	}
 
 	if (dolbyLost && dolbyOutcome) {
-		alerts.push({ tone: 'warn', title: '全景声没有保留', text: dolbyOutcome })
+		alerts.push({
+			id: 'dolby-lost',
+			count: 1,
+			tone: 'warn',
+			title: '全景声没有保留',
+			text: dolbyOutcome,
+		})
 	}
 
 	return {
@@ -506,7 +561,7 @@ export function buildPlaybackStatus(
 			lossless,
 			isPassthrough,
 			effects,
-			alerts,
+			alerts: alerts.filter((alert) => !isAlertDismissed(alert, dismissed)),
 			isBluetooth,
 			hasDecoder: decoderName !== undefined || isPassthrough,
 		}),

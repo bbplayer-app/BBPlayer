@@ -6,7 +6,13 @@ import {
 import * as Clipboard from 'expo-clipboard'
 import { Image } from 'expo-image'
 import { useFocusEffect, useRouter } from 'expo-router'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useState,
+	useSyncExternalStore,
+} from 'react'
 import { AppState, Platform, ScrollView, StyleSheet, View } from 'react-native'
 import {
 	Appbar,
@@ -20,6 +26,7 @@ import {
 } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
+import IconButton from '@/components/common/IconButton'
 import DetailGroups, {
 	CollapsibleGroup,
 } from '@/components/playback-status/DetailGroups'
@@ -31,7 +38,10 @@ import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import { MAX_WIDTH } from '@/hooks/ui/useResponsiveLayout'
 import {
 	buildPlaybackStatus,
+	type DismissedAlerts,
+	isAlertDismissed,
 	type PlaybackStateKind,
+	pruneDismissedAlerts,
 	type PlaybackStatus,
 	type StatusAlert,
 } from '@/lib/player/playbackStatus'
@@ -231,23 +241,32 @@ function useBandwidthHistory(status: PlaybackStatus | null, trackKey?: string) {
 	return history
 }
 
-function AlertCard({ alert }: { alert: StatusAlert }) {
+function AlertCard({
+	alert,
+	onDismiss,
+}: {
+	alert: StatusAlert
+	onDismiss: (alert: StatusAlert) => void
+}) {
 	const theme = useTheme()
 	const tone = toneColors(theme, alert.tone)
 
 	return (
-		<View
-			style={[styles.alert, { backgroundColor: tone.container }]}
-			accessible
-			accessibilityRole='alert'
-			accessibilityLabel={[alert.title, alert.text].filter(Boolean).join('，')}
-		>
+		<View style={[styles.alert, { backgroundColor: tone.container }]}>
 			<Icon
 				source={alert.tone === 'err' ? 'alert-circle-outline' : 'alert-outline'}
 				size={22}
 				color={tone.onContainer}
 			/>
-			<View style={styles.alertBody}>
+			{/* 只把文字合成一个无障碍节点，关闭按钮要单独可聚焦 */}
+			<View
+				style={styles.alertBody}
+				accessible
+				accessibilityRole='alert'
+				accessibilityLabel={[alert.title, alert.text]
+					.filter(Boolean)
+					.join('，')}
+			>
 				<Text
 					variant='titleSmall'
 					style={{ color: tone.onContainer }}
@@ -263,6 +282,14 @@ function AlertCard({ alert }: { alert: StatusAlert }) {
 					</Text>
 				) : null}
 			</View>
+			<IconButton
+				icon='close'
+				size={18}
+				iconColor={tone.onContainer}
+				style={styles.alertClose}
+				accessibilityLabel={`关闭提示：${alert.title}`}
+				onPress={() => onDismiss(alert)}
+			/>
 		</View>
 	)
 }
@@ -441,6 +468,54 @@ function EmptyState({
 	)
 }
 
+/**
+ * 关掉的提示放在模块里，离开页面再回来仍然记得；
+ * 次数再涨（又欠载了一次）或提示消失后再出现，会重新显示
+ */
+let dismissedAlertsStore: DismissedAlerts = new Map()
+const dismissedAlertsListeners = new Set<() => void>()
+
+function setDismissedAlerts(next: DismissedAlerts) {
+	dismissedAlertsStore = next
+
+	for (const listener of dismissedAlertsListeners) listener()
+}
+
+interface DismissedAlertsState {
+	dismissed: DismissedAlerts
+	dismissAlert: (alert: StatusAlert) => void
+}
+
+function useDismissedAlerts(): DismissedAlertsState {
+	const dismissed = useSyncExternalStore(
+		(listener) => {
+			dismissedAlertsListeners.add(listener)
+
+			return () => dismissedAlertsListeners.delete(listener)
+		},
+		() => dismissedAlertsStore,
+	)
+
+	const dismissAlert = useCallback((alert: StatusAlert) => {
+		const next = new Map(dismissedAlertsStore)
+
+		next.set(alert.id, alert.count)
+		setDismissedAlerts(next)
+	}, [])
+
+	return { dismissed, dismissAlert }
+}
+
+function usePruneDismissedAlerts(alerts: StatusAlert[] | undefined) {
+	useEffect(() => {
+		if (alerts === undefined || dismissedAlertsStore.size === 0) return
+
+		const next = pruneDismissedAlerts(dismissedAlertsStore, alerts)
+
+		if (next.size !== dismissedAlertsStore.size) setDismissedAlerts(next)
+	}, [alerts])
+}
+
 export default function PlaybackStatusScreen() {
 	const router = useRouter()
 	const theme = useTheme()
@@ -448,7 +523,21 @@ export default function PlaybackStatusScreen() {
 	const insets = useSafeAreaInsets()
 	const track = useCurrentTrack()
 	const { sections, error, loaded } = useAudioDebugSections()
-	const status = useMemo(() => buildPlaybackStatus(sections), [sections])
+	const { dismissed, dismissAlert } = useDismissedAlerts()
+
+	const status = useMemo(
+		() => buildPlaybackStatus(sections, dismissed),
+		[sections, dismissed],
+	)
+
+	const visibleAlerts = useMemo(
+		() =>
+			status?.alerts.filter((alert) => !isAlertDismissed(alert, dismissed)) ??
+			[],
+		[status, dismissed],
+	)
+
+	usePruneDismissedAlerts(status?.alerts)
 	const qualityInfo = useCurrentAudioQuality(track?.uniqueKey)
 	const bandwidthHistory = useBandwidthHistory(status, track?.uniqueKey)
 
@@ -595,12 +684,13 @@ export default function PlaybackStatusScreen() {
 					</View>
 				</View>
 
-				{status.alerts.length > 0 ? (
+				{visibleAlerts.length > 0 ? (
 					<View style={styles.alerts}>
-						{status.alerts.map((alert) => (
+						{visibleAlerts.map((alert) => (
 							<AlertCard
-								key={alert.title}
+								key={alert.id}
 								alert={alert}
+								onDismiss={dismissAlert}
 							/>
 						))}
 					</View>
@@ -755,6 +845,9 @@ const styles = StyleSheet.create({
 	alertBody: {
 		flex: 1,
 		gap: 2,
+	},
+	alertClose: {
+		margin: -8,
 	},
 	hero: {
 		marginTop: 16,
