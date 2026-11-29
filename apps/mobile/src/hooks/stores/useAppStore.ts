@@ -137,7 +137,7 @@ export const useAppStore = create<AppState>()(
 					nowPlayingBarStyle: 'float',
 					lyricSource: 'netease',
 					enableVerbatimLyrics: true,
-					enableAppleStyleLyrics: false,
+					enableAppleStyleLyrics: true,
 					enableDataCollection: true,
 					downloadMaxParallelTasks: 1,
 					enableMinimalistMode: false,
