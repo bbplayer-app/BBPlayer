@@ -957,9 +957,8 @@ export default function EqualizerSettingsPage() {
 				return
 			}
 
-			if (editingCustomPresetId === id) {
-				setEditingCustomPresetId(null)
-			}
+			// 等待保存期间用户可能已经选了别的预设，只清掉仍指向被删预设的编辑状态
+			setEditingCustomPresetId((current) => (current === id ? null : current))
 
 			if (settingsRef.current.activePresetId !== id) return
 
@@ -974,7 +973,6 @@ export default function EqualizerSettingsPage() {
 		},
 		[
 			commitSettings,
-			editingCustomPresetId,
 			isAndroid,
 			persistCustomPresets,
 			readiness,
