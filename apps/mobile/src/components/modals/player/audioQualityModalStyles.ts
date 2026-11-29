@@ -73,15 +73,27 @@ export const styles = StyleSheet.create({
 		flexGrow: 1,
 		gap: 2,
 	},
+	optionHeaderRow: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 8,
+	},
 	optionHeader: {
 		flexDirection: 'row',
 		alignItems: 'center',
-		flexShrink: 1,
+		flexShrink: 0,
 		gap: 6,
 	},
 	optionBadge: {
 		fontWeight: 'bold',
 		// Android 按常规字重测量宽度、按粗体绘制，徽标又能收缩时最后一个字符会被裁掉（「64k」显示成「64」）
 		flexShrink: 0,
+		// 旁边有别的文字挤着时，即使不收缩也会被裁掉一点，留出余量
+		paddingRight: 2,
+	},
+	optionSize: {
+		flex: 1,
+		textAlign: 'right',
+		fontVariant: ['tabular-nums'],
 	},
 })

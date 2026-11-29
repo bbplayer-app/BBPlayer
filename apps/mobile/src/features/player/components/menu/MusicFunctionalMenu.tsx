@@ -60,7 +60,7 @@ export function MusicFunctionalMenu({
 							/>
 						)}
 						onPress={() =>
-							handleAction(() => openModal('AudioQuality', undefined))
+							handleAction(() => openModal('AudioQuality', { scope: 'track' }))
 						}
 					/>
 					<List.Item

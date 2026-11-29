@@ -166,7 +166,7 @@ export default function PlaybackSettingsPage() {
 						testID='playback-audio-quality'
 						borderless
 						style={styles.navigationRow}
-						onPress={() => openModal('AudioQuality', undefined)}
+						onPress={() => openModal('AudioQuality', { scope: 'default' })}
 					>
 						<View style={styles.navigationRowContent}>
 							<View style={styles.settingDescription}>
