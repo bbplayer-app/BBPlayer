@@ -303,13 +303,16 @@ object DownloadUtil {
         synchronized(streamIdentityLock) {
             removeCachedStream(cache, cacheKey)
             // 被取消的旧加载关闭时还可能补提交一段字节，下次取流时再清一遍
-            pendingPurgeKeys.add(cacheKey)
+            pendingPurges.add(cache to cacheKey)
         }
         return cacheKey
     }
 
-    /** 清缓存后还要在下次取流时再清一遍的 key，见 [purgePlaybackCache] */
-    private val pendingPurgeKeys = mutableSetOf<String>()
+    /**
+     * 清缓存后还要在下次取流时再清一遍的 (缓存, key)，见 [purgePlaybackCache]。
+     * 要带上缓存实例：同一首歌的在线播放 key 和下载 key 可能相同，不能让下载取流把它消费掉
+     */
+    private val pendingPurges = mutableSetOf<Pair<Cache, String>>()
 
     private fun removeCachedStream(cache: Cache, cacheKey: String) {
         cache.removeResource(cacheKey)
@@ -362,7 +365,7 @@ object DownloadUtil {
     private val streamIdentityLock = Any()
 
     private fun checkStreamIdentityLocked(cache: Cache, cacheKey: String, identity: String) {
-        if (pendingPurgeKeys.remove(cacheKey)) removeCachedStream(cache, cacheKey)
+        if (pendingPurges.remove(cache to cacheKey)) removeCachedStream(cache, cacheKey)
         val cached = cache.getContentMetadata(cacheKey).get(STREAM_IDENTITY_METADATA_KEY, null as String?)
         if (cached == identity) return
         if (cached != null) {

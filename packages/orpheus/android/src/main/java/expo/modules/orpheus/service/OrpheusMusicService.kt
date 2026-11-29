@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
@@ -596,7 +597,7 @@ class OrpheusMusicService : MediaLibraryService() {
         if (uri.scheme != "orpheus" || uri.host != "bilibili") return false
         if (DownloadUtil.pinnedPlaybackSourceIsDownloadOf(uriString) == true) return false
         val last = streamMismatchRecoveredAt[uriString] ?: return true
-        return System.currentTimeMillis() - last > STREAM_MISMATCH_RECOVERY_COOLDOWN_MS
+        return SystemClock.elapsedRealtime() - last > STREAM_MISMATCH_RECOVERY_COOLDOWN_MS
     }
 
     /** 清掉当前曲目的播放缓存并从原位置重新加载 */
@@ -604,7 +605,7 @@ class OrpheusMusicService : MediaLibraryService() {
         val player = player ?: return
         if (player.currentMediaItem?.localConfiguration?.uri?.toString() != uriString) return
         if (!canRecoverFromStreamMismatch(uriString)) return
-        streamMismatchRecoveredAt[uriString] = System.currentTimeMillis()
+        streamMismatchRecoveredAt[uriString] = SystemClock.elapsedRealtime()
         // 先停掉播放器，释放还持有这个缓存 key 的数据源，再删缓存
         val index = player.currentMediaItemIndex
         val position = player.currentPosition.coerceAtLeast(0L)
