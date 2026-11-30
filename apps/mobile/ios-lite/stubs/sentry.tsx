@@ -105,3 +105,8 @@ export class ErrorBoundary extends Component<
 		})
 	}
 }
+
+// Sentry's GlobalErrorBoundary also catches fatal errors from Sentry's global error
+// handler, which this build doesn't have. Here only render errors reach it, as with
+// ErrorBoundary.
+export const GlobalErrorBoundary = ErrorBoundary
