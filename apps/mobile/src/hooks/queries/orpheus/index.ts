@@ -1,7 +1,11 @@
-import type { Track as OrpheusTrack } from '@bbplayer/orpheus'
+import type { DownloadState, Track as OrpheusTrack } from '@bbplayer/orpheus'
 import { Orpheus } from '@bbplayer/orpheus'
 
-import { useTracedQuery } from '@/hooks/utils/useTracedQuery'
+import {
+	tracedQueryOptions,
+	useTracedQueries,
+	useTracedQuery,
+} from '@/hooks/utils/useTracedQuery'
 import { queryClient } from '@/lib/config/queryClient'
 
 export const orpheusQueryKeys = {
@@ -33,6 +37,46 @@ export function useBatchDownloadStatus(ids: string[]) {
 		staleTime: 0,
 		gcTime: 0,
 		enabled: ids.length > 0,
+	})
+}
+
+const DOWNLOAD_STATUS_CHUNK_SIZE = 100
+
+function mergeDownloadStatusChunks(
+	results: { data?: Record<string, DownloadState> }[],
+): Record<string, DownloadState> | undefined {
+	if (results.every((result) => result.data === undefined)) return undefined
+
+	return Object.assign({}, ...results.map((result) => result.data))
+}
+
+/**
+ * 查询一个可能很长、会不断追加的列表（如分页加载的歌单）的下载状态。
+ *
+ * 按固定下标切成每块 {@link DOWNLOAD_STATUS_CHUNK_SIZE} 个分别查询并缓存。列表追加一页时，
+ * 前面已满的块 queryKey 不变，只有最后一块会重查，而不是把已加载的全部 id 重新查一遍。
+ */
+export function useChunkedDownloadStatus(ids: string[]) {
+	const chunks: string[][] = []
+
+	for (let i = 0; i < ids.length; i += DOWNLOAD_STATUS_CHUNK_SIZE) {
+		chunks.push(ids.slice(i, i + DOWNLOAD_STATUS_CHUNK_SIZE))
+	}
+
+	return useTracedQueries({
+		queries: chunks.map((chunk) =>
+			tracedQueryOptions({
+				span: {
+					name: 'download.batch_status',
+					attributes: { 'bbplayer.download.id_count': chunk.length },
+				},
+				queryKey: orpheusQueryKeys.batchDownloadStatus(chunk),
+				queryFn: async () => await Orpheus.getDownloadStatusByIds(chunk),
+				staleTime: 0,
+				gcTime: 0,
+			}),
+		),
+		combine: mergeDownloadStatusChunks,
 	})
 }
 

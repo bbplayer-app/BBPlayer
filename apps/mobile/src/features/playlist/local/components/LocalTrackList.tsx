@@ -25,7 +25,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import ActivityIndicator from '@/components/common/ActivityIndicator'
 import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
-import { useBatchDownloadStatus } from '@/hooks/queries/orpheus'
 import usePreventRemove from '@/hooks/router/usePreventRemove'
 import { useDeferredSheetAction } from '@/hooks/ui/useDeferredSheetAction'
 import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
@@ -69,6 +68,8 @@ interface LocalTrackListProps extends Omit<
 	isOffline?: boolean
 	/** 在离线状态下，哪些歌曲的 uniqueKey 是被完整缓存可以播放的 */
 	playableOfflineKeys?: Set<string>
+	/** 曲目 uniqueKey 到下载状态的映射，由页面统一查询后传入 */
+	downloadStatus?: Record<string, DownloadState>
 	/** 是否处于搜索状态 */
 	isSearching?: boolean
 	/** 在 selectMode 下长按拖拽把手时触发 */
@@ -255,6 +256,7 @@ export function LocalTrackList({
 	isStale,
 	isOffline,
 	playableOfflineKeys,
+	downloadStatus,
 	isSearching,
 	listRef,
 	onDragStart,
@@ -271,8 +273,6 @@ export function LocalTrackList({
 	const isReadOnly =
 		playlist.shareRole === 'subscriber' || playlist.type === 'dynamic'
 
-	const ids = tracks.map((t) => t.uniqueKey)
-	const { data: downloadStatus } = useBatchDownloadStatus(ids)
 	const sheetRef = useRef<TrueSheet>(null)
 	const menuScrollViewRef = useRef<ScrollViewInstance>(null)
 	const [menuSheetMounted, setMenuSheetMounted] = useState(false)

@@ -65,7 +65,7 @@ import {
 	usePlaylistMetadata,
 	useSearchTracksInPlaylist,
 } from '@/hooks/queries/db/playlist'
-import { useBatchDownloadStatus } from '@/hooks/queries/orpheus'
+import { useChunkedDownloadStatus } from '@/hooks/queries/orpheus'
 import { useSharedPlaylistMembers } from '@/hooks/queries/sharedPlaylistMembers'
 import usePreventRemove from '@/hooks/router/usePreventRemove'
 import { useScreenTransitionReady } from '@/hooks/router/useScreenTransitionReady'
@@ -405,7 +405,7 @@ function LocalPlaylistContent({
 		: allLoadedTracks
 
 	const loadedTrackKeys = displayedSourceTracks.map((t) => t.uniqueKey)
-	const { data: downloadStatus } = useBatchDownloadStatus(loadedTrackKeys)
+	const downloadStatus = useChunkedDownloadStatus(loadedTrackKeys)
 
 	const playableOfflineKeys = (() => {
 		if (!displayedSourceTracks.length) return new Set<string>()
@@ -1452,6 +1452,7 @@ function LocalPlaylistContent({
 							isOffline={isOffline}
 							isSearching={startSearch}
 							playableOfflineKeys={playableOfflineKeys}
+							downloadStatus={downloadStatus}
 							onEndReached={
 								hasNextPagePlaylistData &&
 								!startSearch &&
