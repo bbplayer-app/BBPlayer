@@ -27,8 +27,7 @@ import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
 import db from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
 import { markPerfInteractive } from '@/lib/performance'
-import { isYearInReviewOpen } from '@/lib/yearInReview/availability'
-import { reviewYear } from '@/lib/yearInReview/stats'
+import { useYearInReviewAvailability } from '@/lib/yearInReview/availability'
 
 function MyPageContent() {
 	const { colors } = useTheme()
@@ -38,6 +37,7 @@ function MyPageContent() {
 	const haveTrack = useCurrentTrack()
 	const hideStarPrompt = useAppStore((state) => state.settings.hideStarPrompt)
 	const openModal = useModalStore((state) => state.open)
+	const yearInReview = useYearInReviewAvailability()
 	const syncFailuresSheetRef = useRef<TrueSheet>(null)
 
 	const { data: syncFailures } = useLiveQuery(
@@ -293,10 +293,10 @@ function MyPageContent() {
 									)
 								}
 							/>
-							{isYearInReviewOpen() && (
+							{yearInReview.open && (
 								<List.Item
 									testID='my-year-in-review'
-									title={`${reviewYear()} 年度听歌报告`}
+									title={`${yearInReview.year} 年度听歌报告`}
 									left={(props) => (
 										<List.Icon
 											{...props}

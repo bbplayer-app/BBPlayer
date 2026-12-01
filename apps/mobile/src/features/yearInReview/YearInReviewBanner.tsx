@@ -7,8 +7,7 @@ import Animated, { Easing, FadeIn, FadeOut } from 'react-native-reanimated'
 import Svg, { Defs, RadialGradient, Rect, Stop } from 'react-native-svg'
 
 import { useYearListenSummary } from '@/hooks/queries/yearInReview'
-import { isYearInReviewOpen } from '@/lib/yearInReview/availability'
-import { reviewYear } from '@/lib/yearInReview/stats'
+import { useYearInReviewAvailability } from '@/lib/yearInReview/availability'
 import { mmkv } from '@/utils/mmkv-instance'
 import {
 	getStartupScreen,
@@ -39,10 +38,9 @@ export function YearInReviewBanner({ screen }: { screen: StartupScreen }) {
 		mmkv,
 	)
 
-	const year = reviewYear()
+	const { year, open } = useYearInReviewAvailability()
 
-	const eligible =
-		isYearInReviewOpen() && startupScreen === screen && seenYear !== year
+	const eligible = open && startupScreen === screen && seenYear !== year
 
 	const { data } = useYearListenSummary(year, eligible)
 

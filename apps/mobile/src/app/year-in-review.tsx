@@ -51,10 +51,10 @@ import {
 } from '@/features/yearInReview/titleMode'
 import { useYearInReview } from '@/hooks/queries/yearInReview'
 import {
-	isYearInReviewOpen,
+	useYearInReviewAvailability,
 	yearInReviewWindow,
 } from '@/lib/yearInReview/availability'
-import { reviewYear, type YearInReview } from '@/lib/yearInReview/stats'
+import type { YearInReview } from '@/lib/yearInReview/stats'
 import { resolveTrackCover } from '@/utils/imageUrl'
 import log from '@/utils/log'
 import { storage } from '@/utils/mmkv-instance'
@@ -531,8 +531,7 @@ export default function YearInReviewScreen() {
 	const pageStyles = usePageStyles()
 
 	const router = useRouter()
-	const year = reviewYear()
-	const open = isYearInReviewOpen()
+	const { year, status, open } = useYearInReviewAvailability()
 	const { data, isLoading, isError } = useYearInReview(year, open)
 
 	// 不管从横幅还是「我的」进来，看过一次就不再展示横幅
@@ -544,12 +543,17 @@ export default function YearInReviewScreen() {
 
 	if (!open) {
 		const { from } = yearInReviewWindow(year)
+		const ended = status === 'ended'
 
 		content = (
 			<View style={styles.centered}>
-				<Text style={pageStyles.headline}>{`${year} 年度报告还没开放`}</Text>
+				<Text style={pageStyles.headline}>
+					{ended ? `${year} 年度报告已结束` : `${year} 年度报告还没开放`}
+				</Text>
 				<Text style={pageStyles.body}>
-					{`${from.format('M 月 D 日')}起可以查看，到时候再来吧`}
+					{ended
+						? `${year + 1} 年的报告会在年底开放`
+						: `${from.format('M 月 D 日')}起可以查看，到时候再来吧`}
 				</Text>
 				<Pressable
 					style={[
