@@ -974,6 +974,8 @@ export class PlaylistService {
 	> {
 		return ResultAsync.fromPromise(
 			(async () => {
+				// 一次查询同时拿到歌单与普通歌单的统计；dynamic 歌单的 playlist_tracks
+				// 永远为空，子查询开销可忽略，统计改由 getDynamicPlaylistStats 覆盖
 				const playlist = await traceSpan(
 					this.traceParent,
 					dbSpan('SELECT', 'playlists', 'playlist'),
@@ -983,21 +985,8 @@ export class PlaylistService {
 							with: {
 								author: true,
 							},
-						}),
-				)
-
-				if (!playlist || playlist.type !== 'dynamic') {
-					return traceSpan(
-						this.traceParent,
-						dbSpan('SELECT', 'playlists', 'playlist'),
-						() =>
-							this.db.query.playlists.findFirst({
-								where: eq(schema.playlists.id, playlistId),
-								with: {
-									author: true,
-								},
-								extras: {
-									validTrackCount: sql<number>`(
+							extras: {
+								validTrackCount: sql<number>`(
             SELECT COUNT(pt.track_id)
             FROM ${schema.playlistTracks} AS pt
             LEFT JOIN ${schema.bilibiliMetadata} AS bm
@@ -1005,7 +994,7 @@ export class PlaylistService {
             WHERE pt.playlist_id = ${playlistId}
               AND (bm.video_is_valid IS NOT false)
           )`.as('valid_track_count'),
-									totalDuration: sql<number>`(
+								totalDuration: sql<number>`(
             SELECT COALESCE(SUM(t.duration), 0)
             FROM ${schema.playlistTracks} AS pt
             JOIN ${schema.tracks} AS t
@@ -1014,11 +1003,12 @@ export class PlaylistService {
               ON pt.track_id = bm.track_id
             WHERE pt.playlist_id = ${playlistId}
               AND (bm.video_is_valid IS NOT false)
-						)`.as('total_duration'),
-								},
-							}),
-					)
-				}
+					)`.as('total_duration'),
+							},
+						}),
+				)
+
+				if (!playlist || playlist.type !== 'dynamic') return playlist
 
 				const stats = await this.getDynamicPlaylistStats(playlistId)
 
