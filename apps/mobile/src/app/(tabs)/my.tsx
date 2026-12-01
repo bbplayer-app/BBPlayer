@@ -27,6 +27,7 @@ import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
 import db from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
 import { markPerfInteractive } from '@/lib/performance'
+import { reviewYear } from '@/lib/yearInReview/stats'
 
 function MyPageContent() {
 	const { colors } = useTheme()
@@ -290,6 +291,18 @@ function MyPageContent() {
 											: '/settings/bilibili-account',
 									)
 								}
+							/>
+							<List.Item
+								testID='my-year-in-review'
+								title={`${reviewYear()} 年度听歌报告`}
+								left={(props) => (
+									<List.Icon
+										{...props}
+										icon='party-popper'
+									/>
+								)}
+								right={chevron}
+								onPress={() => router.navigate('/year-in-review')}
 							/>
 							<List.Item
 								testID='my-on-this-day'
