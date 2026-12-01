@@ -266,6 +266,14 @@ class PlayerSideEffects {
 	 * 设置播放器错误监听处理
 	 */
 	private setupErrorHandler() {
+		// 原生侧已记录日志，这里只提示用户
+		Orpheus.addListener('onControllerConnectFailed', () => {
+			toast.error('无法连接播放服务', {
+				description: '播放功能暂时不可用，请彻底关闭应用后重新打开',
+				duration: 10_000,
+			})
+		})
+
 		Orpheus.addListener('onPlayerError', async (event) => {
 			// 显式选择跨平台诊断字段，不上传整个原生事件或堆栈对象。
 			logger.error('player.error', {
