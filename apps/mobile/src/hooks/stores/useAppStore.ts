@@ -234,9 +234,11 @@ export const useAppStore = create<AppState>()(
 					}
 
 					if (updates.allowSimultaneousPlayback !== undefined) {
-						void Orpheus.setAllowSimultaneousPlayback(
+						Orpheus.setAllowSimultaneousPlayback(
 							updates.allowSimultaneousPlayback,
-						)
+						).catch((e) => {
+							logger.warning('player.simultaneous_playback.set_failed', {}, e)
+						})
 					}
 				},
 

@@ -144,9 +144,11 @@ function runAppInit() {
 			void Orpheus.setDownloadMaxParallelTasks(
 				settings.downloadMaxParallelTasks,
 			)
-			void Orpheus.setAllowSimultaneousPlayback(
+			Orpheus.setAllowSimultaneousPlayback(
 				settings.allowSimultaneousPlayback,
-			)
+			).catch((e) => {
+				logger.warning('player.simultaneous_playback.set_failed', {}, e)
+			})
 			const cookie = useAppStoreObj.getState().bilibiliCookie
 
 			if (cookie) {
