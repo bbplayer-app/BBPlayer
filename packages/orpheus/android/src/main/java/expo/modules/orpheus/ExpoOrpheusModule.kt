@@ -334,12 +334,7 @@ class ExpoOrpheusModule : Module() {
             expo.modules.orpheus.manager.DownloadQualityStore.init(context)
             expo.modules.orpheus.manager.DolbySupport.init(context)
             expo.modules.orpheus.manager.CachedUriManager.initialize(context)
-            val sessionToken = SessionToken(
-                context,
-                ComponentName(context, OrpheusMusicService::class.java)
-            )
-            controllerFuture = MediaController.Builder(context, sessionToken)
-                .setApplicationLooper(Looper.getMainLooper()).buildAsync()
+            controllerFuture = buildControllerFuture(context)
 
 
             OrpheusMusicService.addOnServiceReadyListener { service ->
@@ -1783,8 +1778,42 @@ class ExpoOrpheusModule : Module() {
         }
     }
 
+    private fun buildControllerFuture(context: Context): ListenableFuture<MediaController> {
+        val sessionToken = SessionToken(
+            context,
+            ComponentName(context, OrpheusMusicService::class.java)
+        )
+        return MediaController.Builder(context, sessionToken)
+            .setApplicationLooper(Looper.getMainLooper()).buildAsync()
+    }
+
+    /**
+     * 连接失败的 future 会一直保持失败，之后每次调用都会被拒绝。
+     * 失败时重建一次连接，让后续调用有机会恢复。
+     */
     private suspend fun awaitController() {
         val future = controllerFuture ?: throw ControllerNotInitializedException()
+        try {
+            awaitControllerFuture(future)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val context = cachedAppContext ?: throw e
+            val retryFuture = synchronized(this) {
+                val current = controllerFuture
+                if (current === future) {
+                    NativeLog.warning(LogTags.SERVICE, "player.controller.reconnect", emptyMap(), e)
+                    MediaController.releaseFuture(future)
+                    buildControllerFuture(context).also { controllerFuture = it }
+                } else {
+                    current ?: throw e
+                }
+            }
+            awaitControllerFuture(retryFuture)
+        }
+    }
+
+    private suspend fun awaitControllerFuture(future: ListenableFuture<MediaController>) {
         suspendCancellableCoroutine<Unit> { continuation ->
             future.addListener({
                 try {
