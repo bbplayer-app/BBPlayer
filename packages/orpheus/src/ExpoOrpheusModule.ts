@@ -179,6 +179,8 @@ export type OrpheusEvents = {
 	}): void
 	onStatusBarLyricsStatusChanged(): void
 	onQueueChanged(): void
+	/** 仅 Android：与播放服务的连接失败且重连也失败，播放器在本次运行中不可用 */
+	onControllerConnectFailed(event: { message: string }): void
 }
 
 export interface OrpheusHeadlessTrackStartedEvent {

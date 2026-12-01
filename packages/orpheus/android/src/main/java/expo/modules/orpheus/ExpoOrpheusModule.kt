@@ -110,6 +110,9 @@ class ExpoOrpheusModule : Module() {
     // 不受 React Native 组件卸载导致 reactContext 变 null 的影响。
     private var cachedAppContext: Context? = null
 
+    @Volatile
+    private var controllerConnectFailureNotified = false
+
     private lateinit var directoryPickerLauncher: AppContextActivityResultLauncher<String, String?>
 
     // 记录上一首歌曲的 ID，用于在切歌时发送给 JS
@@ -313,7 +316,8 @@ class ExpoOrpheusModule : Module() {
             "onRequestClearLyrics",
             "onQueueChanged",
             "onAudioQualityChanged",
-            "onEqualizerChanged"
+            "onEqualizerChanged",
+            "onControllerConnectFailed"
         )
 
         RegisterActivityContracts {
@@ -1809,8 +1813,21 @@ class ExpoOrpheusModule : Module() {
                     current ?: throw e
                 }
             }
-            awaitControllerFuture(retryFuture)
+            try {
+                awaitControllerFuture(retryFuture)
+            } catch (retryError: Exception) {
+                if (retryError !is CancellationException) notifyControllerConnectFailed(retryError)
+                throw retryError
+            }
         }
+    }
+
+    /** 重连也失败时播放器已不可用，只通知 JS 一次，由 JS 提示用户 */
+    private fun notifyControllerConnectFailed(error: Exception) {
+        if (controllerConnectFailureNotified) return
+        controllerConnectFailureNotified = true
+        NativeLog.error(LogTags.SERVICE, "player.controller.connect_failed", emptyMap(), error)
+        sendEvent("onControllerConnectFailed", mapOf("message" to (error.message ?: error.javaClass.name)))
     }
 
     private suspend fun awaitControllerFuture(future: ListenableFuture<MediaController>) {
