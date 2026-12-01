@@ -195,12 +195,12 @@ export function useImageHue(url: string | null | undefined) {
 
 	useEffect(() => {
 		if (!url) return
-		let cancelled = false
+		let settled = false
 
 		// 原生取色要先下载图片，网络卡住时不能让整份报告一直等着
 		const timeout = setTimeout(() => {
-			if (cancelled) return
-			cancelled = true
+			if (settled) return
+			settled = true
 			setResult({ url, hue: null })
 		}, IMAGE_HUE_TIMEOUT_MS)
 
@@ -211,15 +211,21 @@ export function useImageHue(url: string | null | undefined) {
 					colors?.darkVibrant?.hex ??
 					colors?.dominant?.hex
 
-				if (!cancelled) setResult({ url, hue: hex ? hueFromHex(hex) : null })
+				if (settled) return
+				settled = true
+				clearTimeout(timeout)
+				setResult({ url, hue: hex ? hueFromHex(hex) : null })
 			})
 			.catch(() => {
 				// 取色失败就退回到按数据生成的色相，不影响阅读
-				if (!cancelled) setResult({ url, hue: null })
+				if (settled) return
+				settled = true
+				clearTimeout(timeout)
+				setResult({ url, hue: null })
 			})
 
 		return () => {
-			cancelled = true
+			settled = true
 			clearTimeout(timeout)
 		}
 	}, [url])
