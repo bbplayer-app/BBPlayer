@@ -357,6 +357,11 @@ function RootLayout() {
 							/>
 
 							<Stack.Screen
+								name='year-in-review'
+								options={{ headerShown: false, animation: 'fade' }}
+							/>
+
+							<Stack.Screen
 								name='player'
 								options={{
 									animation: 'slide_from_bottom',

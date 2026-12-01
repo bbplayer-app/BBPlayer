@@ -77,6 +77,7 @@ class PaletteRecord : Record {
 class ExpoImageThemeColorsModule : Module() {
     companion object {
         private const val TAG = "ImageThemeColors"
+        private const val IMAGE_TIMEOUT_MS = 10_000
     }
 
     override fun definition() = ModuleDefinition {
@@ -120,8 +121,14 @@ class ExpoImageThemeColorsModule : Module() {
 
     private fun getBitmapFromUrl(urlString: String): Bitmap {
         try {
-            val url = java.net.URL(urlString)
-            return android.graphics.BitmapFactory.decodeStream(url.openStream())
+            val connection = java.net.URL(urlString).openConnection().apply {
+                connectTimeout = IMAGE_TIMEOUT_MS
+                readTimeout = IMAGE_TIMEOUT_MS
+            }
+            return connection.getInputStream().use { stream ->
+                android.graphics.BitmapFactory.decodeStream(stream)
+                    ?: throw java.io.IOException("Could not decode image")
+            }
         } catch (e: Exception) {
             NativeLog.warning(
                 TAG,

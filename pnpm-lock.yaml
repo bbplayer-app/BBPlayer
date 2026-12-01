@@ -189,6 +189,9 @@ importers:
       '@lodev09/react-native-true-sheet':
         specifier: ^4.0.1
         version: 4.0.1(069db475bbbad0aa146aa6ea18203db6)
+      '@material/material-color-utilities':
+        specifier: ^0.4.0
+        version: 0.4.0
       '@nandorojo/galeria':
         specifier: ^3.1.0
         version: 3.1.0(patch_hash=ee30da8dad5221898132c30f995ac405833867464557c55fb97b95318f66c8d2)(expo@58.0.23)(react-dom@19.2.3(react@19.3.0))(react-native@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.0.0(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)
@@ -3524,6 +3527,9 @@ packages:
   '@margelo/hermes-profile-transformer@0.0.10':
     resolution: {integrity: sha512-mQp4pMbdBRUPNdgXEt0H+VlQWdEOpvaImP5HBgwY0dsFLxN/qnCGZoERe5kyN5q5x5GT5bj9kmZPt5V7EMhfRA==}
     engines: {node: '>=8'}
+
+  '@material/material-color-utilities@0.4.0':
+    resolution: {integrity: sha512-dlq6VExJReb8dhjj3a/yTigr3ncNwoFmL5Iy2ENtbDX03EmNeOEdZ+vsaGrj7RTuO+mB7L58II4LCsl4NpM8uw==}
 
   '@mdx-js/mdx@3.1.1':
     resolution: {integrity: sha512-f6ZO2ifpwAQIpzGWaBQT2TXxPv6z3RBzQKpVftEWN78Vl/YweF1uwussDx8ECAXVtr3Rs89fKyG9YlzUs9DyGQ==}
@@ -18213,6 +18219,8 @@ snapshots:
   '@margelo/hermes-profile-transformer@0.0.10':
     dependencies:
       source-map: 0.7.6
+
+  '@material/material-color-utilities@0.4.0': {}
 
   '@mdx-js/mdx@3.1.1(supports-color@10.2.2)':
     dependencies:

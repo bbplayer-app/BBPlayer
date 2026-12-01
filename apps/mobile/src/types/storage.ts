@@ -35,6 +35,8 @@ export interface AppStorageSchema {
 	webdav_backup_username: string
 	webdav_backup_directory: string
 	podcast_subtitles_hint_shown: boolean
+	/** 已经关掉或看过年度报告横幅的年份 */
+	year_in_review_banner_seen: number
 }
 
 export type StorageKey = keyof AppStorageSchema
