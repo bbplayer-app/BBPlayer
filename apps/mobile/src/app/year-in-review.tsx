@@ -148,7 +148,9 @@ function watermarkFor(key: PageKey, data: YearInReview) {
 		case 'cover':
 			return ''
 		case 'total':
-			return `${formatListenTime(data.totalDuration).value}H`
+			return data.totalDuration >= 3600
+				? `${formatListenTime(data.totalDuration).value}H`
+				: `${formatListenTime(data.totalDuration).value}MIN`
 		case 'tracks':
 			return '#01'
 		case 'artists':
@@ -312,7 +314,8 @@ function Stories({ data }: { data: YearInReview }) {
 		return buildPalette(track.hue ?? artist.hue ?? hueFromSeed(seed))
 	}, [data.year, topTrack?.uniqueKey, topArtist?.name, track.hue, artist.hue])
 
-	if (!track.done) return null
+	// 封面取不到色相时要用头像的，等头像也取完再显示，免得显示后整体换色
+	if (!track.done || (track.hue === null && !artist.done)) return null
 
 	return (
 		<PaletteContext value={palette}>
@@ -365,6 +368,16 @@ function StoriesContent({
 		[pages.length],
 	)
 
+	// 自动翻页的回调是排队执行的，期间用户可能已经手动翻过页，只在还停在原页时才前进
+	const advanceFrom = useCallback(
+		(from: number) => {
+			setIndex((current) =>
+				current === from ? Math.min(pages.length - 1, from + 1) : current,
+			)
+		},
+		[pages.length],
+	)
+
 	const shownIndex = useRef(-1)
 
 	// 换页时把进度跳到这一页的起点；暂停时停在原处，继续时接着走完剩下的时间
@@ -392,10 +405,10 @@ function StoriesContent({
 			index + 1,
 			{ duration: remaining * PAGE_DURATION_MS, easing: Easing.linear },
 			(finished) => {
-				if (finished) scheduleOnRN(goTo, index + 1)
+				if (finished) scheduleOnRN(advanceFrom, index)
 			},
 		)
-	}, [goTo, index, isLast, key, paused, progress])
+	}, [advanceFrom, index, isLast, key, paused, progress])
 
 	const page = (() => {
 		switch (key) {

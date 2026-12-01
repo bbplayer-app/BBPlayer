@@ -1,7 +1,7 @@
 import dayjs from 'dayjs'
 import { Image } from 'expo-image'
 import { useEffect, useState } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { StyleSheet, useWindowDimensions, View } from 'react-native'
 import { Icon, Text } from 'react-native-paper'
 import Animated, { FadeIn } from 'react-native-reanimated'
 
@@ -344,9 +344,12 @@ export function TopTracksPage({ data }: PageProps) {
 	const [top, ...rest] = data.topTracks
 
 	const getTitle = useDisplayTitle()
+	const { height } = useWindowDimensions()
 
 	if (!top) return null
 	const title = getTitle(top.title)
+	// 360×640 这类矮屏上大封面会把第 5 名挤出屏幕
+	const short = height < 720
 
 	return (
 		<View style={styles.page}>
@@ -357,8 +360,8 @@ export function TopTracksPage({ data }: PageProps) {
 				<Cover
 					uniqueKey={top.uniqueKey}
 					coverUrl={top.coverUrl}
-					size={208}
-					radius={16}
+					size={short ? 136 : 208}
+					radius={short ? 12 : 16}
 				/>
 			</Animated.View>
 			<Reveal
@@ -389,7 +392,7 @@ export function TopTracksPage({ data }: PageProps) {
 						<Cover
 							uniqueKey={track.uniqueKey}
 							coverUrl={track.coverUrl}
-							size={44}
+							size={short ? 36 : 44}
 							radius={6}
 						/>
 						<View style={styles.flex}>

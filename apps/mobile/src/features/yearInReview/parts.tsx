@@ -185,6 +185,8 @@ export function GrowLine({
  * 从图片里取主色的色相，配色由 palette.ts 统一生成。
  * done 表示取色已结束（成功或失败），调用方据此决定什么时候开始展示，避免配色中途跳变
  */
+const IMAGE_HUE_TIMEOUT_MS = 3000
+
 export function useImageHue(url: string | null | undefined) {
 	const [result, setResult] = useState<{
 		url: string | null | undefined
@@ -194,6 +196,13 @@ export function useImageHue(url: string | null | undefined) {
 	useEffect(() => {
 		if (!url) return
 		let cancelled = false
+
+		// 原生取色要先下载图片，网络卡住时不能让整份报告一直等着
+		const timeout = setTimeout(() => {
+			if (cancelled) return
+			cancelled = true
+			setResult({ url, hue: null })
+		}, IMAGE_HUE_TIMEOUT_MS)
 
 		ImageThemeColors.extractThemeColorAsync(url)
 			.then((colors) => {
@@ -211,6 +220,7 @@ export function useImageHue(url: string | null | undefined) {
 
 		return () => {
 			cancelled = true
+			clearTimeout(timeout)
 		}
 	}, [url])
 
