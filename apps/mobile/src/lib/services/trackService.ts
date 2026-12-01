@@ -447,6 +447,24 @@ export class TrackService {
 
 		const uniqueKey = uniqueKeyResult.value
 
+		return this.findTrackByUniqueKey(uniqueKey).orElse((error) => {
+			if (!(error instanceof ServiceError && error.type === 'TrackNotFound')) {
+				return errAsync(error)
+			}
+
+			// 并发调用可能在「查找不到」与「插入」之间被别人抢先插入，
+			// 此时插入会撞上 unique_key 约束，回头再查一次即可
+			return this.createTrack(payload).orElse((createError) =>
+				isUniqueKeyConflict(createError)
+					? this.findTrackByUniqueKey(uniqueKey)
+					: errAsync(createError),
+			)
+		})
+	}
+
+	private findTrackByUniqueKey(
+		uniqueKey: string,
+	): ResultAsync<Track, ServiceError | DatabaseError> {
 		return ResultAsync.fromPromise(
 			traceSpan(this.traceParent, dbSpan('SELECT', 'tracks', 'track'), () =>
 				this.db.query.tracks.findFirst({
@@ -464,31 +482,23 @@ export class TrackService {
 					: new DatabaseError('根据 uniqueKey 查找 track 失败', {
 							cause: e,
 						}),
-		)
-			.andThen((dbTrack) => {
-				if (dbTrack) {
-					const formattedTrack = this.formatTrack(dbTrack)
-
-					if (formattedTrack) {
-						return okAsync(formattedTrack)
-					}
-
-					return errAsync(
-						createValidationError(
-							`已存在的 track ${dbTrack.id} source 与 metadata 不匹配`,
-						),
-					)
-				}
-
+		).andThen((dbTrack) => {
+			if (!dbTrack) {
 				return errAsync(createTrackNotFound(uniqueKey))
-			})
-			.orElse((error) => {
-				if (error instanceof ServiceError && error.type === 'TrackNotFound') {
-					return this.createTrack(payload)
-				}
+			}
 
-				return errAsync(error)
-			})
+			const formattedTrack = this.formatTrack(dbTrack)
+
+			if (formattedTrack) {
+				return okAsync(formattedTrack)
+			}
+
+			return errAsync(
+				createValidationError(
+					`已存在的 track ${dbTrack.id} source 与 metadata 不匹配`,
+				),
+			)
+		})
 	}
 
 	/**
@@ -1078,3 +1088,12 @@ export class TrackService {
 }
 
 export const trackService = new TrackService(defaultDb)
+
+function isUniqueKeyConflict(error: ServiceError | DatabaseError): boolean {
+	const { cause } = error
+
+	return (
+		cause instanceof Error &&
+		cause.message.includes('UNIQUE constraint failed: tracks.unique_key')
+	)
+}
