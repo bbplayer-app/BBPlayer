@@ -12,6 +12,7 @@ import CollectionListComponent from '@/features/library/collection/CollectionLis
 import FavoriteFolderListComponent from '@/features/library/favorite/FavoriteFolderList'
 import LocalPlaylistListComponent from '@/features/library/local/LocalPlaylistList'
 import MultiPageVideosListComponent from '@/features/library/multipage/MultiPageVideosList'
+import { YearInReviewBanner } from '@/features/yearInReview/YearInReviewBanner'
 import useSkinForegroundColor from '@/hooks/theme/useSkinForegroundColor'
 import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
 import { markPerfInteractive } from '@/lib/performance'
@@ -80,6 +81,9 @@ function LibraryContent() {
 					>
 						音乐库
 					</Text>
+				</View>
+				<View style={styles.banner}>
+					<YearInReviewBanner screen='library' />
 				</View>
 				<TabView
 					style={[styles.tabView, { backgroundColor: 'transparent' }]}
@@ -166,6 +170,9 @@ function LibraryContent() {
 const styles = StyleSheet.create({
 	container: {
 		flex: 1,
+	},
+	banner: {
+		marginHorizontal: 16,
 	},
 	header: {
 		flexDirection: 'row',

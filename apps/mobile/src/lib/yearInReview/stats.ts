@@ -338,6 +338,23 @@ export function listenerPersona(hourly: number[]) {
 	return { label, icon, range }
 }
 
+/** 首页横幅只要总时长，单独一条聚合查询，不跑整份报告 */
+export function getYearListenSummary(year: number, db: Db = defaultDb) {
+	const from = dayjs().year(year).startOf('year').valueOf()
+	const to = dayjs().year(year).endOf('year').valueOf()
+
+	const [row] = db.all<{ totalDuration: number | null; playCount: number }>(sql`
+		SELECT SUM(duration_played) AS totalDuration, COUNT(*) AS playCount
+		FROM play_history
+		WHERE start_time BETWEEN ${from} AND ${to}
+	`)
+
+	return {
+		totalDuration: row?.totalDuration ?? 0,
+		playCount: row?.playCount ?? 0,
+	}
+}
+
 /** 11 月起看今年的报告，之前看去年的 */
 export function reviewYear(now = dayjs()): number {
 	return now.month() >= 10 ? now.year() : now.year() - 1

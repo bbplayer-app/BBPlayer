@@ -50,9 +50,14 @@ import {
 	TitleModeContext,
 } from '@/features/yearInReview/titleMode'
 import { useYearInReview } from '@/hooks/queries/yearInReview'
+import {
+	isYearInReviewOpen,
+	yearInReviewWindow,
+} from '@/lib/yearInReview/availability'
 import { reviewYear, type YearInReview } from '@/lib/yearInReview/stats'
 import { resolveTrackCover } from '@/utils/imageUrl'
 import log from '@/utils/log'
+import { storage } from '@/utils/mmkv-instance'
 import toast from '@/utils/toast'
 
 const logger = log.extend('YearInReview')
@@ -514,11 +519,38 @@ export default function YearInReviewScreen() {
 
 	const router = useRouter()
 	const year = reviewYear()
-	const { data, isLoading, isError } = useYearInReview(year)
+	const open = isYearInReviewOpen()
+	const { data, isLoading, isError } = useYearInReview(year, open)
+
+	// 不管从横幅还是「我的」进来，看过一次就不再展示横幅
+	useEffect(() => {
+		if (open) storage.set('year_in_review_banner_seen', year)
+	}, [open, year])
 
 	let content: React.ReactNode
 
-	if (isLoading) {
+	if (!open) {
+		const { from } = yearInReviewWindow(year)
+
+		content = (
+			<View style={styles.centered}>
+				<Text style={pageStyles.headline}>{`${year} 年度报告还没开放`}</Text>
+				<Text style={pageStyles.body}>
+					{`${from.format('M 月 D 日')}起可以查看，到时候再来吧`}
+				</Text>
+				<Pressable
+					style={[
+						styles.actionButton,
+						styles.actionPrimary,
+						styles.emptyButton,
+					]}
+					onPress={() => router.back()}
+				>
+					<Text style={styles.actionPrimaryText}>返回</Text>
+				</Pressable>
+			</View>
+		)
+	} else if (isLoading) {
 		content = (
 			<View style={styles.centered}>
 				<ActivityIndicator size='large' />
