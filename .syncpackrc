@@ -10,6 +10,11 @@
 			"isIgnored": true
 		},
 		{
+			"label": "apps/mobile 单独使用 drizzle 1.0 rc，backend 仍在 0.x",
+			"dependencies": ["drizzle-orm", "drizzle-kit"],
+			"packages": ["@bbplayer/mobile"]
+		},
+		{
 			"label": "Use apps/mobile versions for shared dependencies",
 			"dependencies": ["react", "@types/react", "react-native", "expo", "expo-modules-core", "react-native-reanimated", "expo-router", "react-native-worklets", "react-native-svg"],
 			"dependencyTypes": ["dev", "prod", "peer"],
