@@ -1,4 +1,4 @@
-import { relations, sql } from 'drizzle-orm'
+import { defineRelations, sql } from 'drizzle-orm'
 import {
 	check,
 	index,
@@ -255,89 +255,98 @@ export const playlistSyncQueue = sqliteTable(
 // ##################################
 // RELATIONS
 // ##################################
-export const artistRelations = relations(artists, ({ many }) => ({
-	tracks: many(tracks),
-	authoredPlaylists: many(playlists),
-}))
-
-export const trackRelations = relations(tracks, ({ one, many }) => ({
-	artist: one(artists, {
-		fields: [tracks.artistId],
-		references: [artists.id],
-	}),
-	playlistLinks: many(playlistTracks),
-	bilibiliMetadata: one(bilibiliMetadata, {
-		fields: [tracks.id],
-		references: [bilibiliMetadata.trackId],
-	}),
-	localMetadata: one(localMetadata, {
-		fields: [tracks.id],
-		references: [localMetadata.trackId],
-	}),
-	playHistory: many(playHistory),
-}))
-
-export const playHistoryRelations = relations(playHistory, ({ one }) => ({
-	track: one(tracks, {
-		fields: [playHistory.trackId],
-		references: [tracks.id],
-	}),
-}))
-
-export const playlistRelations = relations(playlists, ({ one, many }) => ({
-	author: one(artists, {
-		fields: [playlists.authorId],
-		references: [artists.id],
-	}),
-	trackLinks: many(playlistTracks),
-	dynamicSources: many(dynamicPlaylistSources, {
-		relationName: 'dynamicPlaylist',
-	}),
-	dynamicDependents: many(dynamicPlaylistSources, {
-		relationName: 'dynamicSourcePlaylist',
-	}),
-}))
-
-export const dynamicPlaylistSourceRelations = relations(
-	dynamicPlaylistSources,
-	({ one }) => ({
-		playlist: one(playlists, {
-			fields: [dynamicPlaylistSources.playlistId],
-			references: [playlists.id],
-			relationName: 'dynamicPlaylist',
-		}),
-		sourcePlaylist: one(playlists, {
-			fields: [dynamicPlaylistSources.sourcePlaylistId],
-			references: [playlists.id],
-			relationName: 'dynamicSourcePlaylist',
-		}),
+export const relations = defineRelations(
+	{
+		artists,
+		tracks,
+		playHistory,
+		playlists,
+		dynamicPlaylistSources,
+		playlistTracks,
+		bilibiliMetadata,
+		localMetadata,
+		playlistSyncQueue,
+	},
+	(r) => ({
+		artists: {
+			tracks: r.many.tracks(),
+			authoredPlaylists: r.many.playlists(),
+		},
+		tracks: {
+			artist: r.one.artists({
+				from: r.tracks.artistId,
+				to: r.artists.id,
+			}),
+			playlistLinks: r.many.playlistTracks(),
+			bilibiliMetadata: r.one.bilibiliMetadata({
+				from: r.tracks.id,
+				to: r.bilibiliMetadata.trackId,
+			}),
+			localMetadata: r.one.localMetadata({
+				from: r.tracks.id,
+				to: r.localMetadata.trackId,
+			}),
+			playHistory: r.many.playHistory(),
+		},
+		playHistory: {
+			track: r.one.tracks({
+				from: r.playHistory.trackId,
+				to: r.tracks.id,
+				optional: false,
+			}),
+		},
+		playlists: {
+			author: r.one.artists({
+				from: r.playlists.authorId,
+				to: r.artists.id,
+			}),
+			trackLinks: r.many.playlistTracks(),
+			dynamicSources: r.many.dynamicPlaylistSources({
+				alias: 'dynamicPlaylist',
+			}),
+			dynamicDependents: r.many.dynamicPlaylistSources({
+				alias: 'dynamicSourcePlaylist',
+			}),
+		},
+		dynamicPlaylistSources: {
+			playlist: r.one.playlists({
+				from: r.dynamicPlaylistSources.playlistId,
+				to: r.playlists.id,
+				alias: 'dynamicPlaylist',
+				optional: false,
+			}),
+			sourcePlaylist: r.one.playlists({
+				from: r.dynamicPlaylistSources.sourcePlaylistId,
+				to: r.playlists.id,
+				alias: 'dynamicSourcePlaylist',
+				optional: false,
+			}),
+		},
+		playlistTracks: {
+			playlist: r.one.playlists({
+				from: r.playlistTracks.playlistId,
+				to: r.playlists.id,
+				optional: false,
+			}),
+			track: r.one.tracks({
+				from: r.playlistTracks.trackId,
+				to: r.tracks.id,
+				optional: false,
+			}),
+		},
+		bilibiliMetadata: {
+			track: r.one.tracks({
+				from: r.bilibiliMetadata.trackId,
+				to: r.tracks.id,
+				optional: false,
+			}),
+		},
+		localMetadata: {
+			track: r.one.tracks({
+				from: r.localMetadata.trackId,
+				to: r.tracks.id,
+				optional: false,
+			}),
+		},
 	}),
 )
-
-export const playlistTrackRelations = relations(playlistTracks, ({ one }) => ({
-	playlist: one(playlists, {
-		fields: [playlistTracks.playlistId],
-		references: [playlists.id],
-	}),
-	track: one(tracks, {
-		fields: [playlistTracks.trackId],
-		references: [tracks.id],
-	}),
-}))
-
-export const bilibiliMetadataRelations = relations(
-	bilibiliMetadata,
-	({ one }) => ({
-		track: one(tracks, {
-			fields: [bilibiliMetadata.trackId],
-			references: [tracks.id],
-		}),
-	}),
-)
-
-export const localMetadataRelations = relations(localMetadata, ({ one }) => ({
-	track: one(tracks, {
-		fields: [localMetadata.trackId],
-		references: [tracks.id],
-	}),
-}))

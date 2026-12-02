@@ -1,8 +1,7 @@
-import type { ExpoSQLiteDatabase } from 'drizzle-orm/expo-sqlite'
 import { ResultAsync, errAsync } from 'neverthrow'
 
 import { api as bbplayerApiInstance } from '@/lib/api/bbplayer/client'
-import defaultDb from '@/lib/db/db'
+import defaultDb, { type DatabaseConnection } from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
 import { createFacadeError } from '@/lib/errors/facade'
 import { createValidationError } from '@/lib/errors/service'
@@ -37,7 +36,7 @@ export class PlaylistFacade {
 		private readonly trackService: TrackService,
 		private readonly playlistService: PlaylistService,
 		private readonly artistService: ArtistService,
-		private readonly db: ExpoSQLiteDatabase<typeof schema>,
+		private readonly db: DatabaseConnection,
 		private readonly bbplayerApi: BbplayerApiClient,
 	) {}
 
@@ -880,7 +879,7 @@ export class PlaylistFacade {
 	 * operationAt 记录用户真正执行操作的时间（LWW 基准）。
 	 */
 	private async enqueueSync(
-		db: ExpoSQLiteDatabase<typeof schema>,
+		db: DatabaseConnection,
 		playlistId: number,
 		operation: (typeof schema.playlistSyncQueue.$inferInsert)['operation'],
 		payload: Record<string, unknown>,

@@ -5,7 +5,6 @@ import { WeeklyHeatMap } from '@bbplayer/heatmap'
 import Color from 'color'
 import dayjs from 'dayjs'
 import { count, eq, sql } from 'drizzle-orm'
-import { useLiveQuery } from 'drizzle-orm/expo-sqlite'
 import { useFocusEffect, useRouter } from 'expo-router'
 import { useCallback } from 'react'
 import { StyleSheet, View } from 'react-native'
@@ -16,6 +15,7 @@ import Button from '@/components/common/Button'
 import { usePlayHistoryHeatmap } from '@/hooks/queries/playHistory'
 import db from '@/lib/db/db'
 import { playHistory, tracks } from '@/lib/db/schema'
+import { useLiveQuery } from '@/lib/db/useLiveQuery'
 
 // 与「全部统计」一致：完整播放次数 × 曲目时长，不把部分播放算入摘要。
 const listeningSummaryQuery = db
@@ -37,6 +37,7 @@ export default function ListeningRecordSection({
 	const router = useRouter()
 
 	const { data: summary, error: summaryError } = useLiveQuery(
+		playHistory,
 		listeningSummaryQuery,
 	)
 

@@ -1,4 +1,4 @@
-import { count, desc, sql } from 'drizzle-orm'
+import { count, sql } from 'drizzle-orm'
 
 import { useTracedQuery } from '@/hooks/utils/useTracedQuery'
 import drizzleDb from '@/lib/db/db'
@@ -47,8 +47,10 @@ export const usePlayHistoryHeatmap = () => {
 
 async function fetchPlayHistoryByDate(dateStr: string) {
 	const historyRows = await drizzleDb.query.playHistory.findMany({
-		where: (ph, { sql: sqlFn }) => {
-			return sqlFn`date(${ph.startTime} / 1000, 'unixepoch', 'localtime') = ${dateStr}`
+		where: {
+			RAW: (ph, { sql: sqlFn }) => {
+				return sqlFn`date(${ph.startTime} / 1000, 'unixepoch', 'localtime') = ${dateStr}`
+			},
 		},
 		with: {
 			track: {
@@ -59,7 +61,7 @@ async function fetchPlayHistoryByDate(dateStr: string) {
 				},
 			},
 		},
-		orderBy: [desc(schema.playHistory.startTime)],
+		orderBy: { startTime: 'desc' },
 	})
 
 	return historyRows

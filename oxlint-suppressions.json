@@ -351,9 +351,6 @@
     }
   },
   "apps/mobile/src/hooks/app/useFastMigrations.ts": {
-    "anti-slop/no-unsafe-dictionary-type": {
-      "count": 1
-    },
     "anti-slop/require-safety-comment-for-type-assertion": {
       "count": 1
     }
@@ -547,9 +544,6 @@
   "apps/mobile/src/lib/facades/playlist.ts": {
     "anti-slop/no-unsafe-dictionary-type": {
       "count": 1
-    },
-    "typescript/no-unsafe-class-instance-assignment": {
-      "count": 6
     }
   },
   "apps/mobile/src/lib/facades/sharedPlaylist.ts": {

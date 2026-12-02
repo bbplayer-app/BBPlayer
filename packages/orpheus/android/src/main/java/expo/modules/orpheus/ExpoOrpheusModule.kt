@@ -76,6 +76,13 @@ import kotlinx.serialization.json.Json
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+/**
+ * 查询下载状态时，id 数不超过这个值就逐个按主键查，否则一次扫完整张下载表。
+ * 要大于 JS 侧分块查询的块大小（100），否则下载记录很多时每个分块都会重复扫一遍全表；
+ * 只有整个歌单一次性查询（比如播放全部）才走扫表
+ */
+private const val SINGLE_LOOKUP_MAX_IDS = 200
+
 @UnstableApi
 class ExpoOrpheusModule : Module() {
     private val uncompletedDownloadStates = intArrayOf(
@@ -1121,11 +1128,29 @@ class ExpoOrpheusModule : Module() {
 
             val result = mutableMapOf<String, Int>()
 
-            for (id in ids) {
-                val download = downloadIndex.getDownload(id)
-                if (download != null) {
-                    result[id] = download.state
+            // getDownload 每次都是一条单独的 SQLite 查询，id 多时改为一次扫完整张下载表
+            if (ids.size <= SINGLE_LOOKUP_MAX_IDS) {
+                for (id in ids) {
+                    val download = downloadIndex.getDownload(id)
+                    if (download != null) {
+                        result[id] = download.state
+                    }
                 }
+                return@AsyncFunction result
+            }
+
+            val wanted = ids.toHashSet()
+            val cursor = downloadIndex.getDownloads()
+            try {
+                while (cursor.moveToNext()) {
+                    val download = cursor.download
+                    val id = download.request.id
+                    if (id in wanted) {
+                        result[id] = download.state
+                    }
+                }
+            } finally {
+                cursor.close()
             }
             return@AsyncFunction result
         }

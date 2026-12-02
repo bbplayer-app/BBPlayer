@@ -2,7 +2,6 @@ import { DownloadState, Orpheus } from '@bbplayer/orpheus'
 import { Icon } from '@expo/ui'
 import type { TrueSheet } from '@lodev09/react-native-true-sheet'
 import { and, eq } from 'drizzle-orm'
-import { useLiveQuery } from 'drizzle-orm/expo-sqlite'
 import { useImage } from 'expo-image'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import {
@@ -65,7 +64,7 @@ import {
 	usePlaylistMetadata,
 	useSearchTracksInPlaylist,
 } from '@/hooks/queries/db/playlist'
-import { useBatchDownloadStatus } from '@/hooks/queries/orpheus'
+import { useChunkedDownloadStatus } from '@/hooks/queries/orpheus'
 import { useSharedPlaylistMembers } from '@/hooks/queries/sharedPlaylistMembers'
 import usePreventRemove from '@/hooks/router/usePreventRemove'
 import { useScreenTransitionReady } from '@/hooks/router/useScreenTransitionReady'
@@ -77,6 +76,7 @@ import { usePlaylistBackgroundColor } from '@/hooks/ui/usePlaylistBackgroundColo
 import { useIsActuallyOffline } from '@/hooks/utils/useIsActuallyOffline'
 import db from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
+import { useLiveQuery } from '@/lib/db/useLiveQuery'
 import { CustomError } from '@/lib/errors'
 import { playlistService } from '@/lib/services/playlistService'
 import type { Track } from '@/types/core/media'
@@ -404,8 +404,36 @@ function LocalPlaylistContent({
 		? sortedAllTracks
 		: allLoadedTracks
 
-	const loadedTrackKeys = displayedSourceTracks.map((t) => t.uniqueKey)
-	const { data: downloadStatus } = useBatchDownloadStatus(loadedTrackKeys)
+	const {
+		data: searchData,
+		isError: isSearchError,
+		error: searchError,
+	} = useSearchTracksInPlaylist(Number(id), deferredQuery, startSearch)
+
+	const sortedSearchData = useMemo(
+		() => sortTracks(searchData ?? [], effectiveSort),
+		[searchData, effectiveSort],
+	)
+
+	// 搜索结果可能包含还没分页加载的曲目。把它们追加在已加载曲目之后，
+	// 已加载部分的分块保持不变，缓存不会因为搜索失效
+	const downloadStatusKeys = (() => {
+		const keys = displayedSourceTracks.map((t) => t.uniqueKey)
+
+		if (!startSearch || !deferredQuery.trim() || !searchData?.length) {
+			return keys
+		}
+
+		const loaded = new Set(keys)
+
+		for (const track of searchData) {
+			if (!loaded.has(track.uniqueKey)) keys.push(track.uniqueKey)
+		}
+
+		return keys
+	})()
+
+	const downloadStatus = useChunkedDownloadStatus(downloadStatusKeys)
 
 	const playableOfflineKeys = (() => {
 		if (!displayedSourceTracks.length) return new Set<string>()
@@ -441,17 +469,6 @@ function LocalPlaylistContent({
 
 		return keys
 	})()
-
-	const {
-		data: searchData,
-		isError: isSearchError,
-		error: searchError,
-	} = useSearchTracksInPlaylist(Number(id), deferredQuery, startSearch)
-
-	const sortedSearchData = useMemo(
-		() => sortTracks(searchData ?? [], effectiveSort),
-		[searchData, effectiveSort],
-	)
 
 	const finalPlaylistData = (() => {
 		if (!startSearch || !deferredQuery.trim()) {
@@ -951,6 +968,7 @@ function LocalPlaylistContent({
 	])
 
 	const { data: syncFailures } = useLiveQuery(
+		schema.playlistSyncQueue,
 		db
 			.select({ id: schema.playlistSyncQueue.id })
 			.from(schema.playlistSyncQueue)
@@ -961,6 +979,7 @@ function LocalPlaylistContent({
 				),
 			)
 			.limit(1),
+		[playlistMetadata?.id],
 	)
 
 	const hasSyncFailures =
@@ -1452,6 +1471,7 @@ function LocalPlaylistContent({
 							isOffline={isOffline}
 							isSearching={startSearch}
 							playableOfflineKeys={playableOfflineKeys}
+							downloadStatus={downloadStatus}
 							onEndReached={
 								hasNextPagePlaylistData &&
 								!startSearch &&

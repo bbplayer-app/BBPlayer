@@ -1,8 +1,6 @@
-import type { ExpoSQLiteDatabase } from 'drizzle-orm/expo-sqlite'
 import { ResultAsync } from 'neverthrow'
 
-import defaultDb from '@/lib/db/db'
-import type * as schema from '@/lib/db/schema'
+import defaultDb, { type AppDatabase } from '@/lib/db/db'
 import type { DatabaseError, ServiceError } from '@/lib/errors'
 import type { FacadeError } from '@/lib/errors/facade'
 import { createFacadeError } from '@/lib/errors/facade'
@@ -24,7 +22,7 @@ export class SyncExternalPlaylistFacade {
 		private readonly trackService: TrackService,
 		private readonly playlistService: PlaylistService,
 		private readonly artistService: ArtistService,
-		private readonly db: ExpoSQLiteDatabase<typeof schema>,
+		private readonly db: AppDatabase,
 	) {}
 
 	/**

@@ -106,15 +106,15 @@ export function longestStreak(dates: string[]): number {
  * 汇总某一年的本地收听数据。所有数据都来自本机的 play_history，
  * 被删除的歌曲会级联删除播放记录，因此不会计入。
  */
-export function computeYearInReview(
+export async function computeYearInReview(
 	year: number,
 	db: Db = defaultDb,
-): YearInReview {
+): Promise<YearInReview> {
 	const from = dayjs().year(year).startOf('year').valueOf()
 	const to = dayjs().year(year).endOf('year').valueOf()
 	const inYear = sql`ph.start_time BETWEEN ${from} AND ${to}`
 
-	const [summary] = db.all<{
+	const [summary] = await db.all<{
 		totalDuration: number | null
 		playCount: number
 		trackCount: number
@@ -132,7 +132,7 @@ export function computeYearInReview(
 		WHERE ${inYear}
 	`)
 
-	const dailyRows = db.all<{
+	const dailyRows = await db.all<{
 		date: string
 		plays: number
 		duration: number
@@ -158,7 +158,7 @@ export function computeYearInReview(
 
 	const hourly = Array.from({ length: 24 }, () => 0)
 
-	for (const row of db.all<{ hour: number; plays: number }>(sql`
+	for (const row of await db.all<{ hour: number; plays: number }>(sql`
 		SELECT ${localHour('ph.start_time')} AS hour, COUNT(*) AS plays
 		FROM play_history ph
 		WHERE ${inYear}
@@ -169,7 +169,7 @@ export function computeYearInReview(
 
 	const weekday = Array.from({ length: 7 }, () => 0)
 
-	for (const row of db.all<{ day: number; duration: number }>(sql`
+	for (const row of await db.all<{ day: number; duration: number }>(sql`
 		SELECT CAST(strftime('%w', ph.start_time / 1000, 'unixepoch', 'localtime') AS INTEGER) AS day,
 			SUM(ph.duration_played) AS duration
 		FROM play_history ph
@@ -180,7 +180,7 @@ export function computeYearInReview(
 	}
 
 	// 把一天的起点挪到早上 5 点，这样凌晨 4 点比晚上 11 点更“晚”
-	const [latest] = db.all<{ startTime: number; title: string }>(sql`
+	const [latest] = await db.all<{ startTime: number; title: string }>(sql`
 		SELECT ph.start_time AS startTime, t.title AS title
 		FROM play_history ph
 		JOIN tracks t ON t.id = ph.track_id
@@ -190,7 +190,7 @@ export function computeYearInReview(
 		LIMIT 1
 	`)
 
-	const [first] = db.all<{
+	const [first] = await db.all<{
 		startTime: number
 		title: string
 		artistName: string | null
@@ -226,13 +226,15 @@ export function computeYearInReview(
 		LIMIT ${limit}
 	`
 
-	const topTracks = db.all<TrackRow>(trackStatsSql(sql``, 5)).map(toTrackStat)
+	const topTracks = (await db.all<TrackRow>(trackStatsSql(sql``, 5))).map(
+		toTrackStat,
+	)
 
 	const newTrackFilter = sql`AND t.created_at BETWEEN ${from} AND ${to}`
-	const [favoriteNew] = db.all<TrackRow>(trackStatsSql(newTrackFilter, 1))
+	const [favoriteNew] = await db.all<TrackRow>(trackStatsSql(newTrackFilter, 1))
 
-	const topArtists = db
-		.all<{
+	const topArtists = (
+		await db.all<{
 			artistId: number
 			name: string
 			avatarUrl: string | null
@@ -251,21 +253,21 @@ export function computeYearInReview(
 		ORDER BY duration DESC
 		LIMIT 5
 	`)
-		.map((row) => ({
-			...row,
-			duration: row.duration,
-			trackCount: row.trackCount,
-		}))
+	).map((row) => ({
+		...row,
+		duration: row.duration,
+		trackCount: row.trackCount,
+	}))
 
 	// 只算今年加入、并且今年真的听过的歌；导入歌单时一次加入的大量歌曲不算“认识”
-	const [newTracks] = db.all<{ total: number }>(sql`
+	const [newTracks] = await db.all<{ total: number }>(sql`
 		SELECT COUNT(DISTINCT t.id) AS total
 		FROM play_history ph
 		JOIN tracks t ON t.id = ph.track_id
 		WHERE ${inYear} ${newTrackFilter}
 	`)
 
-	const [newPlaylists] = db.all<{ total: number }>(sql`
+	const [newPlaylists] = await db.all<{ total: number }>(sql`
 		SELECT COUNT(*) AS total FROM playlists p
 		WHERE p.type = 'local' AND p.created_at BETWEEN ${from} AND ${to}
 	`)
@@ -339,11 +341,14 @@ export function listenerPersona(hourly: number[]) {
 }
 
 /** 首页横幅只要总时长，单独一条聚合查询，不跑整份报告 */
-export function getYearListenSummary(year: number, db: Db = defaultDb) {
+export async function getYearListenSummary(year: number, db: Db = defaultDb) {
 	const from = dayjs().year(year).startOf('year').valueOf()
 	const to = dayjs().year(year).endOf('year').valueOf()
 
-	const [row] = db.all<{ totalDuration: number | null; playCount: number }>(sql`
+	const [row] = await db.all<{
+		totalDuration: number | null
+		playCount: number
+	}>(sql`
 		SELECT SUM(duration_played) AS totalDuration, COUNT(*) AS playCount
 		FROM play_history
 		WHERE start_time BETWEEN ${from} AND ${to}

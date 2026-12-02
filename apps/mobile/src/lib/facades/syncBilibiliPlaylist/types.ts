@@ -1,7 +1,5 @@
-import type { ExpoSQLiteDatabase } from 'drizzle-orm/expo-sqlite'
-
 import type { bilibiliApi as BilibiliApiService } from '@/lib/api/bilibili/api'
-import type * as schema from '@/lib/db/schema'
+import type { DatabaseConnection } from '@/lib/db/db'
 import type { ArtistService } from '@/lib/services/artistService'
 import type { PlaylistService } from '@/lib/services/playlistService'
 import type { TrackService } from '@/lib/services/trackService'
@@ -122,7 +120,7 @@ export interface FavoriteSyncDeps {
 	playlistService: PlaylistService
 	trackService: TrackService
 	artistService: ArtistService
-	db: ExpoSQLiteDatabase<typeof schema>
+	db: DatabaseConnection
 	logger: SyncLogger
 	onProgress?: ProgressFn
 	/** 远端索引里存在、但详情接口查不到的隐藏稿件 */
