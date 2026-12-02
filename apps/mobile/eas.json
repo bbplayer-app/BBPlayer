@@ -22,6 +22,7 @@
 				"gradleCommand": ":app:assembleRelease"
 			},
 			"env": {
+				"EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP": "1",
 				"APP_VARIANT": "production",
 				"ABI_FILTERS": "arm64-v8a"
 			}
@@ -33,6 +34,7 @@
 				"gradleCommand": ":app:assembleRelease"
 			},
 			"env": {
+				"EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP": "1",
 				"APP_VARIANT": "production"
 			}
 		},
@@ -43,6 +45,7 @@
 				"gradleCommand": ":app:assembleRelease"
 			},
 			"env": {
+				"EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP": "1",
 				"APP_VARIANT": "production",
 				"ABI_FILTERS": "armeabi-v7a,arm64-v8a,x86,x86_64"
 			}
@@ -55,6 +58,7 @@
 				"gradleCommand": ":app:assembleRelease"
 			},
 			"env": {
+				"EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP": "1",
 				"APP_VARIANT": "preview",
 				"ABI_FILTERS": "arm64-v8a"
 			}
