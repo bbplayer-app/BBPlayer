@@ -53,6 +53,29 @@ function mergeDownloadStatusChunks(
 	return Object.assign({}, ...results.map((result) => result.data))
 }
 
+function getCachedDownloadStatus(
+	ids: string[],
+): Record<string, DownloadState> | undefined {
+	const cached = queryClient.getQueriesData<Record<string, DownloadState>>({
+		queryKey: [...orpheusQueryKeys.all, 'batchDownloadStatus'],
+	})
+
+	if (cached.length === 0) return undefined
+
+	const wanted = new Set(ids)
+	const result: Record<string, DownloadState> = {}
+
+	for (const [, data] of cached) {
+		if (!data) continue
+
+		for (const [id, state] of Object.entries(data)) {
+			if (wanted.has(id)) result[id] = state
+		}
+	}
+
+	return result
+}
+
 /**
  * 查询一个可能很长、会不断追加的列表（如分页加载的歌单）的下载状态。
  *
@@ -75,6 +98,9 @@ export function useChunkedDownloadStatus(ids: string[]) {
 				},
 				queryKey: orpheusQueryKeys.batchDownloadStatus(chunk),
 				queryFn: async () => await Orpheus.getDownloadStatusByIds(chunk),
+				// 最后一块追加 id 后 queryKey 会变，新查询返回前先用旧块里已有的状态顶上，
+				// 避免已下载的曲目短暂显示成未下载
+				placeholderData: () => getCachedDownloadStatus(chunk),
 				staleTime: 0,
 				gcTime: 0,
 			}),
