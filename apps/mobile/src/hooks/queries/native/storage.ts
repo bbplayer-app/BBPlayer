@@ -14,6 +14,8 @@ export const storageQueryKeys = {
 }
 
 queryClient.setQueryDefaults(storageQueryKeys.all, {
+	// 本地数据库查询和网络无关，网络恢复时重查只会在后台把 JS 线程堵住
+	refetchOnReconnect: false,
 	networkMode: 'always',
 	gcTime: 0,
 	staleTime: 0,
