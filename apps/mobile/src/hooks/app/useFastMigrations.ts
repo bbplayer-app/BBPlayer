@@ -1,7 +1,7 @@
-import type { ExpoSQLiteDatabase } from 'drizzle-orm/expo-sqlite/driver'
-import { migrate } from 'drizzle-orm/expo-sqlite/migrator'
+import { migrate } from 'drizzle-orm/expo-sqlite/async/migrator'
 import { useEffect, useReducer } from 'react'
 
+import type { AppDatabase } from '@/lib/db/db'
 import {
 	clearObsoleteLegacyMigrationKeys,
 	migrateIndependentAccountReset,
@@ -16,9 +16,6 @@ import log from '@/utils/log'
 const logger = log.extend('useFastMigrations')
 
 interface MigrationConfig {
-	journal: {
-		entries: { idx: number; when: number; tag: string; breakpoints: boolean }[]
-	}
 	migrations: Record<string, string>
 }
 
@@ -33,7 +30,7 @@ type Action =
 	| { type: 'error'; payload: Error }
 
 export const useFastMigrations = (
-	db: ExpoSQLiteDatabase<Record<string, unknown>>,
+	db: AppDatabase,
 	migrations: MigrationConfig,
 ): State => {
 	const initialState: State = {

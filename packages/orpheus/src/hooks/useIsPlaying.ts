@@ -11,9 +11,11 @@ export function useIsPlaying() {
 	useEffect(() => {
 		let isMounted = true
 
-		void Orpheus.getIsPlaying().then((val) => {
-			if (isMounted) setIsPlaying(val)
-		})
+		Orpheus.getIsPlaying()
+			.then((val) => {
+				if (isMounted) setIsPlaying(val)
+			})
+			.catch((e) => console.warn('获取播放状态失败', e))
 
 		const sub = Orpheus.addListener('onIsPlayingChanged', (event) => {
 			if (isMounted) setIsPlaying(event.status)

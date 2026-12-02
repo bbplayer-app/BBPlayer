@@ -1,71 +1,81 @@
 #!/bin/bash
-# Script to manually update Lyricon source code in the Orpheus package.
-# Usage: ./scripts/update-lyricon.sh [version/tag/commit]
-# Example: ./scripts/update-lyricon.sh 0.1.68
+# 把 Lyricon Provider SDK 的源码同步到 Orpheus 包里。
+#
+# 上游：https://github.com/tomakino/lyricon-api
+# 我们按「发布版本」对齐（git tag，如 v1.1.0），不跟 master 的 commit：
+# master 上经常有中途保存的半成品，而 tag 对应 Maven Central 上实际发布的 SDK。
+#
+# 为什么复制源码而不直接依赖 Maven 包：上游用较新的 Kotlin 编译（目前 2.4），
+# 而我们跟随 React Native 的 Kotlin 版本（目前 2.2），编译器读不了新版本的元数据，
+# 并且会把整个 App 的 kotlin-stdlib 一起拉高。
+#
+# 用法：./scripts/update-lyricon.sh [tag]
+#   不传 tag 时使用上游最新的 tag。
+# 例子：./scripts/update-lyricon.sh v1.1.0
 
-set -e
+set -euo pipefail
 
-VERSION=${1:-master}
-TARGET_JAVA_DIR="packages/orpheus/android/src/main/java"
-TARGET_AIDL_DIR="packages/orpheus/android/src/main/aidl"
-LYRICON_REPO="https://github.com/tomakino/lyricon.git"
-TEMP_DIR="/tmp/lyricon-update-$$"
+LYRICON_REPO="https://github.com/tomakino/lyricon-api.git"
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+TARGET_JAVA_DIR="$ROOT_DIR/packages/orpheus/android/src/main/java"
+TARGET_AIDL_DIR="$ROOT_DIR/packages/orpheus/android/src/main/aidl"
+VERSION_FILE="$ROOT_DIR/packages/orpheus/.lyricon_version"
+# 需要的上游模块：model（歌词数据类）、contract（AIDL 与跨进程契约）、provider（SDK 本体）
+MODULES=(model contract provider)
 
-echo "🔄 Updating Lyricon source to version/commit: $VERSION"
+TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/lyricon-update.XXXXXX")"
+trap 'rm -rf "$TEMP_DIR"' EXIT
 
-# 1. Clone the repository
-echo "📥 Cloning $LYRICON_REPO..."
-git clone "$LYRICON_REPO" "$TEMP_DIR" --depth=1
-cd "$TEMP_DIR"
-git checkout "$VERSION"
-cd - > /dev/null
+TAG="${1:-}"
+if [ -z "$TAG" ]; then
+    echo "🔍 查询上游最新的 tag..."
+    TAG="$(git ls-remote --tags --refs --sort=-v:refname "$LYRICON_REPO" | head -n1 | sed 's#.*refs/tags/##')"
+    if [ -z "$TAG" ]; then
+        echo "❌ 上游没有任何 tag" >&2
+        exit 1
+    fi
+fi
 
-# 2. Prepare target directories (Clean up specifically the io/github/proify/lyricon path)
-echo "🧹 Cleaning up old Lyricon source..."
+echo "🔄 同步 Lyricon SDK 源码，版本：${TAG}"
+
+# 1. 拉取指定 tag
+echo "📥 Clone $LYRICON_REPO@$TAG..."
+git -c advice.detachedHead=false clone --quiet --depth=1 --branch "$TAG" "$LYRICON_REPO" "$TEMP_DIR/repo"
+SRC="$TEMP_DIR/repo"
+
+# 2. 读取这个 tag 对应的 SDK 版本号，并检查模块是否都存在
+SDK_VERSION="$(sed -n 's/^extra\["providerSdkVersion"\] *= *"\(.*\)"/\1/p' "$SRC/build.gradle.kts")"
+if [ -z "$SDK_VERSION" ]; then
+    echo "❌ 没能在 build.gradle.kts 里找到 providerSdkVersion，上游结构可能变了" >&2
+    exit 1
+fi
+for module in "${MODULES[@]}"; do
+    if [ ! -d "$SRC/$module/src/main/kotlin/io" ]; then
+        echo "❌ 上游缺少模块 $module/src/main/kotlin，结构可能变了，请先检查再更新" >&2
+        exit 1
+    fi
+done
+echo "  - SDK 版本：${SDK_VERSION}"
+
+# 3. 清理旧源码（只动 io/github/proify/lyricon）
+echo "🧹 清理旧的 Lyricon 源码..."
 rm -rf "$TARGET_JAVA_DIR/io/github/proify/lyricon"
 rm -rf "$TARGET_AIDL_DIR/io/github/proify/lyricon"
 
-# 3. Copy source files
-echo "📂 Copying source files..."
-# Kotlin files
-# We use /io/. to copy the contents of io into the target's io folder
-mkdir -p "$TARGET_JAVA_DIR"
-cp -R "$TEMP_DIR/lyric/model/src/main/kotlin/io" "$TARGET_JAVA_DIR/"
-cp -R "$TEMP_DIR/lyric/bridge/provider/src/main/kotlin/io" "$TARGET_JAVA_DIR/"
-
-# AIDL files
-mkdir -p "$TARGET_AIDL_DIR"
-cp -R "$TEMP_DIR/lyric/bridge/provider/src/main/aidl/io" "$TARGET_AIDL_DIR/"
-
-# 4. Apply necessary patches for Kotlin 2.1.20 compatibility
-echo "🔧 Applying compatibility patches..."
-BINDER_FILE="$TARGET_JAVA_DIR/io/github/proify/lyricon/provider/ProviderBinder.kt"
-
-if [ -f "$BINDER_FILE" ]; then
-    # Add missing encodeToString import if not present
-    if grep -q "kotlinx.serialization.encodeToString" "$BINDER_FILE"; then
-        echo "  - Import already exists."
-    else
-        echo "  - Adding kotlinx.serialization.encodeToString import..."
-        # Using a more robust sed approach for both BSD and GNU sed
-        sed -i.bak 's/import io.github.proify.lyricon.provider.service.RemoteServiceBinder/import io.github.proify.lyricon.provider.service.RemoteServiceBinder\nimport kotlinx.serialization.encodeToString/' "$BINDER_FILE"
-        rm "${BINDER_FILE}.bak"
+# 4. 复制源码
+echo "📂 复制源码..."
+mkdir -p "$TARGET_JAVA_DIR" "$TARGET_AIDL_DIR"
+for module in "${MODULES[@]}"; do
+    cp -R "$SRC/$module/src/main/kotlin/io" "$TARGET_JAVA_DIR/"
+    if [ -d "$SRC/$module/src/main/aidl/io" ]; then
+        cp -R "$SRC/$module/src/main/aidl/io" "$TARGET_AIDL_DIR/"
     fi
-else
-    echo "⚠️  Warning: ProviderBinder.kt not found at $BINDER_FILE"
-fi
+    echo "  - $module"
+done
 
-# 5. Update .lyricon_version
-echo "📝 Updating .lyricon_version..."
-cd "$TEMP_DIR"
-ACTUAL_COMMIT=$(git rev-parse HEAD)
-cd - > /dev/null
-VERSION_FILE="packages/orpheus/.lyricon_version"
-echo "$ACTUAL_COMMIT" > "$VERSION_FILE"
-echo "  - Set $VERSION_FILE to $ACTUAL_COMMIT"
+# 5. 记录版本（tag 与 SDK 版本号）
+printf '%s\n' "$TAG" > "$VERSION_FILE"
+echo "📝 $VERSION_FILE -> ${TAG}"
 
-# 6. Cleanup
-echo "🧹 Cleaning up temporary files..."
-rm -rf "$TEMP_DIR"
-
-echo "✅ Update complete!"
+echo "✅ 同步完成：${TAG}（SDK ${SDK_VERSION}）"
+echo "   请编译 orpheus 确认能通过：cd apps/mobile/android && ./gradlew :bbplayer-orpheus:compileDebugKotlin"

@@ -29,6 +29,7 @@ import SearchHistory, {
 	type SearchHistoryItem,
 } from '@/features/search/SearchHistory'
 import SearchSuggestions from '@/features/search/SearchSuggestions'
+import { YearInReviewBanner } from '@/features/yearInReview/YearInReviewBanner'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import useSkinForegroundColor from '@/hooks/theme/useSkinForegroundColor'
 import { MAX_WIDTH } from '@/hooks/ui/useResponsiveLayout'
@@ -323,6 +324,7 @@ function SearchPageContent() {
 					<ActivityIndicator style={styles.resolving} />
 				) : (
 					<>
+						<YearInReviewBanner screen='home' />
 						<SearchHistory
 							searchHistory={searchHistory}
 							onHistoryPress={handleSuggestionPress}
@@ -382,7 +384,7 @@ const styles = StyleSheet.create({
 
 export default function SearchPage() {
 	return (
-		<NativeTabPage>
+		<NativeTabPage name='(tabs)/index'>
 			<SearchPageContent />
 		</NativeTabPage>
 	)

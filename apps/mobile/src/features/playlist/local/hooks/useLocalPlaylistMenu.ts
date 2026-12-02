@@ -6,6 +6,7 @@ import { useCallback } from 'react'
 
 import { alert } from '@/components/modals/AlertModal'
 import type { TrackMenuItem } from '@/features/playlist/local/components/LocalPlaylistItem'
+import { orpheusQueryKeys } from '@/hooks/queries/orpheus'
 import { queryClient } from '@/lib/config/queryClient'
 import type { Playlist, Track } from '@/types/core/media'
 import { toastAndLogError } from '@/utils/error-handling'
@@ -157,7 +158,7 @@ export function useLocalPlaylistMenu({
 							await Orpheus.removeDownload(item.uniqueKey)
 							toast.success('删除缓存成功')
 							await queryClient.invalidateQueries({
-								queryKey: ['batchDownloadStatus'],
+								queryKey: [...orpheusQueryKeys.all, 'batchDownloadStatus'],
 							})
 
 							return

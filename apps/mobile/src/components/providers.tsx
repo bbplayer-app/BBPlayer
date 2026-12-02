@@ -6,7 +6,6 @@ import {
 	useRozeniteStoragePlugin,
 } from '@rozenite/storage-plugin'
 import { useTanStackQueryDevTools } from '@rozenite/tanstack-query-plugin'
-import * as Sentry from '@sentry/react-native'
 import { QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -26,7 +25,7 @@ import { MD3DarkTheme, MD3LightTheme, PaperProvider } from 'react-native-paper'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import RNShake from 'react-native-shake'
 
-import GlobalErrorFallback from '@/components/ErrorBoundary'
+import RootErrorBoundary from '@/components/error-boundary/RootErrorBoundary'
 import { alert } from '@/components/modals/AlertModal'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { useModalStore } from '@/hooks/stores/useModalStore'
@@ -161,15 +160,7 @@ export default function AppProviders({ children }: { children: ReactNode }) {
 						{ backgroundColor: paperTheme.colors.background },
 					]}
 				>
-					<Sentry.ErrorBoundary
-						// oxlint-disable-next-line @typescript-eslint/unbound-method
-						fallback={({ error, resetError }) => (
-							<GlobalErrorFallback
-								error={error}
-								resetError={resetError}
-							/>
-						)}
-					>
+					<RootErrorBoundary>
 						<GestureHandlerRootView style={styles.container}>
 							<QueryClientProvider client={queryClient}>
 								<PaperProvider theme={paperTheme}>
@@ -179,7 +170,7 @@ export default function AppProviders({ children }: { children: ReactNode }) {
 								</PaperProvider>
 							</QueryClientProvider>
 						</GestureHandlerRootView>
-					</Sentry.ErrorBoundary>
+					</RootErrorBoundary>
 					<SystemBars style={pureWhiteBackground ? 'dark' : 'auto'} />
 				</View>
 			</KeyboardProvider>

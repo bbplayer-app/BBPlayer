@@ -2,7 +2,6 @@ import { TvFocusScope } from '@bbplayer/native'
 import type { TrueSheet } from '@lodev09/react-native-true-sheet'
 import { TrueSheet as TrueSheetComponent } from '@lodev09/react-native-true-sheet'
 import { and, eq, inArray } from 'drizzle-orm'
-import { useLiveQuery } from 'drizzle-orm/expo-sqlite'
 import { forwardRef, useRef, useState } from 'react'
 import type { ScrollViewInstance } from 'react-native'
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native'
@@ -12,6 +11,7 @@ import { Icon, Text, useTheme } from 'react-native-paper'
 import Button from '@/components/common/Button'
 import db from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
+import { useLiveQuery } from '@/lib/db/useLiveQuery'
 import { playlistSyncWorker } from '@/lib/workers/PlaylistSyncWorker'
 import { toastAndLogError } from '@/utils/error-handling'
 import { formatRelativeTime } from '@/utils/time'
@@ -66,6 +66,7 @@ export const SyncFailuresSheet = forwardRef<TrueSheet, Props>(
 		const [loading, setLoading] = useState(false)
 
 		const { data: dbRows } = useLiveQuery(
+			schema.playlistSyncQueue,
 			db
 				.select()
 				.from(schema.playlistSyncQueue)
@@ -77,6 +78,7 @@ export const SyncFailuresSheet = forwardRef<TrueSheet, Props>(
 							)
 						: eq(schema.playlistSyncQueue.status, 'failed'),
 				),
+			[playlistId],
 		)
 
 		const rows = __DEV__ && useMockData ? DEV_MOCK_ROWS : dbRows

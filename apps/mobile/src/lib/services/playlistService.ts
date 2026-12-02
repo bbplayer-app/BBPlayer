@@ -1,10 +1,19 @@
 import type { SQL } from 'drizzle-orm'
-import { and, desc, eq, inArray, like, lt, or, sql } from 'drizzle-orm'
-import { type ExpoSQLiteDatabase } from 'drizzle-orm/expo-sqlite'
+import {
+	and,
+	desc,
+	EmptyFilter,
+	eq,
+	inArray,
+	like,
+	lt,
+	or,
+	sql,
+} from 'drizzle-orm'
 import { generateKeyBetween } from 'fractional-indexing'
 import { ResultAsync, errAsync, okAsync } from 'neverthrow'
 
-import defaultDb from '@/lib/db/db'
+import defaultDb, { type DatabaseConnection } from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
 import { ServiceError } from '@/lib/errors'
 import {
@@ -23,10 +32,6 @@ import type {
 
 import type { TrackService } from './trackService'
 import { trackService as trackServiceInstance } from './trackService'
-
-type Tx = Parameters<Parameters<typeof defaultDb.transaction>[0]>[0]
-
-type DBLike = ExpoSQLiteDatabase<typeof schema> | Tx
 
 type PlaylistTrackRow = typeof schema.playlistTracks.$inferSelect & {
 	track: typeof schema.tracks.$inferSelect & {
@@ -86,7 +91,7 @@ export type PlaylistTracksCursor = {
  */
 export class PlaylistService {
 	constructor(
-		private readonly db: DBLike,
+		private readonly db: DatabaseConnection,
 		private readonly trackService: TrackService,
 		private readonly traceParent?: TraceParent,
 	) {}
@@ -96,7 +101,7 @@ export class PlaylistService {
 	 * @param conn - 新的数据库连接或事务。
 	 * @returns 一个新的实例。
 	 */
-	withDB(conn: DBLike) {
+	withDB(conn: DatabaseConnection) {
 		return new PlaylistService(
 			conn,
 			this.trackService.withDB(conn),
@@ -239,7 +244,7 @@ export class PlaylistService {
 		const likeQuery = trimmed ? `%${trimmed}%` : undefined
 		const parsedCursor = this.parseDynamicCursor(cursor)
 
-		const rows = this.db.all<DynamicPlaylistTrackSqlRow>(sql`
+		const rows = await this.db.all<DynamicPlaylistTrackSqlRow>(sql`
 			${this.dynamicPlaylistRowsCte(playlistId)}
 			SELECT
 				dt.source_position AS sourcePosition,
@@ -318,7 +323,7 @@ export class PlaylistService {
 	private async getDynamicPlaylistStats(
 		playlistId: number,
 	): Promise<DynamicPlaylistStats> {
-		const row = this.db.get<DynamicPlaylistStats>(sql`
+		const row = await this.db.get<DynamicPlaylistStats>(sql`
 			${this.dynamicPlaylistRowsCte(playlistId)}
 			SELECT
 				COUNT(dt.track_id) AS itemCount,
@@ -352,7 +357,7 @@ export class PlaylistService {
 
 		if (uniqueIds.length === 0) return new Map<number, number>()
 
-		const rows = this.db.all<{ playlistId: number; itemCount: number }>(
+		const rows = await this.db.all<{ playlistId: number; itemCount: number }>(
 			sql`
 				WITH ranked_tracks AS (
 					SELECT
@@ -474,10 +479,7 @@ export class PlaylistService {
 					dbSpan('SELECT', 'playlists', 'playlist.exist'),
 					() =>
 						this.db.query.playlists.findFirst({
-							where: and(
-								eq(schema.playlists.id, playlistId),
-								// eq(schema.playlists.type, 'local'),
-							),
+							where: { id: playlistId },
 						}),
 				)
 
@@ -535,7 +537,7 @@ export class PlaylistService {
 					dbSpan('SELECT', 'playlists', 'playlist.exist'),
 					() =>
 						this.db.query.playlists.findFirst({
-							where: and(eq(schema.playlists.id, playlistId)),
+							where: { id: playlistId },
 							columns: { id: true },
 						}),
 				)
@@ -588,10 +590,7 @@ export class PlaylistService {
 					dbSpan('SELECT', 'playlists', 'playlist.exist'),
 					() =>
 						this.db.query.playlists.findFirst({
-							where: and(
-								eq(schema.playlists.id, playlistId),
-								eq(schema.playlists.type, 'local'),
-							),
+							where: { id: playlistId, type: 'local' },
 							columns: { id: true, itemCount: true },
 						}),
 				)
@@ -692,10 +691,7 @@ export class PlaylistService {
 					dbSpan('SELECT', 'playlists', 'playlist.exist'),
 					() =>
 						this.db.query.playlists.findFirst({
-							where: and(
-								eq(schema.playlists.id, playlistId),
-								eq(schema.playlists.type, 'local'),
-							),
+							where: { id: playlistId, type: 'local' },
 							columns: { id: true },
 						}),
 				)
@@ -786,10 +782,7 @@ export class PlaylistService {
 					dbSpan('SELECT', 'playlists', 'playlist.exist'),
 					() =>
 						this.db.query.playlists.findFirst({
-							where: and(
-								eq(schema.playlists.id, playlistId),
-								eq(schema.playlists.type, 'local'),
-							),
+							where: { id: playlistId, type: 'local' },
 							columns: { id: true },
 						}),
 				)
@@ -854,7 +847,7 @@ export class PlaylistService {
 					() =>
 						this.db.query.playlists.findFirst({
 							columns: { type: true },
-							where: eq(schema.playlists.id, playlistId),
+							where: { id: playlistId },
 						}),
 				)
 
@@ -865,15 +858,13 @@ export class PlaylistService {
 				}
 
 				// 所有播放列表类型统一使用 DESC：位置越靠前的曲目 sort_key 越大
-				const orderBy = desc(schema.playlistTracks.sortKey)
-
 				return traceSpan(
 					this.traceParent,
 					dbSpan('SELECT', 'playlist_tracks', 'playlist_tracks'),
 					() =>
 						this.db.query.playlistTracks.findMany({
-							where: eq(schema.playlistTracks.playlistId, playlistId),
-							orderBy: orderBy,
+							where: { playlistId: playlistId },
+							orderBy: { sortKey: 'desc' },
 							with: {
 								track: {
 									with: {
@@ -927,10 +918,7 @@ export class PlaylistService {
 					dbSpan('SELECT', 'playlists', 'playlists'),
 					() =>
 						this.db.query.playlists.findMany({
-							orderBy: [
-								desc(schema.playlists.isPinned),
-								desc(schema.playlists.updatedAt),
-							],
+							orderBy: { isPinned: 'desc', updatedAt: 'desc' },
 							with: {
 								author: true,
 							},
@@ -974,30 +962,19 @@ export class PlaylistService {
 	> {
 		return ResultAsync.fromPromise(
 			(async () => {
+				// 一次查询同时拿到歌单与普通歌单的统计；dynamic 歌单的 playlist_tracks
+				// 永远为空，子查询开销可忽略，统计改由 getDynamicPlaylistStats 覆盖
 				const playlist = await traceSpan(
 					this.traceParent,
 					dbSpan('SELECT', 'playlists', 'playlist'),
 					() =>
 						this.db.query.playlists.findFirst({
-							where: eq(schema.playlists.id, playlistId),
+							where: { id: playlistId },
 							with: {
 								author: true,
 							},
-						}),
-				)
-
-				if (!playlist || playlist.type !== 'dynamic') {
-					return traceSpan(
-						this.traceParent,
-						dbSpan('SELECT', 'playlists', 'playlist'),
-						() =>
-							this.db.query.playlists.findFirst({
-								where: eq(schema.playlists.id, playlistId),
-								with: {
-									author: true,
-								},
-								extras: {
-									validTrackCount: sql<number>`(
+							extras: {
+								validTrackCount: sql<number>`(
             SELECT COUNT(pt.track_id)
             FROM ${schema.playlistTracks} AS pt
             LEFT JOIN ${schema.bilibiliMetadata} AS bm
@@ -1005,7 +982,7 @@ export class PlaylistService {
             WHERE pt.playlist_id = ${playlistId}
               AND (bm.video_is_valid IS NOT false)
           )`.as('valid_track_count'),
-									totalDuration: sql<number>`(
+								totalDuration: sql<number>`(
             SELECT COALESCE(SUM(t.duration), 0)
             FROM ${schema.playlistTracks} AS pt
             JOIN ${schema.tracks} AS t
@@ -1014,11 +991,12 @@ export class PlaylistService {
               ON pt.track_id = bm.track_id
             WHERE pt.playlist_id = ${playlistId}
               AND (bm.video_is_valid IS NOT false)
-						)`.as('total_duration'),
-								},
-							}),
-					)
-				}
+					)`.as('total_duration'),
+							},
+						}),
+				)
+
+				if (!playlist || playlist.type !== 'dynamic') return playlist
 
 				const stats = await this.getDynamicPlaylistStats(playlistId)
 
@@ -1061,10 +1039,7 @@ export class PlaylistService {
 					dbSpan('SELECT', 'playlists', 'playlist'),
 					() =>
 						this.db.query.playlists.findFirst({
-							where: and(
-								eq(schema.playlists.remoteSyncId, remoteSyncId),
-								eq(schema.playlists.type, type),
-							),
+							where: { remoteSyncId, type },
 						}),
 				)
 
@@ -1189,10 +1164,7 @@ export class PlaylistService {
 				dbSpan('SELECT', 'playlists', 'playlist'),
 				() =>
 					this.db.query.playlists.findFirst({
-						where: and(
-							eq(schema.playlists.type, type),
-							eq(schema.playlists.remoteSyncId, remoteId),
-						),
+						where: { type, remoteSyncId: remoteId },
 						with: {
 							trackLinks: true,
 						},
@@ -1213,7 +1185,7 @@ export class PlaylistService {
 				dbSpan('SELECT', 'playlists', 'playlist'),
 				() =>
 					this.db.query.playlists.findFirst({
-						where: eq(schema.playlists.id, playlistId),
+						where: { id: playlistId },
 						with: {
 							author: true,
 							trackLinks: true,
@@ -1242,23 +1214,24 @@ export class PlaylistService {
 						dbSpan('SELECT', 'playlists', 'playlists'),
 						() =>
 							this.db.query.playlists.findMany({
-								where: and(
-									eq(schema.playlists.type, 'local'),
-									inArray(
-										schema.playlists.id,
-										this.db
-											.select({
-												playlistId: schema.playlistTracks.playlistId,
-											})
-											.from(schema.playlistTracks)
-											.where(
-												eq(
-													schema.playlistTracks.trackId,
-													trackIds.get(uniqueKey)!,
+								where: {
+									type: 'local',
+									RAW: (playlists) =>
+										inArray(
+											playlists.id,
+											this.db
+												.select({
+													playlistId: schema.playlistTracks.playlistId,
+												})
+												.from(schema.playlistTracks)
+												.where(
+													eq(
+														schema.playlistTracks.trackId,
+														trackIds.get(uniqueKey)!,
+													),
 												),
-											),
-									),
-								),
+										),
+								},
 							}),
 					),
 					(e) =>
@@ -1284,18 +1257,19 @@ export class PlaylistService {
 				dbSpan('SELECT', 'playlists', 'playlists'),
 				() =>
 					this.db.query.playlists.findMany({
-						where: and(
-							eq(schema.playlists.type, 'local'),
-							inArray(
-								schema.playlists.id,
-								this.db
-									.select({
-										playlistId: schema.playlistTracks.playlistId,
-									})
-									.from(schema.playlistTracks)
-									.where(eq(schema.playlistTracks.trackId, trackId)),
-							),
-						),
+						where: {
+							type: 'local',
+							RAW: (playlists) =>
+								inArray(
+									playlists.id,
+									this.db
+										.select({
+											playlistId: schema.playlistTracks.playlistId,
+										})
+										.from(schema.playlistTracks)
+										.where(eq(schema.playlistTracks.trackId, trackId)),
+								),
+						},
 					}),
 			),
 			(e) =>
@@ -1325,20 +1299,23 @@ export class PlaylistService {
 						dbSpan('SELECT', 'playlists', 'playlists'),
 						() =>
 							this.db.query.playlists.findMany({
-								where: inArray(
-									schema.playlists.id,
-									this.db
-										.select({
-											playlistId: schema.playlistTracks.playlistId,
-										})
-										.from(schema.playlistTracks)
-										.where(
-											eq(
-												schema.playlistTracks.trackId,
-												trackIds.get(uniqueKey)!,
-											),
+								where: {
+									RAW: (playlists) =>
+										inArray(
+											playlists.id,
+											this.db
+												.select({
+													playlistId: schema.playlistTracks.playlistId,
+												})
+												.from(schema.playlistTracks)
+												.where(
+													eq(
+														schema.playlistTracks.trackId,
+														trackIds.get(uniqueKey)!,
+													),
+												),
 										),
-								),
+								},
 							}),
 					),
 					(e) =>
@@ -1373,11 +1350,8 @@ export class PlaylistService {
 					dbSpan('SELECT', 'playlists', 'search_playlists'),
 					() =>
 						this.db.query.playlists.findMany({
-							where: like(schema.playlists.title, `%${trimmed}%`),
-							orderBy: [
-								desc(schema.playlists.isPinned),
-								desc(schema.playlists.updatedAt),
-							],
+							where: { title: { like: `%${trimmed}%` } },
+							orderBy: { isPinned: 'desc', updatedAt: 'desc' },
 							with: {
 								author: true,
 							},
@@ -1422,7 +1396,7 @@ export class PlaylistService {
 					() =>
 						this.db.query.playlists.findFirst({
 							columns: { type: true },
-							where: eq(schema.playlists.id, playlistId),
+							where: { id: playlistId },
 						}),
 				)
 
@@ -1465,10 +1439,11 @@ export class PlaylistService {
 					dbSpan('SELECT', 'playlist_tracks', 'playlist_tracks'),
 					() =>
 						defaultDb.query.playlistTracks.findMany({
-							where: and(
-								eq(schema.playlistTracks.playlistId, playlistId),
-								inArray(schema.playlistTracks.trackId, trackIdSubq),
-							),
+							where: {
+								playlistId,
+								RAW: (playlistTracks) =>
+									inArray(playlistTracks.trackId, trackIdSubq),
+							},
 							with: {
 								track: {
 									with: {
@@ -1478,7 +1453,7 @@ export class PlaylistService {
 									},
 								},
 							},
-							orderBy: desc(schema.playlistTracks.sortKey),
+							orderBy: { sortKey: 'desc' },
 						}),
 				)
 
@@ -1545,7 +1520,7 @@ export class PlaylistService {
 						() =>
 							this.db.query.playlists.findFirst({
 								columns: { type: true },
-								where: eq(schema.playlists.id, playlistId),
+								where: { id: playlistId },
 							}),
 					)
 
@@ -1567,34 +1542,42 @@ export class PlaylistService {
 				const sortDirection = desc
 				const operator = lt
 
-				const orderBy = [
-					sortDirection(schema.playlistTracks.sortKey),
-					sortDirection(schema.playlistTracks.createdAt),
-					sortDirection(schema.playlistTracks.trackId),
+				// RQB 会给主表起别名，条件和排序必须用回调拿到的别名表来引用列
+				type PlaylistTracksTable = typeof schema.playlistTracks
+
+				const orderBy = (playlistTracks: PlaylistTracksTable) => [
+					sortDirection(playlistTracks.sortKey),
+					sortDirection(playlistTracks.createdAt),
+					sortDirection(playlistTracks.trackId),
 				]
 
-				const whereClauses: (SQL | undefined)[] = [
-					eq(schema.playlistTracks.playlistId, playlistId),
-				]
+				const buildWhere = (playlistTracks: PlaylistTracksTable) => {
+					const whereClauses: (SQL | undefined)[] = [
+						eq(playlistTracks.playlistId, playlistId),
+					]
 
-				if (cursor) {
-					const { lastSortKey, createdAt, lastId } = cursor
-					const dateObj = new Date(createdAt)
+					if (cursor) {
+						const { lastSortKey, createdAt, lastId } = cursor
+						const dateObj = new Date(createdAt)
 
-					whereClauses.push(
-						or(
-							operator(schema.playlistTracks.sortKey, lastSortKey),
-							and(
-								eq(schema.playlistTracks.sortKey, lastSortKey),
-								operator(schema.playlistTracks.createdAt, dateObj),
+						whereClauses.push(
+							or(
+								operator(playlistTracks.sortKey, lastSortKey),
+								and(
+									eq(playlistTracks.sortKey, lastSortKey),
+									operator(playlistTracks.createdAt, dateObj),
+								),
+								and(
+									eq(playlistTracks.sortKey, lastSortKey),
+									eq(playlistTracks.createdAt, dateObj),
+									operator(playlistTracks.trackId, lastId),
+								),
 							),
-							and(
-								eq(schema.playlistTracks.sortKey, lastSortKey),
-								eq(schema.playlistTracks.createdAt, dateObj),
-								operator(schema.playlistTracks.trackId, lastId),
-							),
-						),
-					)
+						)
+					}
+
+					// whereClauses 至少有 playlistId 条件，不会是空的
+					return and(...whereClauses) ?? EmptyFilter
 				}
 
 				const rows = await traceSpan(
@@ -1602,8 +1585,8 @@ export class PlaylistService {
 					dbSpan('SELECT', 'playlist_tracks', 'playlist_tracks.paginated'),
 					() =>
 						this.db.query.playlistTracks.findMany({
-							where: and(...whereClauses),
-							orderBy: orderBy,
+							where: { RAW: buildWhere },
+							orderBy,
 							limit: effectiveLimit + 1,
 							with: {
 								track: {
@@ -1680,7 +1663,7 @@ export class PlaylistService {
 				dbSpan('SELECT', 'playlists', 'playlist.by_share_id'),
 				() =>
 					this.db.query.playlists.findFirst({
-						where: eq(schema.playlists.shareId, shareId),
+						where: { shareId: shareId },
 					}),
 			),
 			(e) => new DatabaseError('根据 shareId 查找歌单失败', { cause: e }),
@@ -1704,7 +1687,7 @@ export class PlaylistService {
 				dbSpan('SELECT', 'playlists', 'playlists.shared'),
 				() =>
 					this.db.query.playlists.findMany({
-						where: (p, { isNotNull }) => isNotNull(p.shareId),
+						where: { RAW: (p, { isNotNull }) => isNotNull(p.shareId) },
 					}),
 			),
 			(e) => new DatabaseError('获取共享歌单列表失败', { cause: e }),

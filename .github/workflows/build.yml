@@ -73,7 +73,7 @@ jobs:
 
   build:
     needs: setup
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: ${{ inputs.buildType == 'cache-keepalive' && 5 || 360 }}
     strategy:
       fail-fast: false
@@ -86,6 +86,9 @@ jobs:
       BUILD_TYPE: ${{ needs.setup.outputs.buildType }}
       EAS_PROFILE: ${{ needs.setup.outputs.profile }}
       ABI_FILTERS: ${{ matrix.arch }}
+      # 4 vCPU / 16GB：worker 数与核数对齐，堆保持 4g（skia 单个编译单元峰值约 3.5GB，不宜再加）
+      ORG_GRADLE_WORKERS_MAX: 4
+      GRADLE_XMX: 4g
       EAS_LOCAL_BUILD_SKIP_CLEANUP: 1
 
     environment: ${{ (github.event_name == 'pull_request' && 'production') || null }}

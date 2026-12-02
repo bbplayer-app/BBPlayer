@@ -28,6 +28,10 @@ import {
 } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
+import {
+	SectionErrorBoundary,
+	SilentErrorBoundary,
+} from '@/components/error-boundary'
 import Lyrics from '@/features/player/components/lyrics/PlayerLyrics'
 import { PodcastSubtitles } from '@/features/player/components/lyrics/PodcastSubtitles'
 import { PlayerChaptersSheet } from '@/features/player/components/main/PlayerChaptersSheet'
@@ -47,6 +51,7 @@ import { usePlayerChaptersSheetStore } from '@/hooks/stores/usePlayerChaptersShe
 import { usePlayerCommentsPaneStore } from '@/hooks/stores/usePlayerCommentsPaneStore'
 import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStore'
 import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
+import { ProjectScope } from '@/types/core/scope'
 import { resolveBilibiliImageUrl, resolveTrackCover } from '@/utils/imageUrl'
 import log, { reportErrorToSentry } from '@/utils/log'
 
@@ -112,12 +117,16 @@ function writeCachedPalette(key: string, palette: ExtractedPalette) {
 	}
 }
 
+const unmountChaptersSheet = () =>
+	usePlayerChaptersSheetStore.getState().unmount()
+
 export default function PlayerPage() {
 	const theme = useTheme()
 	const colors = theme.colors
 	const insets = useSafeAreaInsets()
 	const pagerRef = useRef<PagerView>(null)
 	const currentTrack = useCurrentTrack()
+	const trackKey = currentTrack?.uniqueKey
 
 	const chaptersSheetMounted = usePlayerChaptersSheetStore(
 		(state) => state.isMounted,
@@ -403,12 +412,18 @@ export default function PlayerPage() {
 		<View style={[styles.fullScreen, { backgroundColor: colors.background }]}>
 			<View style={styles.fullScreen}>
 				{isFluidBackground && (
-					<FluidBackground
-						palette={palette}
-						fallbackColor={colors.background}
-						colorScheme={colorScheme === 'light' ? 'light' : 'dark'}
-						paused={!isFocused || !isPlaying}
-					/>
+					<SilentErrorBoundary
+						name='player.fluid_background'
+						scope={ProjectScope.Player}
+						resetKeys={[trackKey]}
+					>
+						<FluidBackground
+							palette={palette}
+							fallbackColor={colors.background}
+							colorScheme={colorScheme === 'light' ? 'light' : 'dark'}
+							paused={!isFocused || !isPlaying}
+						/>
+					</SilentErrorBoundary>
 				)}
 				{!pureWhiteBackground && (
 					<Canvas
@@ -453,6 +468,10 @@ export default function PlayerPage() {
 					]}
 				>
 					<View
+						// pointerEvents 为 auto 时这个 View 只参与布局，会被 Fabric 拍平；切到 none 后又要建出原生 View，
+						// 子树随之重新挂到新父 View 上，频谱的 Skia 画布和原生歌词视图会因此重建（闪一下、重新定位）。
+						// 固定不拍平，打开/关闭菜单只改属性，不动层级
+						collapsable={false}
 						style={[
 							styles.innerContainer,
 							{ pointerEvents: menuVisible ? 'none' : 'auto' },
@@ -480,19 +499,28 @@ export default function PlayerPage() {
 									/>
 								)
 
-								const reader = podcast ? (
-									<PodcastSubtitles
-										active={(isTwoPane || index === 1) && isFocused}
-										embedded={isTwoPane}
-									/>
-								) : (
-									<Lyrics
-										currentIndex={isTwoPane ? 1 : index}
-										embedded={isTwoPane}
-										onPressBackground={
-											isTwoPane ? undefined : () => jumpTo('main')
-										}
-									/>
+								const reader = (
+									<SectionErrorBoundary
+										name={podcast ? 'player.subtitles' : 'player.lyrics'}
+										scope={ProjectScope.Player}
+										resetKeys={[trackKey]}
+										title={podcast ? '字幕显示出错了' : '歌词显示出错了'}
+									>
+										{podcast ? (
+											<PodcastSubtitles
+												active={(isTwoPane || index === 1) && isFocused}
+												embedded={isTwoPane}
+											/>
+										) : (
+											<Lyrics
+												currentIndex={isTwoPane ? 1 : index}
+												embedded={isTwoPane}
+												onPressBackground={
+													isTwoPane ? undefined : () => jumpTo('main')
+												}
+											/>
+										)}
+									</SectionErrorBoundary>
 								)
 
 								return isTwoPane ? (
@@ -539,7 +567,17 @@ export default function PlayerPage() {
 						</Computed>
 					</View>
 
-					{chaptersSheetMounted && <PlayerChaptersSheet />}
+					{chaptersSheetMounted && (
+						<SilentErrorBoundary
+							name='player.chapters'
+							scope={ProjectScope.Player}
+							resetKeys={[trackKey]}
+							// 首次渲染就失败时挂载 effect 不会执行，要在这里结束 open() 的挂载等待
+							onError={unmountChaptersSheet}
+						>
+							<PlayerChaptersSheet />
+						</SilentErrorBoundary>
+					)}
 					<PlayerFunctionalMenu
 						menuVisible={menuVisible}
 						setMenuVisible={setMenuVisible}

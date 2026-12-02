@@ -13,7 +13,9 @@ export function useAdjacentTracks() {
 	}>({ previous: null, next: null })
 
 	const refresh = useCallback(() => {
-		void Orpheus.getAdjacentTracks().then(setAdjacent)
+		Orpheus.getAdjacentTracks()
+			.then(setAdjacent)
+			.catch((e) => console.warn('获取相邻曲目失败', e))
 	}, [])
 
 	useLayoutEffect(() => {

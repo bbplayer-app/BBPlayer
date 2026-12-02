@@ -1,6 +1,6 @@
 {
 	"name": "@bbplayer/mobile",
-	"version": "2.8.3",
+	"version": "2.9.0",
 	"private": true,
 	"main": "index.js",
 	"scripts": {
@@ -23,6 +23,7 @@
 		"@legendapp/list": "^3.7.1",
 		"@legendapp/state": "3.0.0-beta.48",
 		"@lodev09/react-native-true-sheet": "^4.0.1",
+		"@material/material-color-utilities": "^0.4.0",
 		"@nandorojo/galeria": "^3.1.0",
 		"@react-native-community/netinfo": "^12.0.1",
 		"@react-native-masked-view/masked-view": "^0.3.2",
@@ -40,7 +41,7 @@
 		"cookie": "^2.0.1",
 		"crypto-js": "^4.2.0",
 		"dayjs": "^1.11.23",
-		"drizzle-orm": "~0.45.4",
+		"drizzle-orm": "1.0.0-rc.6",
 		"expo": "58.0.23",
 		"expo-app-metrics": "^58.0.15",
 		"expo-application": "~58.1.2",
@@ -138,7 +139,7 @@
 		"babel-plugin-inline-import": "^3.0.0",
 		"babel-plugin-react-compiler": "19.1.0-rc.1",
 		"babel-plugin-transform-remove-console": "^6.9.4",
-		"drizzle-kit": "^0.31.11",
+		"drizzle-kit": "1.0.0-rc.6",
 		"expo-atlas": "^0.4.3",
 		"expo-modules-core": "58.0.30",
 		"globals": "^16.5.0",

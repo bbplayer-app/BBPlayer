@@ -673,7 +673,16 @@ class OrpheusMusicService : MediaLibraryService() {
 
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
-        return mediaSession
+        val session = mediaSession
+        if (session == null) {
+            // 返回 null 会让控制端收到 "Session rejected the connection request."，记下来便于排查
+            NativeLog.warning(
+                LogTags.SERVICE,
+                "player.service.session_unavailable",
+                mapOf("controller.package" to controllerInfo.packageName),
+            )
+        }
+        return session
     }
 
     override fun onDestroy() {

@@ -137,7 +137,7 @@ export const useAppStore = create<AppState>()(
 					nowPlayingBarStyle: 'float',
 					lyricSource: 'netease',
 					enableVerbatimLyrics: true,
-					enableAppleStyleLyrics: false,
+					enableAppleStyleLyrics: true,
 					enableDataCollection: true,
 					downloadMaxParallelTasks: 1,
 					enableMinimalistMode: false,
@@ -234,9 +234,11 @@ export const useAppStore = create<AppState>()(
 					}
 
 					if (updates.allowSimultaneousPlayback !== undefined) {
-						void Orpheus.setAllowSimultaneousPlayback(
+						Orpheus.setAllowSimultaneousPlayback(
 							updates.allowSimultaneousPlayback,
-						)
+						).catch((e) => {
+							logger.warning('player.simultaneous_playback.set_failed', {}, e)
+						})
 					}
 				},
 

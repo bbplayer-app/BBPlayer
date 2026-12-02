@@ -16,6 +16,7 @@ import { Text } from 'react-native-paper'
 import { Toaster } from 'sonner-native'
 
 import AnimatedBootSplash from '@/components/AnimatedBootSplash'
+import { SilentErrorBoundary } from '@/components/error-boundary'
 import ResponsiveScreen from '@/components/layout/ResponsiveScreen'
 import { alert } from '@/components/modals/AlertModal'
 import PlayerQueueModal from '@/components/modals/PlayerQueueModal'
@@ -143,9 +144,11 @@ function runAppInit() {
 			void Orpheus.setDownloadMaxParallelTasks(
 				settings.downloadMaxParallelTasks,
 			)
-			void Orpheus.setAllowSimultaneousPlayback(
+			Orpheus.setAllowSimultaneousPlayback(
 				settings.allowSimultaneousPlayback,
-			)
+			).catch((e) => {
+				logger.warning('player.simultaneous_playback.set_failed', {}, e)
+			})
 			const cookie = useAppStoreObj.getState().bilibiliCookie
 
 			if (cookie) {
@@ -356,6 +359,11 @@ function RootLayout() {
 							/>
 
 							<Stack.Screen
+								name='year-in-review'
+								options={{ headerShown: false, animation: 'fade' }}
+							/>
+
+							<Stack.Screen
 								name='player'
 								options={{
 									animation: 'slide_from_bottom',
@@ -464,10 +472,24 @@ function RootLayout() {
 							/>
 						</Stack>
 					) : null}
-					{migrationsSuccess && isReady && <NavigationRailOverlay />}
+					{migrationsSuccess && isReady && (
+						<SilentErrorBoundary name='overlay.navigation_rail'>
+							<NavigationRailOverlay />
+						</SilentErrorBoundary>
+					)}
 					<Toaster />
-					<PlayerQueueModal />
-					<NowPlayingBar />
+					<SilentErrorBoundary
+						name='overlay.player_queue'
+						scope={ProjectScope.Player}
+					>
+						<PlayerQueueModal />
+					</SilentErrorBoundary>
+					<SilentErrorBoundary
+						name='overlay.now_playing_bar'
+						scope={ProjectScope.Player}
+					>
+						<NowPlayingBar />
+					</SilentErrorBoundary>
 				</NavigationRailProvider>
 			</AppProviders>
 			<AnimatedBootSplash ready={isReady && migrationsSuccess} />

@@ -1,5 +1,9 @@
 name: Check Lyricon Updates
 
+# 跟踪 Lyricon Provider SDK（tomakino/lyricon-api）的发布版本。
+# 按 git tag 对齐，不跟 master 的 commit：tag 对应 Maven Central 上实际发布的 SDK，
+# master 上常有中途保存的半成品。当前同步的 tag 记录在 packages/orpheus/.lyricon_version。
+
 on:
   schedule:
     # 每天凌晨 2 点运行一次 (UTC 时间)
@@ -7,7 +11,7 @@ on:
   workflow_dispatch: # 允许手动触发
     inputs:
       force_update:
-        description: '强制更新（即使无变化也创建/更新 PR）'
+        description: '强制更新（即使版本相同也创建/更新 PR）'
         required: false
         default: 'false'
         type: choice
@@ -16,11 +20,12 @@ on:
           - 'false'
 
 env:
-  ISSUE_TITLE: '🔄 Lyricon Provider 上游代码有更新'
+  ISSUE_TITLE: '🔄 Lyricon Provider SDK 有新版本'
   ISSUE_LABELS: 'dependencies,lyricon'
   PR_BRANCH: 'bot/lyricon-update'
-  PR_TITLE: '[Bot] Update Lyricon Provider'
-  LYRICON_REPO: 'tomakino/lyricon'
+  PR_TITLE: '[Bot] Update Lyricon Provider SDK'
+  LYRICON_REPO: 'tomakino/lyricon-api'
+  VERSION_FILE: 'packages/orpheus/.lyricon_version'
 
 jobs:
   check-updates:
@@ -36,314 +41,286 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Fetch latest commit from Lyricon
-        id: fetch_commit
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compare current tag with latest tag
+        id: version
         run: |
-          # 获取 tomakino/lyricon 仓库 master 分支的最新 commit hash
-          RESPONSE=$(curl -sL -H "Authorization: Bearer $GITHUB_TOKEN" "https://api.github.com/repos/${{ env.LYRICON_REPO }}/commits/master")
-          LATEST_COMMIT=$(echo "$RESPONSE" | jq -r '.sha // empty')
-
-          if [ -z "$LATEST_COMMIT" ] || [ "$LATEST_COMMIT" = "null" ]; then
-            echo "Error: Could not fetch latest commit hash. Response was:"
-            echo "$RESPONSE"
+          LATEST_TAG=$(git ls-remote --tags --refs --sort=-v:refname "https://github.com/${{ env.LYRICON_REPO }}.git" | head -n1 | sed 's#.*refs/tags/##')
+          if [ -z "$LATEST_TAG" ]; then
+            echo "Error: Could not find any tag in ${{ env.LYRICON_REPO }}"
             exit 1
           fi
 
-          echo "latest_commit=$LATEST_COMMIT" >> $GITHUB_OUTPUT
-
-          # 获取我们当前记录的 commit (如果有的话)
-          CURRENT_COMMIT="unknown"
-          VERSION_FILE="packages/orpheus/.lyricon_version"
+          CURRENT_TAG="unknown"
           if [ -f "$VERSION_FILE" ]; then
-            CURRENT_COMMIT=$(cat "$VERSION_FILE")
-          fi
-          echo "current_commit=$CURRENT_COMMIT" >> $GITHUB_OUTPUT
-
-          echo "Current: $CURRENT_COMMIT"
-          echo "Latest:  $LATEST_COMMIT"
-
-      - name: Check if there are changes in provider or model directories
-        if: steps.fetch_commit.outputs.current_commit != steps.fetch_commit.outputs.latest_commit || github.event.inputs.force_update == 'true'
-        id: check_diff
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # 比较我们记录的 commit 和最新的 commit 之间，provider 和 model 目录是否有变动
-          if [ "${{ github.event.inputs.force_update }}" = "true" ]; then
-            echo "has_changes=true" >> $GITHUB_OUTPUT
-            echo "Force update enabled."
-            exit 0
+            CURRENT_TAG=$(tr -d '[:space:]' < "$VERSION_FILE")
           fi
 
-          DIFF_URL="https://api.github.com/repos/${{ env.LYRICON_REPO }}/compare/${{ steps.fetch_commit.outputs.current_commit }}...${{ steps.fetch_commit.outputs.latest_commit }}"
+          # 读取最新 tag 对应的 SDK 版本号（Maven Central 上的版本）
+          SDK_VERSION=$(curl -sfL "https://raw.githubusercontent.com/${{ env.LYRICON_REPO }}/$LATEST_TAG/build.gradle.kts" \
+            | sed -n 's/^extra\["providerSdkVersion"\] *= *"\(.*\)"/\1/p' || true)
 
-          HAS_CHANGES=$(curl -sL -H "Authorization: Bearer $GITHUB_TOKEN" "$DIFF_URL" | jq -r '(.files // [])[] | select(.filename | test("lyric/bridge/provider/src/main/|lyric/model/src/main/")) | .filename' | wc -l)
+          echo "Current: $CURRENT_TAG"
+          echo "Latest:  $LATEST_TAG (SDK ${SDK_VERSION:-unknown})"
 
-          if [ "$HAS_CHANGES" -gt 0 ]; then
-            echo "has_changes=true" >> $GITHUB_OUTPUT
-            echo "Found changes in relevant directories."
+          echo "current_tag=$CURRENT_TAG" >> "$GITHUB_OUTPUT"
+          echo "latest_tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
+          echo "sdk_version=${SDK_VERSION:-unknown}" >> "$GITHUB_OUTPUT"
+
+          if [ "$CURRENT_TAG" != "$LATEST_TAG" ] || [ "${{ github.event.inputs.force_update }}" = "true" ]; then
+            echo "needs_update=true" >> "$GITHUB_OUTPUT"
           else
-            echo "has_changes=false" >> $GITHUB_OUTPUT
-            echo "No changes in provider or model directories."
+            echo "needs_update=false" >> "$GITHUB_OUTPUT"
+            echo "Already up to date."
           fi
 
       - name: Find or create tracking issue
-        if: steps.check_diff.outputs.has_changes == 'true' || steps.fetch_commit.outputs.current_commit == 'unknown'
-        id: manage_issue
+        if: steps.version.outputs.needs_update == 'true'
+        id: issue
         uses: actions/github-script@v7
         with:
           script: |
-            const issueTitle = '${{ env.ISSUE_TITLE }}';
+            const repo = '${{ env.LYRICON_REPO }}';
+            const currentTag = '${{ steps.version.outputs.current_tag }}';
+            const latestTag = '${{ steps.version.outputs.latest_tag }}';
+            const sdkVersion = '${{ steps.version.outputs.sdk_version }}';
             const labels = '${{ env.ISSUE_LABELS }}'.split(',');
+            const now = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
 
-            // 查找已有的 lyricon issue
+            let body = `## 📢 Lyricon Provider SDK 版本跟踪\n\n`;
+            body += `**检测时间**: ${now}\n\n`;
+            body += `### 当前状态\n`;
+            body += `- **当前版本**: \`${currentTag === 'unknown' ? '未知' : currentTag}\`\n`;
+            body += `- **最新版本**: \`${latestTag}\`（SDK \`${sdkVersion}\`）\n\n`;
+            body += `### 变更详情\n`;
+            body += `- [Release](https://github.com/${repo}/releases/tag/${latestTag})\n`;
+            if (currentTag !== 'unknown') {
+              body += `- [完整对比](https://github.com/${repo}/compare/${currentTag}...${latestTag})\n`;
+            }
+            body += `\n### 自动更新\n`;
+            body += `🤖 会自动同步源码、编译 orpheus 并创建 Draft PR，编译结果写在 PR 描述里。\n\n`;
+            body += `### 手动更新\n`;
+            body += "\`\`\`bash\n";
+            body += `./scripts/update-lyricon.sh ${latestTag}\n`;
+            body += "\`\`\`\n\n";
+            body += `---\n`;
+            body += `*此 Issue 由 GitHub Actions 自动维护，会在代码同步完成后自动关闭。*`;
+
             const issues = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: 'open',
-              labels: labels[1] // 'lyricon'
+              labels: 'lyricon',
             });
-
-            const existingIssue = issues.data.find(issue => 
-              issue.title.includes('Lyricon') && issue.title.includes('更新')
+            const existing = issues.data.find(
+              (issue) => !issue.pull_request && issue.title.includes('Lyricon'),
             );
 
-            if (existingIssue) {
-              console.log(`Found existing issue: #${existingIssue.number}`);
-              core.setOutput('issue_number', existingIssue.number);
-              core.setOutput('issue_exists', 'true');
-            } else {
-              console.log('No existing issue found');
-              core.setOutput('issue_exists', 'false');
-            }
-
-      - name: Update issue and add comment
-        if: steps.manage_issue.outputs.issue_exists == 'true' || steps.manage_issue.outputs.issue_exists == 'false'
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const latestCommit = '${{ steps.fetch_commit.outputs.latest_commit }}';
-            const currentCommit = '${{ steps.fetch_commit.outputs.current_commit }}';
-            const issueNumber = '${{ steps.manage_issue.outputs.issue_number }}';
-            const issueExists = '${{ steps.manage_issue.outputs.issue_exists }}' === 'true';
-            const now = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
-
-            // 构建 issue body
-            let body = `## 📢 Lyricon Provider 上游代码更新跟踪\n\n`;
-            body += `**检测时间**: ${now}\n\n`;
-            body += `### 当前状态\n`;
-            body += `- **当前版本**: \`${currentCommit === 'unknown' ? '未知' : currentCommit.substring(0, 7)}\`\n`;
-            body += `- **最新版本**: \`${latestCommit.substring(0, 7)}\`\n\n`;
-
-            if (currentCommit !== 'unknown') {
-              body += `### 变更详情\n`;
-              body += `[查看完整对比](https://github.com/${{ env.LYRICON_REPO }}/compare/${currentCommit}...${latestCommit})\n\n`;
-            }
-
-            body += `### 自动更新\n`;
-            body += `🤖 已自动创建 Draft PR 进行代码同步，请查看下方的 PR 链接。\n\n`;
-
-            body += `### 手动更新\n`;
-            body += `如需手动更新，请运行：\n`;
-            body += "\`\`\`bash\n";
-            body += `./scripts/update-lyricon.sh ${latestCommit.substring(0, 7)}\n`;
-            body += "\`\`\`\n\n";
-
-            body += `---\n`;
-            body += `*此 Issue 由 GitHub Actions 自动维护，会在代码同步完成后自动关闭。*`;
-
-            if (issueExists) {
-              // 更新现有 issue
+            if (existing) {
+              const previousBody = existing.body || '';
               await github.rest.issues.update({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                issue_number: parseInt(issueNumber),
-                body: body
+                issue_number: existing.number,
+                title: '${{ env.ISSUE_TITLE }}',
+                body,
               });
-              console.log(`Updated issue #${issueNumber}`);
-              
-              // 添加评论通知
-              let commentBody = `## 🔔 检测到新的更新\n\n`;
-              commentBody += `**时间**: ${now}\n`;
-              commentBody += `**最新 Commit**: \`${latestCommit.substring(0, 7)}\`\n\n`;
-              commentBody += `Issue 描述已更新，请查看最新的变更详情。`;
-              
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: parseInt(issueNumber),
-                body: commentBody
-              });
-              console.log(`Added comment to issue #${issueNumber}`);
+              // 只在出现新的 tag 时评论，避免每次运行都刷屏
+              if (!previousBody.includes(`\`${latestTag}\``)) {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: existing.number,
+                  body: `## 🔔 检测到新版本\n\n**时间**: ${now}\n**最新版本**: \`${latestTag}\`（SDK \`${sdkVersion}\`）`,
+                });
+              }
+              core.setOutput('issue_number', existing.number);
             } else {
-              // 创建新 issue
-              const newIssue = await github.rest.issues.create({
+              const created = await github.rest.issues.create({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 title: '${{ env.ISSUE_TITLE }}',
-                body: body,
-                labels: '${{ env.ISSUE_LABELS }}'.split(',')
+                body,
+                labels,
               });
-              console.log(`Created new issue #${newIssue.data.number}`);
-              core.setOutput('issue_number', newIssue.data.number);
+              core.setOutput('issue_number', created.data.number);
             }
 
-      - name: Setup Git
-        if: steps.check_diff.outputs.has_changes == 'true' || steps.fetch_commit.outputs.current_commit == 'unknown'
+      - name: Sync source on bot branch
+        if: steps.version.outputs.needs_update == 'true'
+        id: sync
         run: |
           git config --global user.name 'github-actions[bot]'
           git config --global user.email 'github-actions[bot]@users.noreply.github.com'
 
-      - name: Check for existing PR branch
-        if: steps.check_diff.outputs.has_changes == 'true' || steps.fetch_commit.outputs.current_commit == 'unknown'
-        id: check_branch
-        run: |
-          BRANCH_NAME="${{ env.PR_BRANCH }}"
+          # 每次都从 dev 重新生成分支，避免旧分支落后于 dev
+          git checkout -B "$PR_BRANCH" origin/dev
+          ./scripts/update-lyricon.sh "${{ steps.version.outputs.latest_tag }}"
 
-          # 检查远程分支是否存在
-          if git ls-remote --heads origin "$BRANCH_NAME" | grep -q "$BRANCH_NAME"; then
-            echo "branch_exists=true" >> $GITHUB_OUTPUT
-            echo "Remote branch $BRANCH_NAME exists"
-          else
-            echo "branch_exists=false" >> $GITHUB_OUTPUT
-            echo "Remote branch $BRANCH_NAME does not exist"
-          fi
-
-          echo "branch_name=$BRANCH_NAME" >> $GITHUB_OUTPUT
-
-      - name: Update existing branch
-        if: steps.check_branch.outputs.branch_exists == 'true'
-        run: |
-          BRANCH_NAME="${{ steps.check_branch.outputs.branch_name }}"
-          LATEST_COMMIT="${{ steps.fetch_commit.outputs.latest_commit }}"
-
-          # 获取远程分支
-          git fetch origin "$BRANCH_NAME"
-
-          # 检出分支
-          git checkout -B "$BRANCH_NAME" origin/"$BRANCH_NAME"
-
-          # 运行更新脚本
-          ./scripts/update-lyricon.sh "$LATEST_COMMIT"
-
-          # 提交更改
           git add -A
           if git diff --cached --quiet; then
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
             echo "No changes to commit"
           else
-            git commit -m "chore(orpheus): update lyricon to ${LATEST_COMMIT:0:7}"
-            git push origin "$BRANCH_NAME"
-            echo "Updated branch $BRANCH_NAME"
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Create new branch
-        if: steps.check_branch.outputs.branch_exists == 'false'
+      # ---- 编译检查：确认上游新源码能用我们的 Kotlin 版本编译、orpheus 的测试能通过 ----
+      - name: Setup Java
+        if: steps.sync.outputs.has_changes == 'true'
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Node
+        if: steps.sync.outputs.has_changes == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: 26.x
+
+      - name: Setup pnpm
+        if: steps.sync.outputs.has_changes == 'true'
+        uses: pnpm/setup@v2
+        with:
+          # version: 11 -- use packageManager in package.json
+          cache: true
+          install: true
+
+      - name: Setup Gradle
+        if: steps.sync.outputs.has_changes == 'true'
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-read-only: true
+
+      - name: Build orpheus
+        if: steps.sync.outputs.has_changes == 'true'
+        id: build
+        continue-on-error: true
+        env:
+          # app.config.ts 需要 versionCode，这里只做编译检查，随便给一个
+          VERSION_CODE: '1'
         run: |
-          BRANCH_NAME="${{ steps.check_branch.outputs.branch_name }}"
-          LATEST_COMMIT="${{ steps.fetch_commit.outputs.latest_commit }}"
+          cd apps/mobile
+          npx expo prebuild --platform android --no-install
+          cd android
+          # build 包含编译、Android lint 与单元测试
+          ./gradlew :bbplayer-orpheus:build --stacktrace 2>&1 | tee "$RUNNER_TEMP/orpheus-build.log"
 
-          # 创建并切换到新分支
-          git checkout -b "$BRANCH_NAME"
+      - name: Upload build log
+        if: steps.sync.outputs.has_changes == 'true' && steps.build.outcome == 'failure'
+        uses: actions/upload-artifact@v5
+        with:
+          name: orpheus-build-log
+          path: ${{ runner.temp }}/orpheus-build.log
+          if-no-files-found: ignore
 
-          # 运行更新脚本
-          ./scripts/update-lyricon.sh "$LATEST_COMMIT"
-
-          # 提交更改
-          git add -A
-          git commit -m "chore(orpheus): update lyricon to ${LATEST_COMMIT:0:7}"
-          git push -u origin "$BRANCH_NAME"
-          echo "Created and pushed branch $BRANCH_NAME"
+      - name: Commit and push
+        if: steps.sync.outputs.has_changes == 'true'
+        run: |
+          # 只提交脚本同步的源码，prebuild 生成的 android 目录已被 .gitignore 忽略
+          git commit -m "orpheus: 同步 Lyricon Provider SDK 至 ${{ steps.version.outputs.latest_tag }}"
+          git push --force origin "$PR_BRANCH"
 
       - name: Find or create Draft PR
-        if: steps.check_diff.outputs.has_changes == 'true' || steps.fetch_commit.outputs.current_commit == 'unknown'
-        id: manage_pr
+        if: steps.sync.outputs.has_changes == 'true'
+        id: pr
         uses: actions/github-script@v7
         with:
           script: |
-            const latestCommit = '${{ steps.fetch_commit.outputs.latest_commit }}';
-            const currentCommit = '${{ steps.fetch_commit.outputs.current_commit }}';
-            const branchName = '${{ steps.check_branch.outputs.branch_name }}';
-            const issueNumber = '${{ steps.manage_issue.outputs.issue_number }}' || '${{ steps.manage_issue_issue_number }}';
+            const repo = '${{ env.LYRICON_REPO }}';
+            const currentTag = '${{ steps.version.outputs.current_tag }}';
+            const latestTag = '${{ steps.version.outputs.latest_tag }}';
+            const sdkVersion = '${{ steps.version.outputs.sdk_version }}';
+            const branchName = '${{ env.PR_BRANCH }}';
+            const issueNumber = '${{ steps.issue.outputs.issue_number }}';
+            const buildOk = '${{ steps.build.outcome }}' === 'success';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
 
-            // 查找已有的 PR
-            const prs = await github.rest.pulls.list({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              head: `${context.repo.owner}:${branchName}`
-            });
+            let body = `## 🤖 自动更新: Lyricon Provider SDK\n\n`;
+            body += `此 PR 把 [${repo}](https://github.com/${repo}) 的源码同步到 \`${latestTag}\`（SDK \`${sdkVersion}\`）。\n\n`;
+            body += `- **从**: \`${currentTag === 'unknown' ? '未知' : currentTag}\`\n`;
+            body += `- **到**: \`${latestTag}\`\n`;
+            if (currentTag !== 'unknown') {
+              body += `- [完整对比](https://github.com/${repo}/compare/${currentTag}...${latestTag})\n`;
+            }
+            body += `\n### 编译检查\n`;
+            body += buildOk
+              ? `✅ \`:bbplayer-orpheus:build\` 通过（[运行记录](${runUrl})）\n\n`
+              : `❌ \`:bbplayer-orpheus:build\` 失败，日志见 [运行记录](${runUrl}) 里的 \`orpheus-build-log\`。常见原因是上游用了我们 Kotlin 版本还不支持的语法，需要在 \`scripts/update-lyricon.sh\` 里加补丁。\n\n`;
+            body += `### 合并前检查\n`;
+            body += `- [ ] \`LyriconBackend.kt\` 用到的 API 没有变化\n\n`;
+            if (issueNumber) {
+              body += `Closes #${issueNumber}\n\n`;
+            }
+            body += `---\n*此 PR 由 GitHub Actions 自动创建和维护。*`;
 
-            const existingPR = prs.data[0];
+            const compareUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/compare/dev...${branchName}?expand=1`;
+            try {
+              const prs = await github.rest.pulls.list({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                state: 'open',
+                head: `${context.repo.owner}:${branchName}`,
+              });
 
-            // 构建 PR body
-            let body = `## 🤖 自动更新: Lyricon Provider\n\n`;
-            body += `此 PR 自动同步上游 [tomakino/lyricon](https://github.com/tomakino/lyricon) 的最新更改。\n\n`;
-            body += `### 更新详情\n`;
-            body += `- **从**: \`${currentCommit === 'unknown' ? '未知' : currentCommit.substring(0, 7)}\`\n`;
-            body += `- **到**: \`${latestCommit.substring(0, 7)}\`\n\n`;
-
-            if (currentCommit !== 'unknown') {
-              body += `### 变更摘要\n`;
-              body += `[查看完整对比](https://github.com/${{ env.LYRICON_REPO }}/compare/${currentCommit}...${latestCommit})\n\n`;
+              if (prs.data[0]) {
+                const pr = prs.data[0];
+                await github.rest.pulls.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: pr.number,
+                  title: '${{ env.PR_TITLE }}',
+                  body,
+                });
+                core.setOutput('pr_url', pr.html_url);
+              } else {
+                const created = await github.rest.pulls.create({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  title: '${{ env.PR_TITLE }}',
+                  head: branchName,
+                  base: 'dev',
+                  body,
+                  draft: true,
+                });
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: created.data.number,
+                  labels: ['dependencies', 'lyricon', 'automated'],
+                });
+                core.setOutput('pr_url', created.data.html_url);
+              }
+            } catch (error) {
+              // 仓库没开「Allow GitHub Actions to create and approve pull requests」时会走到这里。
+              // 分支已经推上去了，在 issue 里留下手动开 PR 的链接，不让整个工作流失败。
+              core.warning(`无法创建 PR：${error.message}`);
+              core.setOutput('pr_url', compareUrl);
+              if (issueNumber) {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: parseInt(issueNumber),
+                  body: `⚠️ 自动创建 PR 失败（${error.message}）。\n\n分支 \`${branchName}\` 已更新，编译检查${buildOk ? '✅ 通过' : '❌ 失败'}，可以[手动开 PR](${compareUrl})。`,
+                });
+              }
             }
 
-            body += `### 相关 Issue\n`;
-            body += `Closes #${issueNumber}\n\n`;
-
-            body += `---\n`;
-            body += `*此 PR 由 GitHub Actions 自动创建和维护。*`;
-
-            if (existingPR) {
-              // 更新现有 PR
-              await github.rest.pulls.update({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: existingPR.number,
-                body: body
-              });
-              console.log(`Updated existing PR #${existingPR.number}`);
-              core.setOutput('pr_number', existingPR.number);
-              core.setOutput('pr_url', existingPR.html_url);
-            } else {
-              // 创建新 PR
-              const newPR = await github.rest.pulls.create({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                title: '${{ env.PR_TITLE }}',
-                head: branchName,
-                base: 'dev',
-                body: body,
-                draft: true
-              });
-              console.log(`Created new PR #${newPR.data.number}`);
-              core.setOutput('pr_number', newPR.data.number);
-              core.setOutput('pr_url', newPR.data.html_url);
-              
-              // 添加标签
-              await github.rest.issues.addLabels({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: newPR.data.number,
-                labels: ['dependencies', 'lyricon', 'automated']
-              });
-            }
+      - name: Fail if build failed
+        if: steps.build.outcome == 'failure'
+        run: |
+          echo "::error::orpheus 编译检查失败，详见 orpheus-build-log"
+          exit 1
 
       - name: Summary
-        if: always() && (steps.check_diff.outputs.has_changes == 'true' || steps.fetch_commit.outputs.current_commit == 'unknown')
+        if: always() && steps.version.outputs.needs_update == 'true'
         run: |
-          echo "## 📋 工作流执行摘要" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- **当前 Commit**: ${{ steps.fetch_commit.outputs.current_commit }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **最新 Commit**: ${{ steps.fetch_commit.outputs.latest_commit }}" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
-          if [ "${{ steps.manage_issue.outputs.issue_exists }}" = "true" ]; then
-            echo "- **Issue**: #${{ steps.manage_issue.outputs.issue_number }} (已更新)" >> $GITHUB_STEP_SUMMARY
-          else
-            echo "- **Issue**: #${{ steps.manage_issue.outputs.issue_number }} (新创建)" >> $GITHUB_STEP_SUMMARY
-          fi
-
-          echo "- **PR**: ${{ steps.manage_pr.outputs.pr_url }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **分支**: ${{ steps.check_branch.outputs.branch_name }}" >> $GITHUB_STEP_SUMMARY
+          {
+            echo "## 📋 工作流执行摘要"
+            echo ""
+            echo "- **当前版本**: ${{ steps.version.outputs.current_tag }}"
+            echo "- **最新版本**: ${{ steps.version.outputs.latest_tag }}（SDK ${{ steps.version.outputs.sdk_version }}）"
+            echo "- **Issue**: #${{ steps.issue.outputs.issue_number }}"
+            echo "- **编译检查**: ${{ steps.build.outcome || '未运行' }}"
+            echo "- **PR**: ${{ steps.pr.outputs.pr_url }}"
+          } >> "$GITHUB_STEP_SUMMARY"

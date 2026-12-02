@@ -42,6 +42,12 @@ android {
                 arguments "-DANDROID_STL=c++_shared"
             }
         }
+        // 与其他 RN 库一致，遵循 reactNativeArchitectures，避免 CI 只打 arm64 时仍构建全部 ABI
+        if (rootProject.hasProperty("reactNativeArchitectures")) {
+            ndk {
+                abiFilters(*rootProject.property("reactNativeArchitectures").split(","))
+            }
+        }
     }
     externalNativeBuild {
         cmake {

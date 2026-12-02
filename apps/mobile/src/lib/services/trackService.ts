@@ -1,9 +1,8 @@
 import type { SQL } from 'drizzle-orm'
-import { and, count, desc, eq, inArray, lt, or, sql, sum } from 'drizzle-orm'
-import { type ExpoSQLiteDatabase } from 'drizzle-orm/expo-sqlite'
+import { and, count, desc, eq, lt, or, sql, sum } from 'drizzle-orm'
 import { Result, ResultAsync, err, errAsync, okAsync } from 'neverthrow'
 
-import defaultDb from '@/lib/db/db'
+import defaultDb, { type DatabaseConnection } from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
 import { ServiceError } from '@/lib/errors'
 import {
@@ -33,10 +32,6 @@ import generateUniqueTrackKey from './genKey'
 
 const logger = log.extend('Service.Track')
 
-type Tx = Parameters<Parameters<typeof defaultDb.transaction>[0]>[0]
-
-type DBLike = ExpoSQLiteDatabase<typeof schema> | Tx
-
 type SelectTrackBase = typeof schema.tracks.$inferSelect
 
 type SelectTrackWithMetadata = SelectTrackBase & {
@@ -47,7 +42,7 @@ type SelectTrackWithMetadata = SelectTrackBase & {
 
 export class TrackService {
 	constructor(
-		private readonly db: DBLike,
+		private readonly db: DatabaseConnection,
 		private readonly traceParent?: TraceParent,
 	) {}
 
@@ -56,7 +51,7 @@ export class TrackService {
 	 * @param conn - 新的数据库连接或事务。
 	 * @returns 一个新的实例。
 	 */
-	withDB(conn: DBLike) {
+	withDB(conn: DatabaseConnection) {
 		return new TrackService(conn, this.traceParent)
 	}
 
@@ -257,7 +252,7 @@ export class TrackService {
 		return ResultAsync.fromPromise(
 			traceSpan(this.traceParent, dbSpan('SELECT', 'tracks', 'track'), () =>
 				this.db.query.tracks.findFirst({
-					where: eq(schema.tracks.id, id),
+					where: { id: id },
 					with: {
 						artist: true,
 						bilibiliMetadata: true,
@@ -396,8 +391,7 @@ export class TrackService {
 		return ResultAsync.fromPromise(
 			traceSpan(this.traceParent, dbSpan('SELECT', 'tracks', 'track'), () =>
 				this.db.query.tracks.findFirst({
-					where: (track, { eq: eqFn }) =>
-						eqFn(track.uniqueKey, identifier.value),
+					where: { uniqueKey: identifier.value },
 					with: {
 						artist: true,
 						bilibiliMetadata: true,
@@ -447,10 +441,28 @@ export class TrackService {
 
 		const uniqueKey = uniqueKeyResult.value
 
+		return this.findTrackByUniqueKey(uniqueKey).orElse((error) => {
+			if (!(error instanceof ServiceError && error.type === 'TrackNotFound')) {
+				return errAsync(error)
+			}
+
+			// 并发调用可能在「查找不到」与「插入」之间被别人抢先插入，
+			// 此时插入会撞上 unique_key 约束，回头再查一次即可
+			return this.createTrack(payload).orElse((createError) =>
+				isUniqueKeyConflict(createError)
+					? this.findTrackByUniqueKey(uniqueKey)
+					: errAsync(createError),
+			)
+		})
+	}
+
+	private findTrackByUniqueKey(
+		uniqueKey: string,
+	): ResultAsync<Track, ServiceError | DatabaseError> {
 		return ResultAsync.fromPromise(
 			traceSpan(this.traceParent, dbSpan('SELECT', 'tracks', 'track'), () =>
 				this.db.query.tracks.findFirst({
-					where: (track, { eq: eqFn }) => eqFn(track.uniqueKey, uniqueKey),
+					where: { uniqueKey: uniqueKey },
 					with: {
 						artist: true,
 						bilibiliMetadata: true,
@@ -464,31 +476,23 @@ export class TrackService {
 					: new DatabaseError('根据 uniqueKey 查找 track 失败', {
 							cause: e,
 						}),
-		)
-			.andThen((dbTrack) => {
-				if (dbTrack) {
-					const formattedTrack = this.formatTrack(dbTrack)
-
-					if (formattedTrack) {
-						return okAsync(formattedTrack)
-					}
-
-					return errAsync(
-						createValidationError(
-							`已存在的 track ${dbTrack.id} source 与 metadata 不匹配`,
-						),
-					)
-				}
-
+		).andThen((dbTrack) => {
+			if (!dbTrack) {
 				return errAsync(createTrackNotFound(uniqueKey))
-			})
-			.orElse((error) => {
-				if (error instanceof ServiceError && error.type === 'TrackNotFound') {
-					return this.createTrack(payload)
-				}
+			}
 
-				return errAsync(error)
-			})
+			const formattedTrack = this.formatTrack(dbTrack)
+
+			if (formattedTrack) {
+				return okAsync(formattedTrack)
+			}
+
+			return errAsync(
+				createValidationError(
+					`已存在的 track ${dbTrack.id} source 与 metadata 不匹配`,
+				),
+			)
+		})
 	}
 
 	/**
@@ -571,7 +575,7 @@ export class TrackService {
 					dbSpan('SELECT', 'tracks', 'many.tracks'),
 					() =>
 						this.db.query.tracks.findMany({
-							where: and(inArray(schema.tracks.uniqueKey, uniqueKeys)),
+							where: { uniqueKey: { in: uniqueKeys } },
 							columns: {
 								id: true,
 								uniqueKey: true,
@@ -664,7 +668,7 @@ export class TrackService {
 				dbSpan('SELECT', 'tracks', 'many.tracks'),
 				() =>
 					this.db.query.tracks.findMany({
-						where: and(inArray(schema.tracks.uniqueKey, uniqueKeys)),
+						where: { uniqueKey: { in: uniqueKeys } },
 						columns: {
 							id: true,
 							uniqueKey: true,
@@ -954,7 +958,7 @@ export class TrackService {
 		return ResultAsync.fromPromise(
 			traceSpan(this.traceParent, dbSpan('SELECT', 'tracks', 'track'), () =>
 				this.db.query.tracks.findFirst({
-					where: eq(schema.tracks.uniqueKey, uniqueKey),
+					where: { uniqueKey: uniqueKey },
 					with: {
 						artist: true,
 						bilibiliMetadata: true,
@@ -1078,3 +1082,12 @@ export class TrackService {
 }
 
 export const trackService = new TrackService(defaultDb)
+
+function isUniqueKeyConflict(error: ServiceError | DatabaseError): boolean {
+	const { cause } = error
+
+	return (
+		cause instanceof Error &&
+		cause.message.includes('UNIQUE constraint failed: tracks.unique_key')
+	)
+}

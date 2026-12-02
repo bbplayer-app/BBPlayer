@@ -1,0 +1,747 @@
+{
+	"dialect": "sqlite",
+	"id": "6c17f4d1-bd70-4052-9a24-250d42de868d",
+	"prevIds": ["3da47614-a62f-4173-961a-e8b238af0dae"],
+	"version": "7",
+	"ddl": [
+		{
+			"name": "artists",
+			"entityType": "tables"
+		},
+		{
+			"name": "bilibili_metadata",
+			"entityType": "tables"
+		},
+		{
+			"name": "local_metadata",
+			"entityType": "tables"
+		},
+		{
+			"name": "playlist_tracks",
+			"entityType": "tables"
+		},
+		{
+			"name": "playlists",
+			"entityType": "tables"
+		},
+		{
+			"name": "tracks",
+			"entityType": "tables"
+		},
+		{
+			"table": "artists",
+			"name": "id",
+			"type": "integer",
+			"notNull": false,
+			"autoincrement": true,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "artists",
+			"name": "name",
+			"type": "text",
+			"notNull": true,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "artists",
+			"name": "avatar_url",
+			"type": "text",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "artists",
+			"name": "signature",
+			"type": "text",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "artists",
+			"name": "source",
+			"type": "text",
+			"notNull": true,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "artists",
+			"name": "remote_id",
+			"type": "text",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "artists",
+			"name": "created_at",
+			"type": "integer",
+			"notNull": true,
+			"autoincrement": false,
+			"default": "(unixepoch() * 1000)",
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "artists",
+			"name": "updated_at",
+			"type": "integer",
+			"notNull": true,
+			"autoincrement": false,
+			"default": "(unixepoch() * 1000)",
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "bilibili_metadata",
+			"name": "track_id",
+			"type": "integer",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "bilibili_metadata",
+			"name": "bvid",
+			"type": "text",
+			"notNull": true,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "bilibili_metadata",
+			"name": "cid",
+			"type": "integer",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "bilibili_metadata",
+			"name": "is_multi_page",
+			"type": "integer",
+			"notNull": true,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "bilibili_metadata",
+			"name": "main_track_title",
+			"type": "text",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "bilibili_metadata",
+			"name": "video_is_valid",
+			"type": "integer",
+			"notNull": true,
+			"autoincrement": false,
+			"default": "true",
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "local_metadata",
+			"name": "track_id",
+			"type": "integer",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "local_metadata",
+			"name": "local_path",
+			"type": "text",
+			"notNull": true,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlist_tracks",
+			"name": "playlist_id",
+			"type": "integer",
+			"notNull": true,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlist_tracks",
+			"name": "track_id",
+			"type": "integer",
+			"notNull": true,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlist_tracks",
+			"name": "order",
+			"type": "integer",
+			"notNull": true,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlist_tracks",
+			"name": "created_at",
+			"type": "integer",
+			"notNull": true,
+			"autoincrement": false,
+			"default": "(unixepoch() * 1000)",
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlists",
+			"name": "id",
+			"type": "integer",
+			"notNull": false,
+			"autoincrement": true,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlists",
+			"name": "title",
+			"type": "text",
+			"notNull": true,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlists",
+			"name": "author_id",
+			"type": "integer",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlists",
+			"name": "description",
+			"type": "text",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlists",
+			"name": "cover_url",
+			"type": "text",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlists",
+			"name": "item_count",
+			"type": "integer",
+			"notNull": true,
+			"autoincrement": false,
+			"default": "0",
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlists",
+			"name": "type",
+			"type": "text",
+			"notNull": true,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlists",
+			"name": "remote_sync_id",
+			"type": "integer",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlists",
+			"name": "last_synced_at",
+			"type": "integer",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlists",
+			"name": "created_at",
+			"type": "integer",
+			"notNull": true,
+			"autoincrement": false,
+			"default": "(unixepoch() * 1000)",
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "playlists",
+			"name": "updated_at",
+			"type": "integer",
+			"notNull": true,
+			"autoincrement": false,
+			"default": "(unixepoch() * 1000)",
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "tracks",
+			"name": "id",
+			"type": "integer",
+			"notNull": false,
+			"autoincrement": true,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "tracks",
+			"name": "unique_key",
+			"type": "text",
+			"notNull": true,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "tracks",
+			"name": "title",
+			"type": "text",
+			"notNull": true,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "tracks",
+			"name": "artist_id",
+			"type": "integer",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "tracks",
+			"name": "cover_url",
+			"type": "text",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "tracks",
+			"name": "duration",
+			"type": "integer",
+			"notNull": false,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "tracks",
+			"name": "play_history",
+			"type": "text",
+			"notNull": false,
+			"autoincrement": false,
+			"default": "'[]'",
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "tracks",
+			"name": "created_at",
+			"type": "integer",
+			"notNull": true,
+			"autoincrement": false,
+			"default": "(unixepoch() * 1000)",
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "tracks",
+			"name": "source",
+			"type": "text",
+			"notNull": true,
+			"autoincrement": false,
+			"default": null,
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "tracks",
+			"name": "updated_at",
+			"type": "integer",
+			"notNull": true,
+			"autoincrement": false,
+			"default": "(unixepoch() * 1000)",
+			"generated": null,
+			"entityType": "columns"
+		},
+		{
+			"table": "artists",
+			"name": "source_remote_id_unq",
+			"columns": [
+				{
+					"value": "source",
+					"isExpression": false
+				},
+				{
+					"value": "remote_id",
+					"isExpression": false
+				}
+			],
+			"isUnique": true,
+			"where": "source != 'local'",
+			"origin": "manual",
+			"entityType": "indexes"
+		},
+		{
+			"table": "artists",
+			"name": "local_artist_unq",
+			"columns": [
+				{
+					"value": "name",
+					"isExpression": false
+				}
+			],
+			"isUnique": true,
+			"where": "source = 'local'",
+			"origin": "manual",
+			"entityType": "indexes"
+		},
+		{
+			"table": "artists",
+			"name": "artists_name_idx",
+			"columns": [
+				{
+					"value": "name",
+					"isExpression": false
+				}
+			],
+			"isUnique": false,
+			"where": null,
+			"origin": "manual",
+			"entityType": "indexes"
+		},
+		{
+			"table": "bilibili_metadata",
+			"name": "bilibili_metadata_bvid_cid_idx",
+			"columns": [
+				{
+					"value": "bvid",
+					"isExpression": false
+				},
+				{
+					"value": "cid",
+					"isExpression": false
+				}
+			],
+			"isUnique": false,
+			"where": null,
+			"origin": "manual",
+			"entityType": "indexes"
+		},
+		{
+			"table": "playlist_tracks",
+			"name": "playlist_tracks_playlist_idx",
+			"columns": [
+				{
+					"value": "playlist_id",
+					"isExpression": false
+				}
+			],
+			"isUnique": false,
+			"where": null,
+			"origin": "manual",
+			"entityType": "indexes"
+		},
+		{
+			"table": "playlist_tracks",
+			"name": "playlist_tracks_track_idx",
+			"columns": [
+				{
+					"value": "track_id",
+					"isExpression": false
+				}
+			],
+			"isUnique": false,
+			"where": null,
+			"origin": "manual",
+			"entityType": "indexes"
+		},
+		{
+			"table": "playlists",
+			"name": "playlists_title_idx",
+			"columns": [
+				{
+					"value": "title",
+					"isExpression": false
+				}
+			],
+			"isUnique": false,
+			"where": null,
+			"origin": "manual",
+			"entityType": "indexes"
+		},
+		{
+			"table": "playlists",
+			"name": "playlists_type_idx",
+			"columns": [
+				{
+					"value": "type",
+					"isExpression": false
+				}
+			],
+			"isUnique": false,
+			"where": null,
+			"origin": "manual",
+			"entityType": "indexes"
+		},
+		{
+			"table": "playlists",
+			"name": "playlists_author_idx",
+			"columns": [
+				{
+					"value": "author_id",
+					"isExpression": false
+				}
+			],
+			"isUnique": false,
+			"where": null,
+			"origin": "manual",
+			"entityType": "indexes"
+		},
+		{
+			"table": "tracks",
+			"name": "tracks_unique_key_unique",
+			"columns": [
+				{
+					"value": "unique_key",
+					"isExpression": false
+				}
+			],
+			"isUnique": true,
+			"where": null,
+			"origin": "manual",
+			"entityType": "indexes"
+		},
+		{
+			"table": "tracks",
+			"name": "tracks_artist_idx",
+			"columns": [
+				{
+					"value": "artist_id",
+					"isExpression": false
+				}
+			],
+			"isUnique": false,
+			"where": null,
+			"origin": "manual",
+			"entityType": "indexes"
+		},
+		{
+			"table": "tracks",
+			"name": "tracks_title_idx",
+			"columns": [
+				{
+					"value": "title",
+					"isExpression": false
+				}
+			],
+			"isUnique": false,
+			"where": null,
+			"origin": "manual",
+			"entityType": "indexes"
+		},
+		{
+			"table": "tracks",
+			"name": "tracks_source_idx",
+			"columns": [
+				{
+					"value": "source",
+					"isExpression": false
+				}
+			],
+			"isUnique": false,
+			"where": null,
+			"origin": "manual",
+			"entityType": "indexes"
+		},
+		{
+			"table": "bilibili_metadata",
+			"name": "bilibili_metadata_track_id_tracks_id_fk",
+			"columns": ["track_id"],
+			"tableTo": "tracks",
+			"columnsTo": ["id"],
+			"onUpdate": "NO ACTION",
+			"onDelete": "CASCADE",
+			"nameExplicit": false,
+			"entityType": "fks"
+		},
+		{
+			"table": "local_metadata",
+			"name": "local_metadata_track_id_tracks_id_fk",
+			"columns": ["track_id"],
+			"tableTo": "tracks",
+			"columnsTo": ["id"],
+			"onUpdate": "NO ACTION",
+			"onDelete": "CASCADE",
+			"nameExplicit": false,
+			"entityType": "fks"
+		},
+		{
+			"table": "playlist_tracks",
+			"name": "playlist_tracks_playlist_id_playlists_id_fk",
+			"columns": ["playlist_id"],
+			"tableTo": "playlists",
+			"columnsTo": ["id"],
+			"onUpdate": "NO ACTION",
+			"onDelete": "CASCADE",
+			"nameExplicit": false,
+			"entityType": "fks"
+		},
+		{
+			"table": "playlist_tracks",
+			"name": "playlist_tracks_track_id_tracks_id_fk",
+			"columns": ["track_id"],
+			"tableTo": "tracks",
+			"columnsTo": ["id"],
+			"onUpdate": "NO ACTION",
+			"onDelete": "CASCADE",
+			"nameExplicit": false,
+			"entityType": "fks"
+		},
+		{
+			"table": "playlists",
+			"name": "playlists_author_id_artists_id_fk",
+			"columns": ["author_id"],
+			"tableTo": "artists",
+			"columnsTo": ["id"],
+			"onUpdate": "NO ACTION",
+			"onDelete": "SET NULL",
+			"nameExplicit": false,
+			"entityType": "fks"
+		},
+		{
+			"table": "tracks",
+			"name": "tracks_artist_id_artists_id_fk",
+			"columns": ["artist_id"],
+			"tableTo": "artists",
+			"columnsTo": ["id"],
+			"onUpdate": "NO ACTION",
+			"onDelete": "SET NULL",
+			"nameExplicit": false,
+			"entityType": "fks"
+		},
+		{
+			"table": "artists",
+			"name": "artists_pk",
+			"columns": ["id"],
+			"nameExplicit": false,
+			"entityType": "pks"
+		},
+		{
+			"table": "bilibili_metadata",
+			"name": "bilibili_metadata_pk",
+			"columns": ["track_id"],
+			"nameExplicit": false,
+			"entityType": "pks"
+		},
+		{
+			"table": "local_metadata",
+			"name": "local_metadata_pk",
+			"columns": ["track_id"],
+			"nameExplicit": false,
+			"entityType": "pks"
+		},
+		{
+			"table": "playlist_tracks",
+			"name": "playlist_tracks_playlist_id_track_id_pk",
+			"columns": ["playlist_id", "track_id"],
+			"nameExplicit": false,
+			"entityType": "pks"
+		},
+		{
+			"table": "playlists",
+			"name": "playlists_pk",
+			"columns": ["id"],
+			"nameExplicit": false,
+			"entityType": "pks"
+		},
+		{
+			"table": "tracks",
+			"name": "tracks_pk",
+			"columns": ["id"],
+			"nameExplicit": false,
+			"entityType": "pks"
+		},
+		{
+			"table": "artists",
+			"name": "source_integrity_check",
+			"value": "\n        (source = 'local' AND remote_id IS NULL) \n        OR \n        (source != 'local' AND remote_id IS NOT NULL)\n      ",
+			"entityType": "checks"
+		}
+	],
+	"renames": []
+}

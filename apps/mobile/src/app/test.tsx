@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import AnimatedModalOverlay from '@/components/common/AnimatedModalOverlay'
 import Button from '@/components/common/Button'
+import { SectionErrorBoundary } from '@/components/error-boundary'
 import { alert } from '@/components/modals/AlertModal'
 import { SyncFailuresSheet } from '@/features/playlist/local/components/SyncFailuresSheet'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
@@ -92,6 +93,10 @@ function triggerNativeError() {
 	toast.success('已输出原生日志并上报原生异常')
 }
 
+function RenderCrash({ message }: { message: string }): null {
+	throw new Error(message)
+}
+
 async function importMMKVFiles() {
 	const result = await DocumentPicker.getDocumentAsync({
 		type: '*/*',
@@ -123,6 +128,8 @@ async function importMMKVFiles() {
 
 export default function TestPage() {
 	const [loading, setLoading] = useState(false)
+	const [crashScreen, setCrashScreen] = useState(false)
+	const [crashSection, setCrashSection] = useState(false)
 	const syncFailuresSheetRef = useRef<TrueSheet>(null)
 	const { isUpdatePending } = Updates.useUpdates()
 	const insets = useSafeAreaInsets()
@@ -452,7 +459,29 @@ export default function TestPage() {
 				contentContainerStyle={{ paddingBottom: haveTrack ? 80 : 20 }}
 				contentInsetAdjustmentBehavior='automatic'
 			>
+				{crashScreen && <RenderCrash message='BBPlayer 测试页面级渲染错误' />}
 				<View style={styles.buttonContainer}>
+					<Text variant='titleSmall'>错误边界测试</Text>
+					<Button
+						onPress={() => setCrashScreen(true)}
+						style={styles.button}
+					>
+						页面渲染时抛错（页面级）
+					</Button>
+					<Button
+						onPress={() => setCrashSection(true)}
+						style={styles.button}
+					>
+						区块渲染时抛错（区块级）
+					</Button>
+					<SectionErrorBoundary
+						name='test.section'
+						onReset={() => setCrashSection(false)}
+					>
+						{crashSection && (
+							<RenderCrash message='BBPlayer 测试区块级渲染错误' />
+						)}
+					</SectionErrorBoundary>
 					<Text variant='titleSmall'>Sentry 上报测试</Text>
 					<Button
 						onPress={() => void triggerPlayerError()}

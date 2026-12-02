@@ -76,6 +76,13 @@ import kotlinx.serialization.json.Json
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+/**
+ * 查询下载状态时，id 数不超过这个值就逐个按主键查，否则一次扫完整张下载表。
+ * 要大于 JS 侧分块查询的块大小（100），否则下载记录很多时每个分块都会重复扫一遍全表；
+ * 只有整个歌单一次性查询（比如播放全部）才走扫表
+ */
+private const val SINGLE_LOOKUP_MAX_IDS = 200
+
 @UnstableApi
 class ExpoOrpheusModule : Module() {
     private val uncompletedDownloadStates = intArrayOf(
@@ -109,6 +116,9 @@ class ExpoOrpheusModule : Module() {
     // applicationContext 在 OnCreate 时缓存，生命周期与 Application 一致，
     // 不受 React Native 组件卸载导致 reactContext 变 null 的影响。
     private var cachedAppContext: Context? = null
+
+    @Volatile
+    private var controllerConnectFailureNotified = false
 
     private lateinit var directoryPickerLauncher: AppContextActivityResultLauncher<String, String?>
 
@@ -313,7 +323,8 @@ class ExpoOrpheusModule : Module() {
             "onRequestClearLyrics",
             "onQueueChanged",
             "onAudioQualityChanged",
-            "onEqualizerChanged"
+            "onEqualizerChanged",
+            "onControllerConnectFailed"
         )
 
         RegisterActivityContracts {
@@ -334,12 +345,7 @@ class ExpoOrpheusModule : Module() {
             expo.modules.orpheus.manager.DownloadQualityStore.init(context)
             expo.modules.orpheus.manager.DolbySupport.init(context)
             expo.modules.orpheus.manager.CachedUriManager.initialize(context)
-            val sessionToken = SessionToken(
-                context,
-                ComponentName(context, OrpheusMusicService::class.java)
-            )
-            controllerFuture = MediaController.Builder(context, sessionToken)
-                .setApplicationLooper(Looper.getMainLooper()).buildAsync()
+            controllerFuture = buildControllerFuture(context)
 
 
             OrpheusMusicService.addOnServiceReadyListener { service ->
@@ -1122,11 +1128,29 @@ class ExpoOrpheusModule : Module() {
 
             val result = mutableMapOf<String, Int>()
 
-            for (id in ids) {
-                val download = downloadIndex.getDownload(id)
-                if (download != null) {
-                    result[id] = download.state
+            // getDownload 每次都是一条单独的 SQLite 查询，id 多时改为一次扫完整张下载表
+            if (ids.size <= SINGLE_LOOKUP_MAX_IDS) {
+                for (id in ids) {
+                    val download = downloadIndex.getDownload(id)
+                    if (download != null) {
+                        result[id] = download.state
+                    }
                 }
+                return@AsyncFunction result
+            }
+
+            val wanted = ids.toHashSet()
+            val cursor = downloadIndex.getDownloads()
+            try {
+                while (cursor.moveToNext()) {
+                    val download = cursor.download
+                    val id = download.request.id
+                    if (id in wanted) {
+                        result[id] = download.state
+                    }
+                }
+            } finally {
+                cursor.close()
             }
             return@AsyncFunction result
         }
@@ -1783,8 +1807,55 @@ class ExpoOrpheusModule : Module() {
         }
     }
 
+    private fun buildControllerFuture(context: Context): ListenableFuture<MediaController> {
+        val sessionToken = SessionToken(
+            context,
+            ComponentName(context, OrpheusMusicService::class.java)
+        )
+        return MediaController.Builder(context, sessionToken)
+            .setApplicationLooper(Looper.getMainLooper()).buildAsync()
+    }
+
+    /**
+     * 连接失败的 future 会一直保持失败，之后每次调用都会被拒绝。
+     * 失败时重建一次连接，让后续调用有机会恢复。
+     */
     private suspend fun awaitController() {
         val future = controllerFuture ?: throw ControllerNotInitializedException()
+        try {
+            awaitControllerFuture(future)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val context = cachedAppContext ?: throw e
+            val retryFuture = synchronized(this) {
+                val current = controllerFuture
+                if (current === future) {
+                    NativeLog.warning(LogTags.SERVICE, "player.controller.reconnect", emptyMap(), e)
+                    MediaController.releaseFuture(future)
+                    buildControllerFuture(context).also { controllerFuture = it }
+                } else {
+                    current ?: throw e
+                }
+            }
+            try {
+                awaitControllerFuture(retryFuture)
+            } catch (retryError: Exception) {
+                if (retryError !is CancellationException) notifyControllerConnectFailed(retryError)
+                throw retryError
+            }
+        }
+    }
+
+    /** 重连也失败时播放器已不可用，只通知 JS 一次，由 JS 提示用户 */
+    private fun notifyControllerConnectFailed(error: Exception) {
+        if (controllerConnectFailureNotified) return
+        controllerConnectFailureNotified = true
+        NativeLog.error(LogTags.SERVICE, "player.controller.connect_failed", emptyMap(), error)
+        sendEvent("onControllerConnectFailed", mapOf("message" to (error.message ?: error.javaClass.name)))
+    }
+
+    private suspend fun awaitControllerFuture(future: ListenableFuture<MediaController>) {
         suspendCancellableCoroutine<Unit> { continuation ->
             future.addListener({
                 try {

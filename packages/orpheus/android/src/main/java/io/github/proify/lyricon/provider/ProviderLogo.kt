@@ -18,8 +18,6 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.Px
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.graphics.drawable.toBitmap
-import io.github.proify.lyricon.provider.ProviderLogo.Companion.TYPE_BITMAP
-import io.github.proify.lyricon.provider.ProviderLogo.Companion.TYPE_SVG
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
 import java.io.ByteArrayOutputStream
@@ -33,6 +31,7 @@ import kotlin.io.encoding.Base64
  * @property data 图标原始字节数据。
  * @property type 图标类型，取值见 [TYPE_BITMAP]、[TYPE_SVG]。
  * @property colorful 是否为彩色图标；中心服务可据此决定是否应用着色。
+ * @since 0.1.80
  */
 @Serializable
 @Parcelize

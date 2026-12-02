@@ -1,7 +1,6 @@
 import type { TrueSheet } from '@lodev09/react-native-true-sheet'
 import dayjs from 'dayjs'
 import { eq } from 'drizzle-orm'
-import { useLiveQuery } from 'drizzle-orm/expo-sqlite'
 import { Image } from 'expo-image'
 import { useRouter } from 'expo-router'
 import { useEffect, useRef } from 'react'
@@ -26,7 +25,9 @@ import useSkinForegroundColor from '@/hooks/theme/useSkinForegroundColor'
 import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
 import db from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
+import { useLiveQuery } from '@/lib/db/useLiveQuery'
 import { markPerfInteractive } from '@/lib/performance'
+import { useYearInReviewAvailability } from '@/lib/yearInReview/availability'
 
 function MyPageContent() {
 	const { colors } = useTheme()
@@ -36,9 +37,11 @@ function MyPageContent() {
 	const haveTrack = useCurrentTrack()
 	const hideStarPrompt = useAppStore((state) => state.settings.hideStarPrompt)
 	const openModal = useModalStore((state) => state.open)
+	const yearInReview = useYearInReviewAvailability()
 	const syncFailuresSheetRef = useRef<TrueSheet>(null)
 
 	const { data: syncFailures } = useLiveQuery(
+		schema.playlistSyncQueue,
 		db
 			.select({ id: schema.playlistSyncQueue.id })
 			.from(schema.playlistSyncQueue)
@@ -291,6 +294,20 @@ function MyPageContent() {
 									)
 								}
 							/>
+							{yearInReview.open && (
+								<List.Item
+									testID='my-year-in-review'
+									title={`${yearInReview.year} 年度听歌报告`}
+									left={(props) => (
+										<List.Icon
+											{...props}
+											icon='party-popper'
+										/>
+									)}
+									right={chevron}
+									onPress={() => router.navigate('/year-in-review')}
+								/>
+							)}
 							<List.Item
 								testID='my-on-this-day'
 								title='那月今日'
@@ -365,7 +382,7 @@ const styles = StyleSheet.create({
 
 export default function MyPage() {
 	return (
-		<NativeTabPage>
+		<NativeTabPage name='(tabs)/my'>
 			<MyPageContent />
 		</NativeTabPage>
 	)
