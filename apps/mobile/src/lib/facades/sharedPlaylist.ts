@@ -9,7 +9,6 @@
  *   - unsubscribeFromPlaylist 解除订阅/断开共享连接
  */
 import { and, eq, inArray, sql } from 'drizzle-orm'
-import type { ExpoSQLiteDatabase } from 'drizzle-orm/expo-sqlite'
 import { ResultAsync } from 'neverthrow'
 
 import {
@@ -17,7 +16,10 @@ import {
 	clearSharedPlaylistMembers,
 } from '@/hooks/stores/useSharedPlaylistMembersStore'
 import { api as bbplayerApiClient } from '@/lib/api/bbplayer/client'
-import defaultDb from '@/lib/db/db'
+import defaultDb, {
+	type AppDatabase,
+	type DatabaseConnection,
+} from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
 import { FacadeError, createFacadeError } from '@/lib/errors/facade'
 import { createValidationError } from '@/lib/errors/service'
@@ -34,8 +36,6 @@ import {
 	type TrackService,
 } from '@/lib/services/trackService'
 import log from '@/utils/log'
-
-type Tx = Parameters<Parameters<typeof defaultDb.transaction>[0]>[0]
 
 const logger = log.extend('SharedPlaylistFacade')
 
@@ -70,7 +70,7 @@ export interface SharedPlaylistPreview {
 
 export class SharedPlaylistFacade {
 	constructor(
-		private readonly db: ExpoSQLiteDatabase<typeof schema>,
+		private readonly db: AppDatabase,
 		private readonly playlistService: PlaylistService,
 		private readonly trackService: TrackService,
 		private readonly artistService: ArtistService,
@@ -854,7 +854,7 @@ export class SharedPlaylistFacade {
 			>
 			server_time?: number
 		},
-		conn: Tx,
+		conn: DatabaseConnection,
 		services: {
 			playlistService: PlaylistService
 			trackService: TrackService

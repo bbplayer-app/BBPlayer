@@ -1,9 +1,8 @@
-import type { ExpoSQLiteDatabase } from 'drizzle-orm/expo-sqlite'
 import { err, errAsync, okAsync, Result, ResultAsync } from 'neverthrow'
 
 import type { bilibiliApi as BilibiliApiService } from '@/lib/api/bilibili/api'
 import { av2bv, bv2av } from '@/lib/api/bilibili/utils'
-import type * as schema from '@/lib/db/schema'
+import type { AppDatabase } from '@/lib/db/db'
 import type { DatabaseError, ServiceError } from '@/lib/errors'
 import type { FacadeError } from '@/lib/errors/facade'
 import {
@@ -33,7 +32,7 @@ export class SyncBilibiliPlaylistFacade {
 		private readonly bilibiliApi: typeof BilibiliApiService,
 		private readonly playlistService: PlaylistService,
 		private readonly artistService: ArtistService,
-		private readonly db: ExpoSQLiteDatabase<typeof schema>,
+		private readonly db: AppDatabase,
 	) {}
 
 	/**
@@ -391,13 +390,11 @@ export class SyncBilibiliPlaylistFacade {
 				})
 
 				return ResultAsync.fromPromise(
-					this.db.transaction(async () => {
-						const playlistSvc = this.playlistService
-							.withTrace(span)
-							.withDB(this.db)
+					this.db.transaction(async (tx) => {
+						const playlistSvc = this.playlistService.withTrace(span).withDB(tx)
 
-						const trackSvc = this.trackService.withTrace(span).withDB(this.db)
-						const artistSvc = this.artistService.withTrace(span).withDB(this.db)
+						const trackSvc = this.trackService.withTrace(span).withDB(tx)
+						const artistSvc = this.artistService.withTrace(span).withDB(tx)
 
 						const playlistAuthor = await artistSvc.findOrCreateArtist({
 							name: data.owner.name,

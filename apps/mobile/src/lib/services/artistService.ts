@@ -1,8 +1,7 @@
-import { and, eq, or } from 'drizzle-orm'
-import { type ExpoSQLiteDatabase } from 'drizzle-orm/expo-sqlite'
+import { eq } from 'drizzle-orm'
 import { ResultAsync, errAsync, okAsync } from 'neverthrow'
 
-import defaultDb from '@/lib/db/db'
+import defaultDb, { type DatabaseConnection } from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
 import { ServiceError } from '@/lib/errors'
 import {
@@ -20,13 +19,9 @@ import type {
 import type { TrackService } from './trackService'
 import { trackService as trackServiceInstance } from './trackService'
 
-type Tx = Parameters<Parameters<typeof defaultDb.transaction>[0]>[0]
-
-type DBLike = ExpoSQLiteDatabase<typeof schema> | Tx
-
 export class ArtistService {
 	constructor(
-		private readonly db: DBLike,
+		private readonly db: DatabaseConnection,
 		private readonly trackService: TrackService,
 		private readonly traceParent?: TraceParent,
 	) {}
@@ -36,7 +31,7 @@ export class ArtistService {
 	 * @param conn - 新的数据库连接或事务。
 	 * @returns 一个新的实例。
 	 */
-	public withDB(conn: DBLike) {
+	public withDB(conn: DatabaseConnection) {
 		return new ArtistService(
 			conn,
 			this.trackService.withDB(conn),
@@ -112,10 +107,7 @@ export class ArtistService {
 					dbSpan('SELECT', 'artists', 'artist'),
 					() =>
 						this.db.query.artists.findFirst({
-							where: and(
-								eq(schema.artists.source, source),
-								eq(schema.artists.remoteId, remoteId),
-							),
+							where: { source, remoteId },
 						}),
 				)
 
@@ -170,7 +162,7 @@ export class ArtistService {
 					dbSpan('SELECT', 'artists', 'artist.exist'),
 					() =>
 						this.db.query.artists.findFirst({
-							where: eq(schema.artists.id, artistId),
+							where: { id: artistId },
 							columns: { id: true },
 						}),
 				)
@@ -221,7 +213,7 @@ export class ArtistService {
 					dbSpan('SELECT', 'artists', 'artist.exist'),
 					() =>
 						this.db.query.artists.findFirst({
-							where: eq(schema.artists.id, artistId),
+							where: { id: artistId },
 							columns: { id: true },
 						}),
 				)
@@ -262,7 +254,7 @@ export class ArtistService {
 		return ResultAsync.fromPromise(
 			traceSpan(this.traceParent, dbSpan('SELECT', 'tracks', 'tracks'), () =>
 				this.db.query.tracks.findMany({
-					where: eq(schema.tracks.artistId, artistId),
+					where: { artistId: artistId },
 					with: {
 						artist: true,
 						bilibiliMetadata: true,
@@ -325,7 +317,7 @@ export class ArtistService {
 		return ResultAsync.fromPromise(
 			traceSpan(this.traceParent, dbSpan('SELECT', 'artists', 'artist'), () =>
 				this.db.query.artists.findFirst({
-					where: eq(schema.artists.id, artistId),
+					where: { id: artistId },
 				}),
 			),
 			(e) =>
@@ -386,19 +378,17 @@ export class ArtistService {
 					)
 				}
 
-				const findConditions = payloads.map((p) =>
-					and(
-						eq(schema.artists.source, p.source),
-						eq(schema.artists.remoteId, p.remoteId!),
-					),
-				)
+				const findConditions = payloads.map((p) => ({
+					source: p.source,
+					remoteId: p.remoteId!,
+				}))
 
 				const allArtists = await traceSpan(
 					this.traceParent,
 					dbSpan('SELECT', 'artists', 'many.artists'),
 					() =>
 						this.db.query.artists.findMany({
-							where: or(...findConditions),
+							where: { OR: findConditions },
 						}),
 				)
 

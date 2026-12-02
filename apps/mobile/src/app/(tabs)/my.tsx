@@ -1,7 +1,6 @@
 import type { TrueSheet } from '@lodev09/react-native-true-sheet'
 import dayjs from 'dayjs'
 import { eq } from 'drizzle-orm'
-import { useLiveQuery } from 'drizzle-orm/expo-sqlite'
 import { Image } from 'expo-image'
 import { useRouter } from 'expo-router'
 import { useEffect, useRef } from 'react'
@@ -26,6 +25,7 @@ import useSkinForegroundColor from '@/hooks/theme/useSkinForegroundColor'
 import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
 import db from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
+import { useLiveQuery } from '@/lib/db/useLiveQuery'
 import { markPerfInteractive } from '@/lib/performance'
 import { useYearInReviewAvailability } from '@/lib/yearInReview/availability'
 
@@ -41,6 +41,7 @@ function MyPageContent() {
 	const syncFailuresSheetRef = useRef<TrueSheet>(null)
 
 	const { data: syncFailures } = useLiveQuery(
+		schema.playlistSyncQueue,
 		db
 			.select({ id: schema.playlistSyncQueue.id })
 			.from(schema.playlistSyncQueue)

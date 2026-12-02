@@ -2,7 +2,6 @@ import { DownloadState, Orpheus } from '@bbplayer/orpheus'
 import { Icon } from '@expo/ui'
 import type { TrueSheet } from '@lodev09/react-native-true-sheet'
 import { and, eq } from 'drizzle-orm'
-import { useLiveQuery } from 'drizzle-orm/expo-sqlite'
 import { useImage } from 'expo-image'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import {
@@ -77,6 +76,7 @@ import { usePlaylistBackgroundColor } from '@/hooks/ui/usePlaylistBackgroundColo
 import { useIsActuallyOffline } from '@/hooks/utils/useIsActuallyOffline'
 import db from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
+import { useLiveQuery } from '@/lib/db/useLiveQuery'
 import { CustomError } from '@/lib/errors'
 import { playlistService } from '@/lib/services/playlistService'
 import type { Track } from '@/types/core/media'
@@ -951,6 +951,7 @@ function LocalPlaylistContent({
 	])
 
 	const { data: syncFailures } = useLiveQuery(
+		schema.playlistSyncQueue,
 		db
 			.select({ id: schema.playlistSyncQueue.id })
 			.from(schema.playlistSyncQueue)
@@ -961,6 +962,7 @@ function LocalPlaylistContent({
 				),
 			)
 			.limit(1),
+		[playlistMetadata?.id],
 	)
 
 	const hasSyncFailures =
