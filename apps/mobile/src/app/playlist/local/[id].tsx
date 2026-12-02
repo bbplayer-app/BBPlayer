@@ -404,8 +404,36 @@ function LocalPlaylistContent({
 		? sortedAllTracks
 		: allLoadedTracks
 
-	const loadedTrackKeys = displayedSourceTracks.map((t) => t.uniqueKey)
-	const downloadStatus = useChunkedDownloadStatus(loadedTrackKeys)
+	const {
+		data: searchData,
+		isError: isSearchError,
+		error: searchError,
+	} = useSearchTracksInPlaylist(Number(id), deferredQuery, startSearch)
+
+	const sortedSearchData = useMemo(
+		() => sortTracks(searchData ?? [], effectiveSort),
+		[searchData, effectiveSort],
+	)
+
+	// 搜索结果可能包含还没分页加载的曲目。把它们追加在已加载曲目之后，
+	// 已加载部分的分块保持不变，缓存不会因为搜索失效
+	const downloadStatusKeys = (() => {
+		const keys = displayedSourceTracks.map((t) => t.uniqueKey)
+
+		if (!startSearch || !deferredQuery.trim() || !searchData?.length) {
+			return keys
+		}
+
+		const loaded = new Set(keys)
+
+		for (const track of searchData) {
+			if (!loaded.has(track.uniqueKey)) keys.push(track.uniqueKey)
+		}
+
+		return keys
+	})()
+
+	const downloadStatus = useChunkedDownloadStatus(downloadStatusKeys)
 
 	const playableOfflineKeys = (() => {
 		if (!displayedSourceTracks.length) return new Set<string>()
@@ -441,17 +469,6 @@ function LocalPlaylistContent({
 
 		return keys
 	})()
-
-	const {
-		data: searchData,
-		isError: isSearchError,
-		error: searchError,
-	} = useSearchTracksInPlaylist(Number(id), deferredQuery, startSearch)
-
-	const sortedSearchData = useMemo(
-		() => sortTracks(searchData ?? [], effectiveSort),
-		[searchData, effectiveSort],
-	)
 
 	const finalPlaylistData = (() => {
 		if (!startSearch || !deferredQuery.trim()) {

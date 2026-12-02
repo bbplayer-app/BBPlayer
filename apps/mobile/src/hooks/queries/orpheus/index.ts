@@ -42,6 +42,7 @@ export function useBatchDownloadStatus(ids: string[]) {
 	})
 }
 
+// 原生侧 id 数不超过 200 时逐个按主键查，块大小要小于这个值，避免每块都扫一遍下载表
 const DOWNLOAD_STATUS_CHUNK_SIZE = 100
 
 function mergeDownloadStatusChunks(

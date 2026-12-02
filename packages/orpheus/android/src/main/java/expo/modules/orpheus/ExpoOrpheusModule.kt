@@ -76,8 +76,12 @@ import kotlinx.serialization.json.Json
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** 查询下载状态时，id 数不超过这个值就逐个查，否则一次扫完整张下载表 */
-private const val SINGLE_LOOKUP_MAX_IDS = 8
+/**
+ * 查询下载状态时，id 数不超过这个值就逐个按主键查，否则一次扫完整张下载表。
+ * 要大于 JS 侧分块查询的块大小（100），否则下载记录很多时每个分块都会重复扫一遍全表；
+ * 只有整个歌单一次性查询（比如播放全部）才走扫表
+ */
+private const val SINGLE_LOOKUP_MAX_IDS = 200
 
 @UnstableApi
 class ExpoOrpheusModule : Module() {
