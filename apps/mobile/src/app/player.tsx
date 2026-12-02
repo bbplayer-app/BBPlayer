@@ -468,6 +468,10 @@ export default function PlayerPage() {
 					]}
 				>
 					<View
+						// pointerEvents 为 auto 时这个 View 只参与布局，会被 Fabric 拍平；切到 none 后又要建出原生 View，
+						// 子树随之重新挂到新父 View 上，频谱的 Skia 画布和原生歌词视图会因此重建（闪一下、重新定位）。
+						// 固定不拍平，打开/关闭菜单只改属性，不动层级
+						collapsable={false}
 						style={[
 							styles.innerContainer,
 							{ pointerEvents: menuVisible ? 'none' : 'auto' },
