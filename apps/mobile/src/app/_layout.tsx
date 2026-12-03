@@ -42,6 +42,7 @@ import { initializeSentry } from '@/lib/config/sentry'
 import drizzleDb from '@/lib/db/db'
 import { runAfterStartup } from '@/lib/performance'
 import { playerSideEffects } from '@/lib/player/PlayerSideEffects'
+import { purgeLegacyPlaybackCache } from '@/lib/player/purgeLegacyPlaybackCache'
 import { getLyricService } from '@/lib/services/getLyricService'
 import { registerUpdatePrefetch } from '@/lib/services/updateService'
 import {
@@ -247,6 +248,9 @@ function RootLayout() {
 
 	useEffect(() => {
 		if (isReady && migrationsSuccess) {
+			// 尽早清掉 2.8.2 留下的坏播放缓存，不等首屏结束
+			void purgeLegacyPlaybackCache()
+
 			runAfterStartup(() => {
 				reportUpdateLaunch()
 				// 恢复上次被中断的同步任务（syncing → pending），并触发同步

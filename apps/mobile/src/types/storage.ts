@@ -1,5 +1,7 @@
 export interface AppStorageSchema {
 	first_open: boolean
+	/** 升级到 2.9.0 后是否已清理过 2.8.2 留下的在线播放缓存（#425） */
+	playback_cache_purged_v2_9_0: boolean
 	startup_screen: 'home' | 'library'
 	ignore_alert_replace_playlist: boolean
 	skip_version: string
