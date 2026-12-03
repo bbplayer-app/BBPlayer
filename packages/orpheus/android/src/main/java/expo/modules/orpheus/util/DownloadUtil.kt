@@ -243,7 +243,8 @@ object DownloadUtil {
     /**
      * 重试下载时原样沿用旧请求里已经定下的 q（和 qp），不再按现在的设备能力降级：
      * 下载缓存 key 不带档位，换档会把两种流的字节拼进同一个文件。
-     * 升级前创建的下载 URI 里没有 q，那时下载的都是 high
+     * 升级前创建的下载 URI 里没有 q（见 [isLegacyDownloadRequest]），调用方应先清掉缓存，
+     * 这里按 high 补上
      */
     fun downloadRetryUriOf(url: String, previousRequestUri: Uri?): Uri {
         val uri = url.toUri()
@@ -327,6 +328,24 @@ object DownloadUtil {
         }
     }
 
+    /** 升级前写入、没有记录流标识的缓存 */
+    private const val LEGACY_STREAM_IDENTITY = "legacy"
+
+    /**
+     * 升级前创建、还没下完的下载（请求 URI 里没有 q）：那时取的流和现在不一定相同，
+     * 已下载的部分没法接着用，重试前清掉下载缓存，从头重新下载
+     */
+    fun isLegacyDownloadRequest(requestUri: Uri): Boolean =
+        isBilibiliUri(requestUri) && requestUri.getQueryParameter(AUDIO_QUALITY_QUERY_PARAM) == null
+
+    /** 清掉这首歌的下载缓存（连同记录的流标识）。调用方要保证这个下载没有在跑 */
+    fun purgeDownloadCache(context: Context, url: String) {
+        val cache = DownloadCache.getStableCache(context)
+        synchronized(streamIdentityLock) {
+            removeCachedStream(cache, downloadCacheKeyOf(url))
+        }
+    }
+
     /** 缓存元数据里记录这个 key 已缓存的字节来自哪条流 */
     private const val STREAM_IDENTITY_METADATA_KEY = "orpheus_stream"
 
@@ -380,7 +399,22 @@ object DownloadUtil {
             )
             throw StreamMismatchException(cacheKey, cached, identity)
         }
-        // 还没记过标识：新 key，或升级前写入的缓存（无从比对，只能从现在起记下）
+        // 没有标识却已经有字节：升级前写入的缓存（新写入总是先记标识再写字节）。
+        // 2.8.2 起在拿不到所请求档位的歌上取的流和现在不一定相同（如 30216 / 30232），
+        // 无从比对就只能当作不一致：不能在这里直接清，播放器可能已经按旧缓存解析了 sidx，
+        // 接着读新流会错位。交给上层清缓存后从头重新加载（#425）
+        if (cache.getCachedSpans(cacheKey).isNotEmpty()) {
+            NativeLog.warning(
+                LogTags.STREAM,
+                "stream.cache.legacy_mismatch",
+                mapOf(
+                    "stream.cache_key" to cacheKey,
+                    "stream.resolved_identity" to identity,
+                ),
+            )
+            throw StreamMismatchException(cacheKey, LEGACY_STREAM_IDENTITY, identity)
+        }
+        // 还没记过标识的新 key：从现在起记下
         cache.applyContentMetadataMutations(
             cacheKey,
             ContentMetadataMutations().set(STREAM_IDENTITY_METADATA_KEY, identity),

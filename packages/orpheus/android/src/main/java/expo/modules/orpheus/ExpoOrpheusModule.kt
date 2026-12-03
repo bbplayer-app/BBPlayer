@@ -1000,10 +1000,21 @@ class ExpoOrpheusModule : Module() {
             val context = appContext.reactContext ?: return@AsyncFunction
             // 沿用原下载的档位，否则续传会把两档的字节拼进同一个下载缓存
             // 读索引失败时不能当成「没有旧任务」去用当前音质，直接报错，旧缓存原样留着
-            val previousRequest = try {
-                DownloadUtil.getDownloadManager(context).downloadIndex.getDownload(track.id)?.request
+            val previousDownload = try {
+                DownloadUtil.getDownloadManager(context).downloadIndex.getDownload(track.id)
             } catch (e: IOException) {
                 throw CodedException("ERR_DOWNLOAD_INDEX", "读取原下载任务失败，请稍后重试", e)
+            }
+            var previousRequest = previousDownload?.request
+            // 升级前没下完的下载取的流和现在不一定相同（#425），已下的部分不能续，清掉从头下
+            if (previousDownload != null &&
+                previousRequest != null &&
+                DownloadUtil.isLegacyDownloadRequest(previousRequest.uri) &&
+                previousDownload.state != Download.STATE_DOWNLOADING &&
+                previousDownload.state != Download.STATE_COMPLETED
+            ) {
+                DownloadUtil.purgeDownloadCache(context, track.url)
+                previousRequest = null
             }
             val requestUri = if (previousRequest != null) {
                 DownloadUtil.downloadRetryUriOf(track.url, previousRequest.uri)
