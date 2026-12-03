@@ -1,5 +1,6 @@
 import { getStorageUsageAsync } from '@bbplayer/native'
 import { Orpheus } from '@bbplayer/orpheus'
+import { Platform } from 'react-native'
 
 import log from '@/utils/log'
 import { storage } from '@/utils/mmkv'
@@ -15,6 +16,10 @@ const PURGED_KEY = 'playback_cache_purged_v2_9_0'
  * 升级后清一次在线播放缓存，已下载的音乐不受影响。
  */
 export async function purgeLegacyPlaybackCache(): Promise<void> {
+	// 坏缓存只出现在 Android 的 Media3 播放缓存里。iOS 没有在线播放缓存（clearPlaybackCache 是空实现），
+	// 没有东西可清，也不该弹下面的提示
+	if (Platform.OS !== 'android') return
+
 	if (storage.getBoolean(PURGED_KEY)) return
 
 	const isFreshInstall = storage.getBoolean('first_open') ?? true
