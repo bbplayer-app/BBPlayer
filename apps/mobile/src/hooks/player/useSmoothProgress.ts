@@ -8,8 +8,10 @@ import playerProgressEmitter from '@/lib/player/progressListener'
 
 /** 比这更小的前进偏差视为噪声，不去动已经外推的时钟 */
 const FORWARD_SNAP_SECONDS = 0.05
+
 /** 原生进度最长的采样周期：iOS 用 0.5s 的周期 observer，Android 每 200ms 采样一次 */
 const MAX_NATIVE_SAMPLE_SECONDS = 0.5
+
 /** 判定回退时在采样滞后之外留的余量 */
 const BACKWARD_SEEK_MARGIN_SECONDS = 0.5
 
@@ -76,10 +78,12 @@ export default function useSmoothProgress(background = false) {
 
 				if (force) {
 					position.set(next)
+
 					return
 				}
 
 				const delta = next - position.value
+
 				// 采样滞后最多一个采样周期（按倍速缩放），比这更大的回退只可能是跳转
 				const backwardSeekThreshold =
 					MAX_NATIVE_SAMPLE_SECONDS * playbackSpeed.value +

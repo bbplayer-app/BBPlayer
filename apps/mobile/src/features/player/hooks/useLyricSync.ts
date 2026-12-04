@@ -54,6 +54,7 @@ export default function useLyricSync(
 	const handleJumpToLyric = useCallback(
 		async (index: number) => {
 			if (lyrics.length === 0) return
+
 			if (!trackId) return
 
 			if (!lyrics[index]) return
