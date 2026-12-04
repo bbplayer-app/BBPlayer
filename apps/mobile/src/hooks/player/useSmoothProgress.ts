@@ -2,6 +2,7 @@ import { Orpheus } from '@bbplayer/orpheus'
 import { useCallback, useEffect } from 'react'
 import { AppState } from 'react-native'
 import { useFrameCallback, useSharedValue } from 'react-native-reanimated'
+import { scheduleOnUI } from 'react-native-worklets'
 
 import playerProgressEmitter from '@/lib/player/progressListener'
 
@@ -39,10 +40,14 @@ export default function useSmoothProgress(background = false) {
 				}
 
 				position.set(
-					Math.min(
-						duration.value || Infinity,
-						position.value +
-							(frameInfo.timeSincePreviousFrame / 1000) * playbackSpeed.value,
+					Math.max(
+						position.value,
+						Math.min(
+							duration.value || Infinity,
+							position.value +
+								(frameInfo.timeSincePreviousFrame / 1000) *
+									playbackSpeed.value,
+						),
 					),
 				)
 			},
@@ -55,28 +60,35 @@ export default function useSmoothProgress(background = false) {
 		let syncRevision = 0
 
 		/**
-		 * 写入新的播放位置。播放中的位置只应前进：原生进度是采样值，事件送达时
-		 * 可能比按帧外推的时钟更旧（采样间隔、事件排队、位置随音频缓冲成批推进），
-		 * 直接对齐就会把已经显示的秒数往回拨（00:22 卡一下退回 00:21）。
-		 * 所以只有明确的跳转才允许回退，其余滞后一律忽略，等下一次前进时再对齐。
+		 * 写入新的播放位置。判定必须放在 UI 线程上做：从 JS 线程写 shared value 是
+		 * 异步的（Reanimated 会调度到 UI runtime），读到的值在真正落地前可能又被帧回调
+		 * 推进，于是「读、判断、写」之间会插入若干帧，一次本意是向前的对齐实际写成回退。
+		 *
+		 * 播放中的位置只应前进：原生进度是采样值，事件送达时可能比外推时钟更旧
+		 * （采样间隔、事件排队、位置随音频缓冲成批推进），直接对齐会把已经显示的秒数
+		 * 往回拨（00:22 卡一下退回 00:21）。所以只有明确的跳转才允许回退。
 		 *
 		 * @param force 强制对齐，仅供跳转、首次挂载和切歌这类必须重设基准的场景使用
 		 */
 		const applyPosition = (next: number, force = false) => {
-			if (force) {
-				position.set(next)
-				return
-			}
+			scheduleOnUI(() => {
+				'worklet'
 
-			const delta = next - position.value
-			// 采样滞后最多一个采样周期（按倍速缩放），比这更大的回退只可能是跳转
-			const backwardSeekThreshold =
-				MAX_NATIVE_SAMPLE_SECONDS * playbackSpeed.value +
-				BACKWARD_SEEK_MARGIN_SECONDS
+				if (force) {
+					position.set(next)
+					return
+				}
 
-			if (delta > FORWARD_SNAP_SECONDS || delta < -backwardSeekThreshold) {
-				position.set(next)
-			}
+				const delta = next - position.value
+				// 采样滞后最多一个采样周期（按倍速缩放），比这更大的回退只可能是跳转
+				const backwardSeekThreshold =
+					MAX_NATIVE_SAMPLE_SECONDS * playbackSpeed.value +
+					BACKWARD_SEEK_MARGIN_SECONDS
+
+				if (delta > FORWARD_SNAP_SECONDS || delta < -backwardSeekThreshold) {
+					position.set(next)
+				}
+			})
 		}
 
 		const syncState = (force = false) => {
