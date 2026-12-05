@@ -3,8 +3,6 @@ import { Chip, IconButton, Text, useTheme } from 'react-native-paper'
 
 import type { SearchHistoryItem } from './useSearchHistory'
 
-export type { SearchHistoryItem } from './useSearchHistory'
-
 interface SearchHistoryProps {
 	searchHistory?: SearchHistoryItem[]
 	onHistoryPress: (query: string) => void

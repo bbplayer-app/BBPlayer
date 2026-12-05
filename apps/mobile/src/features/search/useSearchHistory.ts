@@ -3,8 +3,8 @@ import { useMMKVObject } from 'react-native-mmkv'
 
 import { toastAndLogError } from '@/utils/error-handling'
 
-export const SEARCH_HISTORY_KEY = 'bilibili_search_history'
-export const MAX_SEARCH_HISTORY = 10
+const SEARCH_HISTORY_KEY = 'bilibili_search_history'
+const MAX_SEARCH_HISTORY = 10
 
 export interface SearchHistoryItem {
 	id: string
