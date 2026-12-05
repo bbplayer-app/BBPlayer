@@ -72,6 +72,7 @@ import expo.modules.orpheus.util.GlideBitmapLoader
 import expo.modules.orpheus.util.LoudnessStorage
 import expo.modules.orpheus.util.SleepTimeController
 import expo.modules.orpheus.util.TrackResumeStorage
+import expo.modules.orpheus.util.prepareIfIdle
 import expo.modules.orpheus.util.toMediaItem
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
@@ -408,6 +409,7 @@ class OrpheusMusicService : MediaLibraryService() {
         shuffleManager = ShuffleManager { player }
 
         floatingLyricsManager = FloatingLyricsManager(this, player)
+        floatingLyricsManager.onSkipToPrevious = { skipToPrevious() }
         floatingLyricsManager.onClearLyricsRequested = { trackId ->
             lyricEventListeners.forEach { it.onLyricCleared(trackId) }
             sendRequestClearLyricsEvent(trackId)
@@ -500,12 +502,6 @@ class OrpheusMusicService : MediaLibraryService() {
         if (currentPlayer.hasPreviousMediaItem()) {
             currentPlayer.seekToPreviousMediaItem()
             prepareIfIdle(currentPlayer)
-        }
-    }
-
-    private fun prepareIfIdle(player: Player) {
-        if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
-            player.prepare()
         }
     }
 

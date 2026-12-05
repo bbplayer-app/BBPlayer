@@ -59,6 +59,7 @@ import expo.modules.orpheus.util.GeneralStorage
 import expo.modules.orpheus.util.StoredEqualizerConfig
 import expo.modules.orpheus.util.LoudnessStorage
 import expo.modules.orpheus.util.TrackResumeStorage
+import expo.modules.orpheus.util.prepareIfIdle
 import expo.modules.orpheus.util.runExportDownloads
 import expo.modules.orpheus.util.toJsMap
 import expo.modules.orpheus.util.toMediaItem
@@ -1794,12 +1795,6 @@ class ExpoOrpheusModule : Module() {
             this.player?.removeListener(playerListener)
             this.player = servicePlayer
             servicePlayer.addListener(playerListener)
-        }
-    }
-
-    private fun prepareIfIdle(player: Player) {
-        if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
-            player.prepare()
         }
     }
 
