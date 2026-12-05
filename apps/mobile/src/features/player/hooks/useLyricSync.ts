@@ -5,7 +5,9 @@ import { AppState } from 'react-native'
 import { useAnimatedReaction, useSharedValue } from 'react-native-reanimated'
 import { scheduleOnRN } from 'react-native-worklets'
 
+import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
 import playerProgressEmitter from '@/lib/player/progressListener'
+import { seekWithinTrack } from '@/lib/player/seek'
 
 export default function useLyricSync(
 	lyrics: LyricLine[],
@@ -15,6 +17,7 @@ export default function useLyricSync(
 ) {
 	const currentLyricIndex = useSharedValue(0)
 	const isManualScrollingRef = useRef(false)
+	const trackId = useCurrentTrackId()
 
 	const manualScrollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
 		null,
@@ -52,9 +55,20 @@ export default function useLyricSync(
 		async (index: number) => {
 			if (lyrics.length === 0) return
 
+			if (!trackId) return
+
 			if (!lyrics[index]) return
+
 			const requestId = ++latestJumpRequestRef.current
-			await Orpheus.seekTo(lyrics[index].startTime / 1000 - offset)
+
+			// 走 seekWithinTrack：它会广播带 seeked 标记的进度，避免时钟把这次回退当成采样滞后
+			const target = await seekWithinTrack(
+				trackId,
+				lyrics[index].startTime / 1000 - offset,
+			)
+
+			// 等待期间切了歌，跳转没有发生，歌词界面也不能假装跳过去
+			if (target === null) return
 
 			if (latestJumpRequestRef.current !== requestId) return
 
@@ -71,7 +85,7 @@ export default function useLyricSync(
 			if (isManualScrollingRef.current || manualScrollTimeoutRef.current) return
 			scrollToIndex(index, true)
 		},
-		[lyrics, offset, enabled, scrollToIndex, currentLyricIndex],
+		[lyrics, offset, enabled, scrollToIndex, currentLyricIndex, trackId],
 	)
 
 	const findIndexForTime = useCallback(
