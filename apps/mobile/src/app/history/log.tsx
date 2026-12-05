@@ -1,6 +1,6 @@
 import { LegendList } from '@legendapp/list/react-native'
 import { useRouter } from 'expo-router'
-import { useCallback, useMemo } from 'react'
+import { useMemo } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Appbar, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -19,6 +19,8 @@ const PAGE_SIZE = 30
 const renderItem = ({ item }: { item: PlayHistoryEvent }) => (
 	<PlayHistoryListItem item={item} />
 )
+
+const keyExtractor = (item: PlayHistoryEvent) => String(item.id)
 
 export default function PlayHistoryPage() {
 	const isListReady = useScreenTransitionReady()
@@ -42,11 +44,6 @@ export default function PlayHistoryPage() {
 	)
 
 	const showSkeleton = isLoading || !isListReady
-
-	const keyExtractor = useCallback(
-		(item: PlayHistoryEvent) => String(item.id),
-		[],
-	)
 
 	const onEndReached = () => {
 		if (hasNextPage && !isFetchingNextPage) {

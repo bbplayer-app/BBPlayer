@@ -29,12 +29,12 @@ export interface PlayHistoryEvent {
 	track: Track
 }
 
-export interface PlayHistoryCursor {
+interface PlayHistoryCursor {
 	startTime: number
 	id: number
 }
 
-export interface PlayHistoryPage {
+interface PlayHistoryPage {
 	items: PlayHistoryEvent[]
 	nextCursor?: PlayHistoryCursor
 }
@@ -113,6 +113,20 @@ export const usePlayHistoryByDate = (dateStr: string) => {
 	})
 }
 
+const playHistoryQueryBase = {
+	with: {
+		track: {
+			with: {
+				artist: true,
+				bilibiliMetadata: true,
+				localMetadata: true,
+			},
+		},
+	},
+	// start_time 可能相同（同一毫秒内连续写入），用自增 id 保证严格且稳定的顺序。
+	orderBy: { startTime: 'desc', id: 'desc' },
+} as const
+
 async function fetchPlayHistoryPage(
 	limit: number,
 	cursor?: PlayHistoryCursor,
@@ -121,34 +135,15 @@ async function fetchPlayHistoryPage(
 	// 所以第一页（没有 cursor）必须完全不传 where，而不是传 undefined。
 	const rows = cursor
 		? await drizzleDb.query.playHistory.findMany({
+				...playHistoryQueryBase,
 				where: {
 					RAW: (ph, { sql: sqlFn }) =>
 						sqlFn`(${ph.startTime} < ${cursor.startTime}) OR (${ph.startTime} = ${cursor.startTime} AND ${ph.id} < ${cursor.id})`,
 				},
-				with: {
-					track: {
-						with: {
-							artist: true,
-							bilibiliMetadata: true,
-							localMetadata: true,
-						},
-					},
-				},
-				// start_time 可能相同（同一毫秒内连续写入），用自增 id 保证严格且稳定的顺序。
-				orderBy: { startTime: 'desc', id: 'desc' },
 				limit: limit + 1,
 			})
 		: await drizzleDb.query.playHistory.findMany({
-				with: {
-					track: {
-						with: {
-							artist: true,
-							bilibiliMetadata: true,
-							localMetadata: true,
-						},
-					},
-				},
-				orderBy: { startTime: 'desc', id: 'desc' },
+				...playHistoryQueryBase,
 				limit: limit + 1,
 			})
 
@@ -184,7 +179,7 @@ async function fetchPlayHistoryPage(
  * 逐笔播放历史，按播放开始时间严格倒序（同一毫秒用 id 兜底），
  * 与「按歌曲聚合」的统计页面不同，这里不会合并任何记录。
  */
-export const usePlayHistoryTimeline = (limit = 30) => {
+export const usePlayHistoryTimeline = (limit: number) => {
 	const queryKey = playHistoryKeys.timeline(limit)
 
 	return useTracedInfiniteQuery<
