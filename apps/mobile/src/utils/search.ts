@@ -269,13 +269,29 @@ export async function matchSearchStrategies(
 /**
  * 根据匹配到的策略进行导航
  * @param strategy 匹配到的策略
- * @param navigation react navigation 导航实例
+ * @param router expo-router 导航实例
+ * @param options.replace 为 true 时，普通关键词搜索会替换当前页而不是压栈，
+ * 用于在搜索结果页内直接修改关键词
  * @returns 0 表示匹配策略为 id/url 等，不需要添加到历史记录；1 表示为正常搜索，需要添加到历史记录
  */
 export function navigateWithSearchStrategy(
 	strategy: SearchStrategy,
 	router: Router,
+	options: { replace?: boolean } = {},
 ) {
+	const navigateToSearchResults = (query: string) => {
+		const href = {
+			pathname: '/playlist/remote/search-result/global/[query]',
+			params: { query },
+		} as const
+
+		if (options.replace) {
+			router.replace(href)
+		} else {
+			router.navigate(href)
+		}
+	}
+
 	switch (strategy.type) {
 		case 'BVID':
 			logger.debug('search.navigate.multi_page', {
@@ -322,10 +338,7 @@ export function navigateWithSearchStrategy(
 			logger.debug('search.navigate.results', {
 				'search.query': strategy.query,
 			})
-			router.navigate({
-				pathname: '/playlist/remote/search-result/global/[query]',
-				params: { query: strategy.query },
-			})
+			navigateToSearchResults(strategy.query)
 
 			return 1
 		case 'INVALID_URL_NO_CTYPE':
@@ -334,10 +347,7 @@ export function navigateWithSearchStrategy(
 			return 0
 		case 'B23_RESOLVE_ERROR':
 			toastAndLogError('解析 b23.tv 短链接失败', strategy.error, 'Utils.Search')
-			router.navigate({
-				pathname: '/playlist/remote/search-result/global/[query]',
-				params: { query: strategy.query },
-			})
+			navigateToSearchResults(strategy.query)
 
 			return 1
 		case 'B23_NO_BVID_ERROR':
@@ -346,10 +356,7 @@ export function navigateWithSearchStrategy(
 				new Error(strategy.resolvedUrl),
 				'Utils.Search',
 			)
-			router.navigate({
-				pathname: '/playlist/remote/search-result/global/[query]',
-				params: { query: strategy.query },
-			})
+			navigateToSearchResults(strategy.query)
 
 			return 1
 		case 'AV_PARSE_ERROR':
@@ -358,10 +365,7 @@ export function navigateWithSearchStrategy(
 				new Error(strategy.query),
 				'Utils.Search',
 			)
-			router.navigate({
-				pathname: '/playlist/remote/search-result/global/[query]',
-				params: { query: strategy.query },
-			})
+			navigateToSearchResults(strategy.query)
 
 			return 1
 	}
