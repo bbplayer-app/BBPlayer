@@ -69,24 +69,44 @@ export default function ListeningRecordSection({
 				>
 					听歌记录
 				</Text>
-				<Touchable
-					testID='listening-record-overall'
-					accessibilityRole='button'
-					onPress={() => router.navigate('/history/overall')}
-					style={styles.statisticsLink}
-				>
-					<Text
-						variant='bodyMedium'
-						style={{ color: colors.onSurfaceVariant }}
+				<View style={styles.headerLinks}>
+					<Touchable
+						testID='listening-record-history'
+						accessibilityRole='button'
+						onPress={() => router.navigate('/history/log')}
+						style={styles.statisticsLink}
 					>
-						全部统计
-					</Text>
-					<Icon
-						source='chevron-right'
-						size={20}
-						color={colors.onSurfaceVariant}
-					/>
-				</Touchable>
+						<Text
+							variant='bodyMedium'
+							style={{ color: colors.onSurfaceVariant }}
+						>
+							播放历史
+						</Text>
+						<Icon
+							source='chevron-right'
+							size={20}
+							color={colors.onSurfaceVariant}
+						/>
+					</Touchable>
+					<Touchable
+						testID='listening-record-overall'
+						accessibilityRole='button'
+						onPress={() => router.navigate('/history/overall')}
+						style={styles.statisticsLink}
+					>
+						<Text
+							variant='bodyMedium'
+							style={{ color: colors.onSurfaceVariant }}
+						>
+							全部统计
+						</Text>
+						<Icon
+							source='chevron-right'
+							size={20}
+							color={colors.onSurfaceVariant}
+						/>
+					</Touchable>
+				</View>
 			</View>
 			<View style={styles.metrics}>
 				{[
@@ -186,6 +206,7 @@ const styles = StyleSheet.create({
 		gap: 8,
 		flexWrap: 'wrap',
 	},
+	headerLinks: { flexDirection: 'row', alignItems: 'center', gap: 4 },
 	bold: { fontWeight: 'bold' },
 	statisticsLink: { flexDirection: 'row', alignItems: 'center', minHeight: 40 },
 	metrics: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },

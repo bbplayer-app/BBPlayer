@@ -1,6 +1,10 @@
+import type { InfiniteData } from '@tanstack/react-query'
 import { count, sql } from 'drizzle-orm'
 
-import { useTracedQuery } from '@/hooks/utils/useTracedQuery'
+import {
+	useTracedInfiniteQuery,
+	useTracedQuery,
+} from '@/hooks/utils/useTracedQuery'
 import drizzleDb from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
 import { trackService } from '@/lib/services/trackService'
@@ -12,6 +16,27 @@ export const playHistoryKeys = {
 	byDate: (date: string) => [...playHistoryKeys.all, 'byDate', date] as const,
 	topPlayed: (days: number, limit: number) =>
 		[...playHistoryKeys.all, 'topPlayed', days, limit] as const,
+	timeline: (limit: number) =>
+		[...playHistoryKeys.all, 'timeline', limit] as const,
+}
+
+/** 一次播放事件，保留原始順序所需的 startTime / id。 */
+export interface PlayHistoryEvent {
+	id: number
+	startTime: number
+	durationPlayed: number
+	completed: boolean
+	track: Track
+}
+
+export interface PlayHistoryCursor {
+	startTime: number
+	id: number
+}
+
+export interface PlayHistoryPage {
+	items: PlayHistoryEvent[]
+	nextCursor?: PlayHistoryCursor
 }
 
 async function fetchPlayHistoryHeatmap() {
@@ -85,6 +110,85 @@ export const usePlayHistoryByDate = (dateStr: string) => {
 		enabled: !!dateStr,
 		networkMode: 'always',
 		staleTime: 0,
+	})
+}
+
+async function fetchPlayHistoryPage(
+	limit: number,
+	cursor?: PlayHistoryCursor,
+): Promise<PlayHistoryPage> {
+	const rows = await drizzleDb.query.playHistory.findMany({
+		where: cursor
+			? {
+					RAW: (ph, { sql: sqlFn }) =>
+						sqlFn`(${ph.startTime} < ${cursor.startTime}) OR (${ph.startTime} = ${cursor.startTime} AND ${ph.id} < ${cursor.id})`,
+				}
+			: undefined,
+		with: {
+			track: {
+				with: {
+					artist: true,
+					bilibiliMetadata: true,
+					localMetadata: true,
+				},
+			},
+		},
+		// start_time 可能相同（同一毫秒内连续写入），用自增 id 保证严格且稳定的顺序。
+		orderBy: { startTime: 'desc', id: 'desc' },
+		limit: limit + 1,
+	})
+
+	const hasMore = rows.length > limit
+	const page = hasMore ? rows.slice(0, limit) : rows
+	const lastRow = page[page.length - 1]
+	const items: PlayHistoryEvent[] = []
+
+	for (const row of page) {
+		const track = trackService.formatTrack(row.track)
+
+		if (!track) continue
+
+		items.push({
+			id: row.id,
+			startTime: row.startTime,
+			durationPlayed: row.durationPlayed,
+			completed: row.completed,
+			track,
+		})
+	}
+
+	return {
+		items,
+		nextCursor:
+			hasMore && lastRow
+				? { startTime: lastRow.startTime, id: lastRow.id }
+				: undefined,
+	}
+}
+
+/**
+ * 逐笔播放历史，按播放开始时间严格倒序（同一毫秒用 id 兜底），
+ * 与「按歌曲聚合」的统计页面不同，这里不会合并任何记录。
+ */
+export const usePlayHistoryTimeline = (limit = 30) => {
+	const queryKey = playHistoryKeys.timeline(limit)
+
+	return useTracedInfiniteQuery<
+		PlayHistoryPage,
+		Error,
+		InfiniteData<PlayHistoryPage>,
+		typeof queryKey,
+		PlayHistoryCursor | undefined
+	>({
+		span: { name: 'play_history.timeline' },
+		queryKey,
+		queryFn: ({ pageParam }) => fetchPlayHistoryPage(limit, pageParam),
+		initialPageParam: undefined,
+		getNextPageParam: (lastPage) => lastPage.nextCursor,
+		networkMode: 'always',
+		staleTime: 0,
+		// 与「全部统计」一致：每次进入页面重新拉取，避免缓存住整份历史。
+		gcTime: 0,
 	})
 }
 
