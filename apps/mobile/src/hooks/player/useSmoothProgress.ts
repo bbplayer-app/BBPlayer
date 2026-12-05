@@ -57,6 +57,8 @@ export default function useSmoothProgress(background = false) {
 	useEffect(() => {
 		let disposed = false
 		let syncRevision = 0
+		// 强制对齐的请求可能被更新的普通同步取代；要求保留到下一次真正落地的同步
+		let pendingForce = false
 
 		/**
 		 * 写入新的播放位置。判定必须放在 UI 线程上做：从 JS 线程写 shared value 是
@@ -98,6 +100,8 @@ export default function useSmoothProgress(background = false) {
 		const syncState = (force = false) => {
 			syncRevision += 1
 			const revision = syncRevision
+
+			if (force) pendingForce = true
 			void Promise.all([
 				Orpheus.getPosition(),
 				Orpheus.getDuration(),
@@ -110,7 +114,8 @@ export default function useSmoothProgress(background = false) {
 					playbackSpeed.set(speed)
 					// 先写 isPlaying，applyPosition 在 UI 线程上要按最新的播放状态判断
 					isPlaying.set(playing)
-					applyPosition(pos, force)
+					applyPosition(pos, pendingForce)
+					pendingForce = false
 					duration.set(dur)
 					buffered.set(buf)
 				})

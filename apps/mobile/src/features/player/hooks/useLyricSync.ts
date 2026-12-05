@@ -58,9 +58,17 @@ export default function useLyricSync(
 			if (!trackId) return
 
 			if (!lyrics[index]) return
+
 			const requestId = ++latestJumpRequestRef.current
+
 			// 走 seekWithinTrack：它会广播带 seeked 标记的进度，避免时钟把这次回退当成采样滞后
-			await seekWithinTrack(trackId, lyrics[index].startTime / 1000 - offset)
+			const target = await seekWithinTrack(
+				trackId,
+				lyrics[index].startTime / 1000 - offset,
+			)
+
+			// 等待期间切了歌，跳转没有发生，歌词界面也不能假装跳过去
+			if (target === null) return
 
 			if (latestJumpRequestRef.current !== requestId) return
 
