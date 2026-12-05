@@ -48,7 +48,6 @@ export default function PlaybackSettingsPage() {
 	)
 
 	const openModal = useModalStore((state) => state.open)
-	const canConfigureAudioQuality = Platform.OS === 'android'
 	const audioQuality = usePreferredAudioQuality()
 	const canConfigureEqualizer = Platform.OS === 'android'
 	const equalizerEnabled = useEqualizerEnabled()
@@ -161,38 +160,36 @@ export default function PlaybackSettingsPage() {
 						/>
 					</MenuView>
 				</View>
-				{canConfigureAudioQuality && (
-					<TouchableRipple
-						testID='playback-audio-quality'
-						borderless
-						style={styles.navigationRow}
-						onPress={() => openModal('AudioQuality', { scope: 'default' })}
-					>
-						<View style={styles.navigationRowContent}>
-							<View style={styles.settingDescription}>
-								<Text>默认音质</Text>
-								<Text
-									variant='bodySmall'
-									style={{ color: colors.onSurfaceVariant }}
-								>
-									{audioQualityDescription}
-								</Text>
-							</View>
-							<View style={styles.navigationRowValue}>
-								<Text
-									variant='labelLarge'
-									numberOfLines={1}
-								>
-									{audioQualityLabel}
-								</Text>
-								<Icon
-									source='chevron-right'
-									size={20}
-								/>
-							</View>
+				<TouchableRipple
+					testID='playback-audio-quality'
+					borderless
+					style={styles.navigationRow}
+					onPress={() => openModal('AudioQuality', { scope: 'default' })}
+				>
+					<View style={styles.navigationRowContent}>
+						<View style={styles.settingDescription}>
+							<Text>默认音质</Text>
+							<Text
+								variant='bodySmall'
+								style={{ color: colors.onSurfaceVariant }}
+							>
+								{audioQualityDescription}
+							</Text>
 						</View>
-					</TouchableRipple>
-				)}
+						<View style={styles.navigationRowValue}>
+							<Text
+								variant='labelLarge'
+								numberOfLines={1}
+							>
+								{audioQualityLabel}
+							</Text>
+							<Icon
+								source='chevron-right'
+								size={20}
+							/>
+						</View>
+					</View>
+				</TouchableRipple>
 				{canConfigureEqualizer && (
 					<TouchableRipple
 						testID='playback-equalizer'
