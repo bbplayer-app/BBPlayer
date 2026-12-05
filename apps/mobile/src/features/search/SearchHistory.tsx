@@ -1,11 +1,9 @@
-import { Keyboard, ScrollView, StyleSheet, View } from 'react-native'
+import { ScrollView, StyleSheet, View } from 'react-native'
 import { Chip, IconButton, Text, useTheme } from 'react-native-paper'
 
-export interface SearchHistoryItem {
-	id: string
-	text: string
-	timestamp: number
-}
+import type { SearchHistoryItem } from './useSearchHistory'
+
+export type { SearchHistoryItem } from './useSearchHistory'
 
 interface SearchHistoryProps {
 	searchHistory?: SearchHistoryItem[]
@@ -50,17 +48,22 @@ export default function SearchHistory({
 					/>
 				)}
 			</View>
-			<View style={styles.historyChipsContainer}>
+			<View
+				style={styles.historyChipsContainer}
+				// 点击历史词只回填到搜索框，不要触发 ScrollView 的
+				// onTouchStart 收起面板，否则会被立刻 blur 掉。
+				onTouchStart={(event) => event.stopPropagation()}
+			>
 				{searchHistory && searchHistory.length > 0 ? (
 					searchHistory.map((item) => (
 						<Chip
 							testID='search-history-item'
 							key={item.id}
 							onPress={() => {
-								Keyboard.dismiss()
 								onHistoryPress(item.text)
 							}}
 							onLongPress={() => onRemoveHistoryItem?.(item.id)}
+							accessibilityHint='填入搜索框后可继续修改'
 							style={styles.chip}
 							mode='outlined'
 						>
