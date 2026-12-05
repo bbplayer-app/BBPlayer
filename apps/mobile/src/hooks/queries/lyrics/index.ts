@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import type { ResultAsync } from 'neverthrow'
+import { useMemo, useRef, useState } from 'react'
 
 import {
 	tracedQueryOptions,
@@ -27,8 +28,42 @@ type LyricSearchProvider = 'netease' | 'qqmusic' | 'kugou'
 
 const logger = log.extend('Queries.Lyrics')
 
-const logSearchFailure = (provider: LyricSearchProvider, error: Error) => {
-	logger.warning('lyrics.search.failed', { 'lyrics.provider': provider }, error)
+/**
+ * 带超时地调用一家歌词源的搜索，把 Result 转成 React Query 需要的抛错语义
+ */
+const runProviderSearch = async <T, E extends Error>(
+	provider: LyricSearchProvider,
+	signal: AbortSignal,
+	request: (signal: AbortSignal) => ResultAsync<T, E>,
+): Promise<T> => {
+	const timeout = withTimeoutSignal(signal, SEARCH_TIMEOUT_MS)
+
+	try {
+		const res = await request(timeout.signal)
+
+		if (res.isOk()) {
+			return res.value
+		}
+
+		// 超时取消的是内部 controller，React Query 的 signal 并未 abort；
+		// 这时抛超时原因，而不是 API 层包装后的通用错误。
+		if (timeout.signal.aborted && !signal.aborted) {
+			throw new Error('搜索请求超时')
+		}
+
+		// 换词/关闭弹窗导致的取消不算失败，避免日志被取消刷屏
+		if (!signal.aborted) {
+			logger.warning(
+				'lyrics.search.failed',
+				{ 'lyrics.provider': provider },
+				res.error,
+			)
+		}
+
+		throw res.error
+	} finally {
+		timeout.dispose()
+	}
 }
 
 export const useSmartFetchLyrics = (enable: boolean, track?: Track) => {
@@ -106,40 +141,12 @@ export const useManualSearchLyrics = (
 					uniqueKey,
 					`netease-${searchQuery}`,
 				),
-				queryFn: async ({ signal }) => {
-					if (!searchQuery) return []
-
-					const timeout = withTimeoutSignal(signal, SEARCH_TIMEOUT_MS)
-
-					try {
-						const res = await neteaseApi.search(
-							{
-								keywords: searchQuery,
-								limit: 20,
-							},
-							timeout.signal,
-						)
-
-						if (res.isOk()) {
-							return res.value
-						}
-
-						// 超时取消的是内部 controller，React Query 的 signal 并未 abort；
-						// 这时抛超时原因，而不是 API 层包装后的通用错误。
-						if (timeout.signal.aborted && !signal.aborted) {
-							throw new Error('搜索请求超时')
-						}
-
-						// 换词/关闭弹窗导致的取消不算失败，避免日志被取消刷屏
-						if (!signal.aborted) {
-							logSearchFailure('netease', res.error)
-						}
-
-						throw res.error
-					} finally {
-						timeout.dispose()
-					}
-				},
+				queryFn: ({ signal }) =>
+					searchQuery
+						? runProviderSearch('netease', signal, (sig) =>
+								neteaseApi.search({ keywords: searchQuery, limit: 20 }, sig),
+							)
+						: [],
 				enabled: !!searchQuery,
 				meta: { silent: true },
 				networkMode: 'always',
@@ -152,31 +159,12 @@ export const useManualSearchLyrics = (
 					attributes: { 'bbplayer.lyrics.provider': 'qq' },
 				},
 				queryKey: lyricsQueryKeys.manualSearch(uniqueKey, `qq-${searchQuery}`),
-				queryFn: async ({ signal }) => {
-					if (!searchQuery) return []
-
-					const timeout = withTimeoutSignal(signal, SEARCH_TIMEOUT_MS)
-
-					try {
-						const res = await qqMusicApi.search(searchQuery, 20, timeout.signal)
-
-						if (res.isOk()) {
-							return res.value
-						}
-
-						if (timeout.signal.aborted && !signal.aborted) {
-							throw new Error('搜索请求超时')
-						}
-
-						if (!signal.aborted) {
-							logSearchFailure('qqmusic', res.error)
-						}
-
-						throw res.error
-					} finally {
-						timeout.dispose()
-					}
-				},
+				queryFn: ({ signal }) =>
+					searchQuery
+						? runProviderSearch('qqmusic', signal, (sig) =>
+								qqMusicApi.search(searchQuery, 20, sig),
+							)
+						: [],
 				enabled: !!searchQuery,
 				meta: { silent: true },
 				networkMode: 'always',
@@ -192,31 +180,12 @@ export const useManualSearchLyrics = (
 					uniqueKey,
 					`kugou-${searchQuery}`,
 				),
-				queryFn: async ({ signal }) => {
-					if (!searchQuery) return []
-
-					const timeout = withTimeoutSignal(signal, SEARCH_TIMEOUT_MS)
-
-					try {
-						const res = await kugouApi.search(searchQuery, 20, timeout.signal)
-
-						if (res.isOk()) {
-							return res.value
-						}
-
-						if (timeout.signal.aborted && !signal.aborted) {
-							throw new Error('搜索请求超时')
-						}
-
-						if (!signal.aborted) {
-							logSearchFailure('kugou', res.error)
-						}
-
-						throw res.error
-					} finally {
-						timeout.dispose()
-					}
-				},
+				queryFn: ({ signal }) =>
+					searchQuery
+						? runProviderSearch('kugou', signal, (sig) =>
+								kugouApi.search(searchQuery, 20, sig),
+							)
+						: [],
 				enabled: !!searchQuery,
 				meta: { silent: true },
 				networkMode: 'always',
@@ -241,16 +210,6 @@ export const useManualSearchLyrics = (
 		[kugouData, neteaseData, qqData],
 	)
 
-	const triggerSearch = useCallback((rawQuery: string) => {
-		const nextQuery = rawQuery.trim()
-
-		// 空关键词或与当前关键词相同时保留现有结果：重复回车不应把列表清空。
-		if (!nextQuery || nextQuery === searchQueryRef.current) return
-
-		searchQueryRef.current = nextQuery
-		setSearchQuery(nextQuery)
-	}, [])
-
 	const retryFailed = () => {
 		// 只重试失败的来源，已成功的结果保持在列表里
 		void Promise.allSettled(
@@ -258,6 +217,23 @@ export const useManualSearchLyrics = (
 				query.isError ? [query.refetch()] : [],
 			),
 		)
+	}
+
+	const triggerSearch = (rawQuery: string) => {
+		const nextQuery = rawQuery.trim()
+
+		if (!nextQuery) return
+
+		// 与当前关键词相同时保留现有结果（重复回车不应把列表清空），
+		// 但之前失败的来源要重新请求，否则失败后再按回车毫无反应。
+		if (nextQuery === searchQueryRef.current) {
+			retryFailed()
+
+			return
+		}
+
+		searchQueryRef.current = nextQuery
+		setSearchQuery(nextQuery)
 	}
 
 	const isSearching = queries.some((q) => q.isFetching)
