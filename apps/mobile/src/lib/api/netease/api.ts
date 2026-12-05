@@ -98,7 +98,8 @@ export class NeteaseApi {
 				source: 'netease' as const,
 				duration: song.dt / 1000,
 				title: song.name,
-				artist: song.ar[0].name,
+				// 个别歌曲（如纯音乐、下架条目）可能没有 ar，不能让一首歌毁掉整批结果
+				artist: song.ar?.[0]?.name ?? '未知歌手',
 				remoteId: song.id,
 			}))
 		})
