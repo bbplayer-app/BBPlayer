@@ -35,6 +35,7 @@ export async function seekWithinTrack(
 		position: target,
 		duration,
 		buffered,
+		seeked: true,
 	})
 
 	return target
