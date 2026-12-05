@@ -702,23 +702,8 @@ class ExpoOrpheusModule : Module() {
         }
 
         AsyncFunction("skipToPrevious") Coroutine { ->
-            withPlayerOnMainThread { currentPlayer ->
-                // When in REPEAT_MODE_ONE, always allow previous - wrap around if at the beginning
-                val mediaItemCount = currentPlayer.mediaItemCount
-                if (currentPlayer.repeatMode == Player.REPEAT_MODE_ONE
-                    && mediaItemCount > 0
-                    && !currentPlayer.hasPreviousMediaItem()
-                ) {
-                    currentPlayer.seekTo(mediaItemCount - 1, C.TIME_UNSET)
-                    prepareIfIdle(currentPlayer)
-                    return@withPlayerOnMainThread
-                }
-
-                if (currentPlayer.hasPreviousMediaItem()) {
-                    currentPlayer.seekToPreviousMediaItem()
-                    prepareIfIdle(currentPlayer)
-                }
-            }
+            // 与系统媒体控制共用同一份语义，见 OrpheusMusicService.skipToPrevious()
+            withServiceAndPlayerOnMainThread { service, _ -> service.skipToPrevious() }
         }
 
         AsyncFunction("seekTo") Coroutine { seconds: Double ->

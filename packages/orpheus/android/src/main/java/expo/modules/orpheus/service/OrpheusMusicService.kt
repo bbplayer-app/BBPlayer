@@ -12,6 +12,7 @@ import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -452,7 +453,7 @@ class OrpheusMusicService : MediaLibraryService() {
             )
         }
 
-        mediaSession = MediaLibrarySession.Builder(this, player!!, callback)
+        mediaSession = MediaLibrarySession.Builder(this, SessionPlayer(player!!), callback)
             .setId("OrpheusSession")
             .setSessionActivity(contentIntent)
             .setBitmapLoader(GlideBitmapLoader(this))
@@ -473,6 +474,53 @@ class OrpheusMusicService : MediaLibraryService() {
             initializePlayer()
         }
         return player!!
+    }
+
+    /**
+     * 「上一首」的统一语义：只要队列里还有上一首，就直接切过去。
+     *
+     * Media3 的 [Player.seekToPrevious] 在播放超过 3 秒时会先回到当前曲目开头，
+     * 而 App 内的播放控制和桌面歌词按钮一直使用 [Player.seekToPreviousMediaItem]，
+     * 导致同一个「上一首」在 App 内和系统媒体控制（通知栏、锁屏、灵动岛、蓝牙/手环）里
+     * 行为不一致。这里把 App 的行为抽出来，两边共用。
+     */
+    fun skipToPrevious() {
+        val currentPlayer = player ?: return
+        val mediaItemCount = currentPlayer.mediaItemCount
+        // 单曲循环下仍然允许「上一首」：在队列开头时绕到最后一首
+        if (currentPlayer.repeatMode == Player.REPEAT_MODE_ONE
+            && mediaItemCount > 0
+            && !currentPlayer.hasPreviousMediaItem()
+        ) {
+            currentPlayer.seekTo(mediaItemCount - 1, C.TIME_UNSET)
+            prepareIfIdle(currentPlayer)
+            return
+        }
+
+        if (currentPlayer.hasPreviousMediaItem()) {
+            currentPlayer.seekToPreviousMediaItem()
+            prepareIfIdle(currentPlayer)
+        }
+    }
+
+    private fun prepareIfIdle(player: Player) {
+        if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
+            player.prepare()
+        }
+    }
+
+    /**
+     * 交给 [MediaSession] 的播放器包装。
+     *
+     * 系统媒体控制（通知栏、锁屏、ColorOS 灵动岛、蓝牙/手环按键）最终都会调用
+     * [Player.seekToPrevious]，这里统一改写成 App 内的「上一首」语义，
+     * 避免 Media3 默认的「播放超过 3 秒先回到本曲开头」。
+     */
+    @OptIn(UnstableApi::class)
+    private inner class SessionPlayer(delegate: Player) : ForwardingPlayer(delegate) {
+        override fun seekToPrevious() {
+            skipToPrevious()
+        }
     }
 
     interface AudioQualityEventListener {
