@@ -41,15 +41,12 @@ export default function useSmoothProgress(background = false) {
 					return
 				}
 
+				// 外推只会前进；超过时长时钳回时长（比如 duration 后到、比当前外推值更小）
 				position.set(
-					Math.max(
-						position.value,
-						Math.min(
-							duration.value || Infinity,
-							position.value +
-								(frameInfo.timeSincePreviousFrame / 1000) *
-									playbackSpeed.value,
-						),
+					Math.min(
+						duration.value || Infinity,
+						position.value +
+							(frameInfo.timeSincePreviousFrame / 1000) * playbackSpeed.value,
 					),
 				)
 			},
@@ -70,13 +67,16 @@ export default function useSmoothProgress(background = false) {
 		 * （采样间隔、事件排队、位置随音频缓冲成批推进），直接对齐会把已经显示的秒数
 		 * 往回拨（00:22 卡一下退回 00:21）。所以只有明确的跳转才允许回退。
 		 *
+		 * 暂停状态不做这个过滤：此时显示值不会自己前进，原生位置可以直接采信。
+		 *
 		 * @param force 强制对齐，仅供跳转、首次挂载和切歌这类必须重设基准的场景使用
 		 */
 		const applyPosition = (next: number, force = false) => {
 			scheduleOnUI(() => {
 				'worklet'
 
-				if (force) {
+				// 暂停时没有外推时钟在跑，原生位置就是准确值，直接对齐
+				if (force || !isPlaying.value) {
 					position.set(next)
 
 					return
@@ -108,10 +108,11 @@ export default function useSmoothProgress(background = false) {
 				.then(([pos, dur, buf, playing, speed]) => {
 					if (disposed || revision !== syncRevision) return
 					playbackSpeed.set(speed)
+					// 先写 isPlaying，applyPosition 在 UI 线程上要按最新的播放状态判断
+					isPlaying.set(playing)
 					applyPosition(pos, force)
 					duration.set(dur)
 					buffered.set(buf)
-					isPlaying.set(playing)
 				})
 				.catch(() => undefined)
 		}
@@ -139,7 +140,9 @@ export default function useSmoothProgress(background = false) {
 			syncState()
 		})
 
-		const trackSub = Orpheus.addListener('onTrackStarted', () => syncState(true))
+		const trackSub = Orpheus.addListener('onTrackStarted', () =>
+			syncState(true),
+		)
 
 		const speedSub = Orpheus.addListener(
 			'onPlaybackSpeedChanged',
