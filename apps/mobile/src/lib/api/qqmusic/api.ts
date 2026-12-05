@@ -1,5 +1,5 @@
 import { decode } from 'he'
-import { errAsync, ResultAsync } from 'neverthrow'
+import { errAsync, okAsync, ResultAsync } from 'neverthrow'
 import { fetch } from 'react-native-nitro-fetch'
 
 import type {
@@ -69,23 +69,26 @@ export class QQMusicApi {
 				return res.json() as Promise<QQMusicSearchResponse>
 			}),
 			(e) => new Error('Failed to search QQ Music', { cause: e }),
-		).map((res) => {
+		).andThen((res) => {
 			// 第三方接口在限流、风控或接口改版时可能返回缺字段的响应，不能直接逐层解引用
 			const list = res.req?.data?.body?.song?.list
 
 			if (!list) {
-				// 缺结构可能是限流/风控、接口改版或服务端错误，抛错让上层显示失败并允许重试，
-				// 不要当成「0 笔结果」掩盖掉。
-				throw new Error('QQ Music 搜索响应缺少 song.list')
+				// 缺结构可能是限流/风控、接口改版或服务端错误，返回错误让上层显示失败并允许重试，
+				// 不要当成「0 笔结果」掩盖掉。在 map 里 throw 会让 promise 直接 reject，
+				// 绕过 Result 的错误通道，所以这里用 andThen + errAsync。
+				return errAsync(new Error('QQ Music 搜索响应缺少 song.list'))
 			}
 
-			return list.map((song) => ({
-				source: 'qqmusic' as const,
-				duration: song.interval,
-				title: song.name,
-				artist: song.singer[0]?.name ?? 'Unknown',
-				remoteId: song.mid,
-			}))
+			return okAsync(
+				list.map((song) => ({
+					source: 'qqmusic' as const,
+					duration: song.interval,
+					title: song.name,
+					artist: song.singer?.[0]?.name ?? '未知歌手',
+					remoteId: song.mid,
+				})),
+			)
 		})
 	}
 
