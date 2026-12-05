@@ -117,26 +117,40 @@ async function fetchPlayHistoryPage(
 	limit: number,
 	cursor?: PlayHistoryCursor,
 ): Promise<PlayHistoryPage> {
-	const rows = await drizzleDb.query.playHistory.findMany({
-		where: cursor
-			? {
+	// Drizzle 1.0 rc 只要发现 where 这个 key 存在但值是 undefined 就会抛错，
+	// 所以第一页（没有 cursor）必须完全不传 where，而不是传 undefined。
+	const rows = cursor
+		? await drizzleDb.query.playHistory.findMany({
+				where: {
 					RAW: (ph, { sql: sqlFn }) =>
 						sqlFn`(${ph.startTime} < ${cursor.startTime}) OR (${ph.startTime} = ${cursor.startTime} AND ${ph.id} < ${cursor.id})`,
-				}
-			: undefined,
-		with: {
-			track: {
-				with: {
-					artist: true,
-					bilibiliMetadata: true,
-					localMetadata: true,
 				},
-			},
-		},
-		// start_time 可能相同（同一毫秒内连续写入），用自增 id 保证严格且稳定的顺序。
-		orderBy: { startTime: 'desc', id: 'desc' },
-		limit: limit + 1,
-	})
+				with: {
+					track: {
+						with: {
+							artist: true,
+							bilibiliMetadata: true,
+							localMetadata: true,
+						},
+					},
+				},
+				// start_time 可能相同（同一毫秒内连续写入），用自增 id 保证严格且稳定的顺序。
+				orderBy: { startTime: 'desc', id: 'desc' },
+				limit: limit + 1,
+			})
+		: await drizzleDb.query.playHistory.findMany({
+				with: {
+					track: {
+						with: {
+							artist: true,
+							bilibiliMetadata: true,
+							localMetadata: true,
+						},
+					},
+				},
+				orderBy: { startTime: 'desc', id: 'desc' },
+				limit: limit + 1,
+			})
 
 	const hasMore = rows.length > limit
 	const page = hasMore ? rows.slice(0, limit) : rows
