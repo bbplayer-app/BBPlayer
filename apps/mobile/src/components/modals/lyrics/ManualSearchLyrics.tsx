@@ -21,6 +21,8 @@ const SOURCE_MAP = {
 	baidu: '百度',
 }
 
+const PROVIDER_COUNT = 3
+
 const renderItem = ({
 	item,
 	extraData,
@@ -29,6 +31,7 @@ const renderItem = ({
 	{
 		isFetchingLyrics: boolean
 		handlePressItem: (item: LyricSearchResult[0]) => void
+		pendingItemKey: string | null
 	}
 >) => {
 	if (!extraData) throw new Error('Extradata 不存在')
@@ -38,6 +41,7 @@ const renderItem = ({
 			item={item}
 			onPress={extraData.handlePressItem}
 			disabled={extraData.isFetchingLyrics}
+			loading={extraData.pendingItemKey === `${item.source}:${item.remoteId}`}
 		/>
 	)
 }
@@ -46,10 +50,12 @@ const SearchItem = memo(function SearchItem({
 	item,
 	onPress,
 	disabled,
+	loading,
 }: {
 	item: LyricSearchResult[0]
 	onPress: (item: LyricSearchResult[0]) => void
 	disabled: boolean
+	loading: boolean
 }) {
 	return (
 		<TouchableRipple
@@ -59,10 +65,13 @@ const SearchItem = memo(function SearchItem({
 			disabled={disabled}
 		>
 			<View style={styles.searchItemContent}>
-				<Text variant='bodyMedium'>{item.title}</Text>
-				<Text variant='bodySmall'>{`${item.artist} - ${formatDurationToHHMMSS(
-					Math.round(item.duration),
-				)} - ${SOURCE_MAP[item.source]}`}</Text>
+				<View style={styles.searchItemText}>
+					<Text variant='bodyMedium'>{item.title}</Text>
+					<Text variant='bodySmall'>{`${item.artist} - ${formatDurationToHHMMSS(
+						Math.round(item.duration),
+					)} - ${SOURCE_MAP[item.source]}`}</Text>
+				</View>
+				{loading && <ActivityIndicator size='small' />}
 			</View>
 		</TouchableRipple>
 	)
@@ -81,10 +90,24 @@ const ManualSearchLyricsModal = ({
 	const {
 		results: searchResult,
 		search: searchIt,
-		isLoading: isSearching,
-	} = useManualSearchLyrics(uniqueKey)
+		retryFailed,
+		isSearching,
+		hasSearched,
+		isSettled,
+		submittedQuery,
+		failedProviders,
+	} = useManualSearchLyrics(uniqueKey, initialQuery)
 
-	const { mutate: fetchLyrics, isPending: isFetchingLyrics } = useFetchLyrics()
+	const {
+		mutate: fetchLyrics,
+		isPending: isFetchingLyrics,
+		variables: fetchingVariables,
+	} = useFetchLyrics()
+
+	const pendingItemKey =
+		isFetchingLyrics && fetchingVariables
+			? `${fetchingVariables.item.source}:${fetchingVariables.item.remoteId}`
+			: null
 
 	const handlePressItem = useCallback(
 		(item: LyricSearchResult[0]) => {
@@ -100,36 +123,32 @@ const ManualSearchLyricsModal = ({
 	)
 
 	const extraData = useMemo(
-		() => ({ isFetchingLyrics, handlePressItem }),
-		[handlePressItem, isFetchingLyrics],
+		() => ({ isFetchingLyrics, handlePressItem, pendingItemKey }),
+		[handlePressItem, isFetchingLyrics, pendingItemKey],
 	)
 
 	const keyExtractor = useCallback(
-		(item: LyricSearchResult[0]) => item.remoteId.toString(),
+		(item: LyricSearchResult[0]) => `${item.source}:${item.remoteId}`,
 		[],
 	)
 
+	const failedLabels = failedProviders
+		.map((provider) => SOURCE_MAP[provider])
+		.join('、')
+
+	const allProvidersFailed = failedProviders.length === PROVIDER_COUNT
+	const hasPartialFailure = failedProviders.length > 0 && !allProvidersFailed
+
+	const failureText = allProvidersFailed
+		? '全部来源搜索失败'
+		: `${failedLabels} 搜索失败`
+
 	const renderContent = () => {
-		if (!searchResult) {
-			return (
-				<View style={styles.centerContainer}>
-					<Text style={styles.centerText}>请修改搜索关键词并回车搜索</Text>
-				</View>
-			)
-		}
-
-		// When loading initially (no results yet)
-		if (isSearching && searchResult.length === 0) {
-			return (
-				<View style={styles.centerContainer}>
-					<ActivityIndicator size={'large'} />
-				</View>
-			)
-		}
-
 		if (searchResult.length > 0) {
 			return (
 				<LegendList
+					// 换关键词时重建列表，避免新结果插在顶部后滚动位置错乱
+					key={submittedQuery}
 					data={searchResult}
 					renderItem={renderItem}
 					keyExtractor={keyExtractor}
@@ -139,17 +158,59 @@ const ManualSearchLyricsModal = ({
 			)
 		}
 
-		// Search finished but nothing found
-		if (!isSearching && searchResult.length === 0) {
+		// 预填的关键词会在打开时自动搜索；只有关键词为空时才会走到这里
+		if (!hasSearched) {
 			return (
 				<View style={styles.centerContainer}>
-					<Text style={styles.centerText}>没有找到匹配的歌词</Text>
+					<Text style={styles.centerText}>输入歌曲名后回车搜索</Text>
 				</View>
 			)
 		}
 
-		// Fallback for edge cases
-		return null
+		// 搜索还没全部返回（含自动搜索发出请求前的首帧、重试中），不要抢先报「没找到」
+		if (!isSettled) {
+			return (
+				<View style={styles.centerContainer}>
+					<ActivityIndicator size={'large'} />
+				</View>
+			)
+		}
+
+		if (allProvidersFailed) {
+			return (
+				<View style={styles.centerContainer}>
+					<Text style={styles.centerText}>歌词搜索失败，请检查网络后重试</Text>
+					<Button
+						mode='text'
+						onPress={retryFailed}
+					>
+						重试
+					</Button>
+				</View>
+			)
+		}
+
+		return (
+			<View style={styles.centerContainer}>
+				<Text style={styles.centerText}>没有找到匹配的歌词</Text>
+				{hasPartialFailure && (
+					<Text
+						variant='bodySmall'
+						style={styles.partialFailureText}
+					>
+						{failedLabels} 搜索失败
+					</Text>
+				)}
+				{hasPartialFailure && (
+					<Button
+						mode='text'
+						onPress={retryFailed}
+					>
+						重试
+					</Button>
+				)}
+			</View>
+		)
 	}
 
 	return (
@@ -173,16 +234,30 @@ const ManualSearchLyricsModal = ({
 					onSubmitEditing={() => searchIt(query)}
 				/>
 			</Dialog.Content>
+			{searchResult.length > 0 && failedProviders.length > 0 && (
+				<View style={styles.failureBanner}>
+					<Text
+						variant='bodySmall'
+						style={styles.failureBannerText}
+					>
+						{failureText}
+					</Text>
+					<Button
+						mode='text'
+						compact
+						onPress={retryFailed}
+						disabled={isSearching}
+						loading={isSearching}
+					>
+						重试
+					</Button>
+				</View>
+			)}
 			<Dialog.ScrollArea style={styles.scrollArea}>
 				{renderContent()}
 			</Dialog.ScrollArea>
 			<Dialog.Actions>
-				<Button
-					onPress={() => close('ManualSearchLyrics')}
-					disabled={isFetchingLyrics}
-				>
-					取消
-				</Button>
+				<Button onPress={() => close('ManualSearchLyrics')}>取消</Button>
 			</Dialog.Actions>
 		</>
 	)
@@ -190,11 +265,15 @@ const ManualSearchLyricsModal = ({
 
 const styles = StyleSheet.create({
 	searchItem: {
-		flexDirection: 'column',
 		paddingVertical: 8,
 	},
 	searchItemContent: {
-		flexDirection: 'column',
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 8,
+	},
+	searchItemText: {
+		flex: 1,
 	},
 	centerContainer: {
 		flex: 1,
@@ -204,12 +283,25 @@ const styles = StyleSheet.create({
 	centerText: {
 		textAlign: 'center',
 	},
+	partialFailureText: {
+		marginTop: 4,
+		textAlign: 'center',
+		opacity: 0.7,
+	},
+	failureBanner: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		justifyContent: 'space-between',
+		paddingHorizontal: 24,
+		paddingBottom: 8,
+		gap: 8,
+	},
+	failureBannerText: {
+		flex: 1,
+		opacity: 0.7,
+	},
 	scrollArea: {
 		height: 300,
-	},
-	loadingOverlay: {
-		paddingVertical: 10,
-		alignItems: 'center',
 	},
 	dialogTitle: {
 		alignItems: 'center',
