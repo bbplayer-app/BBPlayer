@@ -176,6 +176,7 @@ export default function SearchResultsPage() {
 					key={query}
 					query={query}
 					placeholder='在收藏中搜索'
+					disabled={selectMode}
 					onSubmit={handleSearchSubmit}
 				/>
 				<TrackList

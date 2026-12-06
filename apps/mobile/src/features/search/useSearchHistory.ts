@@ -49,7 +49,7 @@ export function useSearchHistory() {
 				[
 					newItem,
 					...currentHistory.filter(
-						(item) => item.text.toLowerCase() !== lowerQuery,
+						(item) => item.text.trim().toLowerCase() !== lowerQuery,
 					),
 				].slice(0, MAX_SEARCH_HISTORY),
 			)

@@ -1,6 +1,6 @@
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { decode } from 'he'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { RefreshControl, StyleSheet, View } from 'react-native'
 import { Appbar, Text, useTheme } from 'react-native-paper'
 
@@ -93,11 +93,16 @@ export default function SearchResultsPage() {
 
 	const { addSearchHistory } = useSearchHistory()
 
+	// 只让最后一次提交生效，避免先提交但解析较慢的关键词覆盖后提交的
+	const latestSubmitIdRef = useRef(0)
+
 	const handleSearchSubmit = useCallback(
 		async (nextQuery: string) => {
 			const trimmed = nextQuery.trim()
 
 			if (!trimmed) return
+
+			const submitId = ++latestSubmitIdRef.current
 
 			if (trimmed === query) {
 				void refetch()
@@ -107,6 +112,8 @@ export default function SearchResultsPage() {
 
 			try {
 				const strategy = await matchSearchStrategies(trimmed)
+
+				if (submitId !== latestSubmitIdRef.current) return
 
 				if (
 					navigateWithSearchStrategy(strategy, router, { replace: true }) === 1
@@ -197,6 +204,7 @@ export default function SearchResultsPage() {
 				<SearchResultSearchBar
 					key={query}
 					query={query}
+					disabled={selectMode}
 					onSubmit={handleSearchSubmit}
 				/>
 				<TrackList

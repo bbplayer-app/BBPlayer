@@ -5,6 +5,11 @@ import { Searchbar, useTheme } from 'react-native-paper'
 interface SearchResultSearchBarProps {
 	query: string
 	placeholder?: string
+	/**
+	 * 多选模式下禁用：多选时 usePreventRemove 会拦截 router.replace，
+	 * 提交只会退出多选而不会真正搜索
+	 */
+	disabled?: boolean
 	onSubmit: (query: string) => void
 }
 
@@ -15,6 +20,7 @@ interface SearchResultSearchBarProps {
 export function SearchResultSearchBar({
 	query,
 	placeholder = '修改搜索关键词',
+	disabled = false,
 	onSubmit,
 }: SearchResultSearchBarProps) {
 	const { colors } = useTheme()
@@ -23,7 +29,7 @@ export function SearchResultSearchBar({
 	const submit = () => {
 		const trimmed = value.trim()
 
-		if (!trimmed) return
+		if (!trimmed || disabled) return
 		onSubmit(trimmed)
 	}
 
@@ -35,9 +41,12 @@ export function SearchResultSearchBar({
 				placeholder={placeholder}
 				value={value}
 				onChangeText={setValue}
+				editable={!disabled}
 				onSubmitEditing={submit}
 				onIconPress={submit}
-				onClearIconPress={() => setValue('')}
+				onClearIconPress={() => {
+					if (!disabled) setValue('')
+				}}
 				returnKeyType='search'
 				style={[styles.searchbar, { backgroundColor: colors.surfaceVariant }]}
 			/>
