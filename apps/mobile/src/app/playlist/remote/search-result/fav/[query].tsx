@@ -1,11 +1,12 @@
 import { useLocalSearchParams, useRouter } from 'expo-router'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { RefreshControl, StyleSheet, View } from 'react-native'
 import { Appbar, Text, useTheme } from 'react-native-paper'
 
 import { PlaylistError } from '@/features/playlist/remote/components/PlaylistError'
 import { TrackList } from '@/features/playlist/remote/components/RemoteTrackList'
 import { useTrackSelection } from '@/features/playlist/remote/hooks/useTrackSelection'
+import { SearchResultSearchBar } from '@/features/playlist/remote/search-result/components/SearchResultSearchBar'
 import { useSearchInteractions } from '@/features/playlist/remote/search-result/hooks/useSearchInteractions'
 import { PlaylistTrackListSkeleton } from '@/features/playlist/skeletons/PlaylistSkeleton'
 import {
@@ -91,6 +92,26 @@ export default function SearchResultsPage() {
 		favoriteFolderList?.at(0)?.id,
 	)
 
+	const handleSearchSubmit = useCallback(
+		(nextQuery: string) => {
+			const trimmed = nextQuery.trim()
+
+			if (!trimmed) return
+
+			if (trimmed === query) {
+				void refetch()
+
+				return
+			}
+
+			router.replace({
+				pathname: '/playlist/remote/search-result/fav/[query]',
+				params: { query: trimmed },
+			})
+		},
+		[query, refetch, router],
+	)
+
 	const tracks = useMemo(
 		() =>
 			searchData?.pages
@@ -151,8 +172,16 @@ export default function SearchResultsPage() {
 			</Appbar.Header>
 
 			<View style={styles.listContainer}>
+				<SearchResultSearchBar
+					key={query}
+					query={query}
+					placeholder='在收藏中搜索'
+					disabled={selectMode}
+					onSubmit={handleSearchSubmit}
+				/>
 				<TrackList
 					listRef={listRef}
+					style={styles.trackList}
 					tracks={tracks}
 					playTrack={playTrack}
 					trackMenuItems={trackMenuItems}
@@ -195,6 +224,9 @@ const styles = StyleSheet.create({
 		width: '100%',
 		maxWidth: MAX_WIDTH.content,
 		alignSelf: 'center',
+	},
+	trackList: {
+		flex: 1,
 	},
 	emptyListText: {
 		paddingVertical: 32,

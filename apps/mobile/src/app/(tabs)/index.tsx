@@ -17,7 +17,6 @@ import {
 	ToastAndroid,
 	View,
 } from 'react-native'
-import { useMMKVObject } from 'react-native-mmkv'
 import { Searchbar, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
@@ -25,10 +24,9 @@ import ActivityIndicator from '@/components/common/ActivityIndicator'
 import { alert } from '@/components/modals/AlertModal'
 import NativeTabPage from '@/components/NativeTabPage'
 import SkinAppbarBackground from '@/components/navigation/SkinAppbarBackground'
-import SearchHistory, {
-	type SearchHistoryItem,
-} from '@/features/search/SearchHistory'
+import SearchHistory from '@/features/search/SearchHistory'
 import SearchSuggestions from '@/features/search/SearchSuggestions'
+import { useSearchHistory } from '@/features/search/useSearchHistory'
 import { YearInReviewBanner } from '@/features/yearInReview/YearInReviewBanner'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import useSkinForegroundColor from '@/hooks/theme/useSkinForegroundColor'
@@ -41,9 +39,6 @@ import {
 	navigateWithSearchStrategy,
 } from '@/utils/search'
 
-const SEARCH_HISTORY_KEY = 'bilibili_search_history'
-const MAX_SEARCH_HISTORY = 10
-
 function SearchPageContent() {
 	const { colors } = useTheme()
 	const insets = useSafeAreaInsets()
@@ -53,8 +48,12 @@ function SearchPageContent() {
 	const [searchQuery, setSearchQuery] = useState('')
 	const deferredSearchQuery = useDeferredValue(searchQuery)
 
-	const [searchHistory, setSearchHistory] =
-		useMMKVObject<SearchHistoryItem[]>(SEARCH_HISTORY_KEY)
+	const {
+		searchHistory,
+		addSearchHistory,
+		clearSearchHistory,
+		removeSearchHistoryItem: removeSearchHistoryEntry,
+	} = useSearchHistory()
 
 	const [isLoading, setIsLoading] = useState(false)
 	const [searchFocused, setSearchFocused] = useState(false)
@@ -107,66 +106,19 @@ function SearchPageContent() {
 		void markPerfInteractive()
 	}, [])
 
-	const saveSearchHistory = useCallback(
-		(history: SearchHistoryItem[]) => {
-			try {
-				setSearchHistory(history)
-			} catch (error) {
-				toastAndLogError('保存搜索历史失败', error, 'UI.Search')
-			}
-		},
-		[setSearchHistory],
-	)
-
-	const addSearchHistory = useCallback(
-		(query: string) => {
-			if (!query.trim()) return
-
-			const newItem: SearchHistoryItem = {
-				id: `history_${Date.now()}`,
-				text: query,
-				timestamp: Date.now(),
-			}
-
-			const currentHistory = searchHistory ?? []
-
-			const existingIndex = currentHistory.findIndex(
-				(item) => item.text.toLowerCase() === query.toLowerCase(),
-			)
-
-			let newHistory: SearchHistoryItem[]
-
-			if (existingIndex !== -1) {
-				newHistory = [
-					newItem,
-					...currentHistory.filter(
-						(item) => item.text.toLowerCase() !== query.toLowerCase(),
-					),
-				]
-			} else {
-				newHistory = [newItem, ...currentHistory]
-			}
-
-			if (newHistory.length > MAX_SEARCH_HISTORY) {
-				newHistory = newHistory.slice(0, MAX_SEARCH_HISTORY)
-			}
-
-			saveSearchHistory(newHistory)
-		},
-		[searchHistory, saveSearchHistory],
-	)
-
 	const handleEnter = useCallback(
 		async (query: string) => {
-			if (!query.trim()) return
+			const trimmedQuery = query.trim()
+
+			if (!trimmedQuery) return
 			dismissPanel()
 			setIsLoading(true)
 
 			try {
-				const result = await matchSearchStrategies(query)
+				const result = await matchSearchStrategies(trimmedQuery)
 
 				if (navigateWithSearchStrategy(result, router) === 1) {
-					addSearchHistory(query)
+					addSearchHistory(trimmedQuery)
 				}
 
 				setSearchQuery('')
@@ -186,6 +138,15 @@ function SearchPageContent() {
 		[handleEnter],
 	)
 
+	// 历史记录只回填，不直接发起搜索，方便用户改错别字后再提交。
+	const handleHistoryPress = useCallback((query: string) => {
+		setSearchQuery(query)
+		setSearchFocused(true)
+		requestAnimationFrame(() => {
+			searchBarRef.current?.focus()
+		})
+	}, [])
+
 	const handleClearHistory = useCallback(() => {
 		alert(
 			'清空搜索历史？',
@@ -195,13 +156,13 @@ function SearchPageContent() {
 				{
 					text: '确定',
 					onPress: () => {
-						setSearchHistory([])
+						clearSearchHistory()
 					},
 				},
 			],
 			{ cancelable: true },
 		)
-	}, [setSearchHistory])
+	}, [clearSearchHistory])
 
 	const handleRemoveHistoryItem = useCallback(
 		(id: string) => {
@@ -216,15 +177,14 @@ function SearchPageContent() {
 					{
 						text: '确定',
 						onPress: () => {
-							const newHistory = searchHistory?.filter((h) => h.id !== id)
-							setSearchHistory(newHistory)
+							removeSearchHistoryEntry(id)
 						},
 					},
 				],
 				{ cancelable: true },
 			)
 		},
-		[searchHistory, setSearchHistory],
+		[searchHistory, removeSearchHistoryEntry],
 	)
 
 	useEffect(() => {
@@ -327,7 +287,7 @@ function SearchPageContent() {
 						<YearInReviewBanner screen='home' />
 						<SearchHistory
 							searchHistory={searchHistory}
-							onHistoryPress={handleSuggestionPress}
+							onHistoryPress={handleHistoryPress}
 							onClearHistory={handleClearHistory}
 							onRemoveHistoryItem={handleRemoveHistoryItem}
 							onDismiss={dismissPanel}
