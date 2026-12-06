@@ -66,14 +66,26 @@ export default function SearchResultsPage() {
 
 	const { selected, selectMode, toggle, enterSelectMode } = useTrackSelection()
 
+	// 只让最后一次提交生效，避免先提交但解析较慢的关键词覆盖后提交的
+	const latestSubmitIdRef = useRef(0)
+
+	// 进入多选会拦截 router.replace，作废还在解析中的提交，避免只写了历史却没跳转
+	const handleEnterSelectMode = useCallback(
+		(id: number) => {
+			latestSubmitIdRef.current++
+			enterSelectMode(id)
+		},
+		[enterSelectMode],
+	)
+
 	const selection = useMemo(
 		() => ({
 			active: selectMode,
 			selected,
 			toggle,
-			enter: enterSelectMode,
+			enter: handleEnterSelectMode,
 		}),
-		[selectMode, selected, toggle, enterSelectMode],
+		[selectMode, selected, toggle, handleEnterSelectMode],
 	)
 
 	const [refreshing, setRefreshing] = useState(false)
@@ -92,9 +104,6 @@ export default function SearchResultsPage() {
 	} = useSearchResults(query)
 
 	const { addSearchHistory } = useSearchHistory()
-
-	// 只让最后一次提交生效，避免先提交但解析较慢的关键词覆盖后提交的
-	const latestSubmitIdRef = useRef(0)
 
 	const handleSearchSubmit = useCallback(
 		async (nextQuery: string) => {
