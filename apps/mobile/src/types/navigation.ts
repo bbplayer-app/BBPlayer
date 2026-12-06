@@ -62,7 +62,7 @@ export interface ModalPropsMap {
 		shareRole?: 'owner' | 'editor' | 'subscriber' | null
 	}
 	SubscribeToSharedPlaylist: undefined
-	MergePlaylists: undefined
+	MergePlaylists: { playlistId?: number }
 	StarPrompt: undefined
 }
 
