@@ -9,7 +9,6 @@ import { useTrackSelection } from '@/features/playlist/remote/hooks/useTrackSele
 import { SearchResultSearchBar } from '@/features/playlist/remote/search-result/components/SearchResultSearchBar'
 import { useSearchInteractions } from '@/features/playlist/remote/search-result/hooks/useSearchInteractions'
 import { PlaylistTrackListSkeleton } from '@/features/playlist/skeletons/PlaylistSkeleton'
-import { useSearchHistory } from '@/features/search/useSearchHistory'
 import {
 	useGetFavoritePlaylists,
 	useInfiniteSearchFavoriteItems,
@@ -93,8 +92,6 @@ export default function SearchResultsPage() {
 		favoriteFolderList?.at(0)?.id,
 	)
 
-	const { addSearchHistory } = useSearchHistory()
-
 	const handleSearchSubmit = useCallback(
 		(nextQuery: string) => {
 			const trimmed = nextQuery.trim()
@@ -107,13 +104,12 @@ export default function SearchResultsPage() {
 				return
 			}
 
-			addSearchHistory(trimmed)
 			router.replace({
 				pathname: '/playlist/remote/search-result/fav/[query]',
 				params: { query: trimmed },
 			})
 		},
-		[addSearchHistory, query, refetch, router],
+		[query, refetch, router],
 	)
 
 	const tracks = useMemo(
