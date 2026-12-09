@@ -17,7 +17,7 @@ import kotlin.math.log10
 
 /**
  * 给智能过渡算音量包络：用一个不出声的播放器（见 [expo.modules.orpheus.mixer.AnalysisOutputProvider]）
- * 以解码速度跑一遍上一首的结尾（[Kind.TAIL]）或下一首的开头（[Kind.HEAD]），按 [BLOCK_US] 一块记下响度。
+ * 以解码速度跑一遍上一首的结尾（[Kind.TAIL]）或下一首的开头（[Kind.HEAD]），按块记下响度（结尾 [TAIL_BLOCK_US]，开头 [HEAD_BLOCK_US]，开头要量起音快慢所以更细）。
  *
  * 一次只跑一个任务，结果按歌缓存。只在主线程上使用。
  */
@@ -31,14 +31,16 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
      * 一段音频的响度包络。
      *
      * @param startUs 第一块的媒体时间
+     * @param blockUs 一块多长
      * @param db 每块的均方响度（dBFS），这一块没有数据时是 NaN
      * @param endUs 实际解码到的最后的媒体时间（结尾分析时就是这首真正的长度）
      */
-    class Envelope(val startUs: Long, val db: FloatArray, val endUs: Long) {
-        fun blockStartUs(i: Int): Long = startUs + i * BLOCK_US
+    class Envelope(val startUs: Long, val blockUs: Long, val db: FloatArray, val endUs: Long) {
+        fun blockStartUs(i: Int): Long = startUs + i * blockUs
     }
 
     private class Job(val item: MediaItem, val kind: Kind, val startUs: Long, val endUs: Long) {
+        val blockUs = if (kind == Kind.HEAD) HEAD_BLOCK_US else TAIL_BLOCK_US
         val key = Key(item.mediaId, kind)
     }
 
@@ -132,7 +134,7 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
         val job = queue.removeFirstOrNull() ?: return
         running = job
         runningStartedAt = System.nanoTime()
-        collector.begin(job.startUs, job.endUs) { handler.post { if (running === job) complete(job, ok = true) } }
+        collector.begin(job.startUs, job.endUs, job.blockUs) { handler.post { if (running === job) complete(job, ok = true) } }
         val p = player ?: playerFactory(collector).also {
             it.addListener(playerListener)
             player = it
@@ -188,17 +190,19 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
         private var active = false
         private var windowStartUs = 0L
         private var windowEndUs = 0L
+        private var blockUs = TAIL_BLOCK_US
         private var sumSq = DoubleArray(0)
         private var counts = IntArray(0)
         private var lastEndUs = C.TIME_UNSET
         private var maxEndUs = C.TIME_UNSET
         private var onReachedEnd: (() -> Unit)? = null
 
-        fun begin(startUs: Long, endUs: Long, onReachedEnd: () -> Unit) {
+        fun begin(startUs: Long, endUs: Long, blockUs: Long, onReachedEnd: () -> Unit) {
             synchronized(lock) {
                 // 多留一点余量，实际时长可能比标称的长
-                val blocks = ((endUs - startUs + TAIL_SLACK_US) / BLOCK_US).toInt()
+                val blocks = ((endUs - startUs + TAIL_SLACK_US) / blockUs).toInt()
                 active = true
+                this.blockUs = blockUs
                 windowStartUs = startUs
                 windowEndUs = endUs
                 sumSq = DoubleArray(blocks)
@@ -223,7 +227,7 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
                 val db = FloatArray(last + 1) { i ->
                     if (counts[i] == 0) Float.NaN else (10 * log10(sumSq[i] / counts[i] + 1e-12)).toFloat()
                 }
-                return Envelope(windowStartUs, db, maxEndUs)
+                return Envelope(windowStartUs, blockUs, db, maxEndUs)
             }
         }
 
@@ -241,7 +245,7 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
                 for (f in 0 until frames) {
                     val t = startUs + f * C.MICROS_PER_SECOND / sampleRate
                     if (t < windowStartUs) continue
-                    val block = ((t - windowStartUs) / BLOCK_US).toInt()
+                    val block = ((t - windowStartUs) / blockUs).toInt()
                     if (block >= sumSq.size) break
                     var power = 0.0
                     val off = base + f * frameBytes
@@ -272,8 +276,11 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
     }
 
     companion object {
-        /** 包络一块的长度 */
-        const val BLOCK_US = 50_000L
+        /** 结尾包络一块的长度 */
+        const val TAIL_BLOCK_US = 50_000L
+
+        /** 开头包络一块的长度：要分辨几十毫秒的起音 */
+        const val HEAD_BLOCK_US = 10_000L
 
         /** 结尾分析最后多长 */
         const val TAIL_WINDOW_US = 30_000_000L
