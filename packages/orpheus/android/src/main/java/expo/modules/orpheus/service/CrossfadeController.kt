@@ -18,7 +18,10 @@ import expo.modules.orpheus.util.GeneralStorage
  *
  * 主播放器始终是用户看到的那首歌（通知、歌词、队列都只跟它走）；辅助播放器只负责放上一首的尾巴：
  *
- * 1. 上一首 A 播到切点 x（时长 - 过渡时长）前几秒，辅助播放器从 x 前一点开始解码 A，它的 deck 只攒数据不出声。
+ * 0. 上一首 A 快放完时（[ANALYZE_LEAD_MS]），[TransitionAnalyzer] 分析 A 的结尾和下一首 B 的开头，
+ *    [TransitionPlanner] 据此定切点 x 和交叉长度：去掉 A 尾部的静音，交叉放在 A 自然淡出的地方，B 跳过开头的静音。
+ *    分析没赶上时按固定时长（时长 - 设置的过渡时长）。
+ * 1. A 播到切点 x 前几秒，辅助播放器从 x 前一点开始解码 A，它的 deck 只攒数据不出声。
  * 2. 主 deck 放到 x 时，混音器把 A 的声音从主 deck 按采样对齐接到辅助 deck 上（[OrpheusMixer.TransitionListener.onSpliced]）。
  * 3. 主播放器随即切到下一首 B，B 在混音器里淡入，A 在辅助 deck 上淡出，淡完后停掉辅助播放器。
  *
@@ -32,6 +35,7 @@ class CrossfadeController(
     private val mainPlayer: ExoPlayer,
     private val mixer: OrpheusMixer,
     private val auxPlayerFactory: () -> ExoPlayer,
+    private val analyzer: TransitionAnalyzer,
     /** 定时停止的时间（System.currentTimeMillis），没开时为 null */
     private val sleepTimerStopAt: () -> Long?,
 ) {
@@ -46,6 +50,9 @@ class CrossfadeController(
 
     /** 当前这首已经判断过不做过渡（或者已经做过），换歌或跳转后重新判断 */
     private var decidedFor: Any? = null
+
+    /** 当前这次过渡下一首从哪里开始放 */
+    private var nextStartMs = 0L
 
     /** 主播放器正在因为过渡切到下一首：这次切歌算自然切歌，不算用户操作 */
     var isSeekingForCrossfade = false
@@ -126,6 +133,7 @@ class CrossfadeController(
             it.release()
         }
         auxPlayer = null
+        analyzer.release()
     }
 
     private fun poll() {
@@ -139,18 +147,39 @@ class CrossfadeController(
 
         val durationMs = p.duration
         if (durationMs == C.TIME_UNSET || durationMs <= 0) return
-        val fadeMs = GeneralStorage.getCrossfadeDurationMs().toLong()
-        val cutMs = durationMs - fadeMs
+        val maxFadeMs = GeneralStorage.getCrossfadeDurationMs().toLong()
         val positionMs = p.currentPosition
+        val nextIndex = p.nextMediaItemIndex
+        val nextItem = if (nextIndex != C.INDEX_UNSET) p.getMediaItemAt(nextIndex) else null
+
+        if (positionMs >= durationMs - ANALYZE_LEAD_MS) {
+            analyzer.request(item, TransitionAnalyzer.Kind.TAIL, durationMs)
+            nextItem?.let { analyzer.request(it, TransitionAnalyzer.Kind.HEAD) }
+        }
+        val fixed = TransitionPlanner.fixed(durationMs, maxFadeMs)
+        val plan = when (analyzer.status(item.mediaId, TransitionAnalyzer.Kind.TAIL)) {
+            TransitionAnalyzer.Status.READY ->
+                analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.TAIL)
+                    ?.let { TransitionPlanner.planTail(it, durationMs, maxFadeMs) }
+                    ?: fixed
+
+            // 分析还在跑，固定切点还没到准备的时候就再等等
+            TransitionAnalyzer.Status.PENDING, TransitionAnalyzer.Status.NONE ->
+                if (positionMs < fixed.cutMs - PREPARE_LEAD_MS) return else fixed
+
+            TransitionAnalyzer.Status.FAILED -> fixed
+        }
+        val cutMs = plan.cutMs
+        val fadeMs = plan.fadeMs
         if (positionMs < cutMs - PREPARE_LEAD_MS) return
 
         decidedFor = key
         val skipReason = when {
             positionMs > cutMs - MIN_PREPARE_LEAD_MS -> "late"
-            p.nextMediaItemIndex == C.INDEX_UNSET -> "last_track"
+            nextItem == null -> "last_track"
             p.repeatMode == Player.REPEAT_MODE_ONE -> "repeat_one"
             p.playbackParameters.speed != 1f -> "speed"
-            durationMs < fadeMs * 2 + MIN_PREPARE_LEAD_MS -> "too_short"
+            cutMs < fadeMs + MIN_PREPARE_LEAD_MS -> "too_short"
             sleepTimerStopAt()?.let { it < System.currentTimeMillis() + (durationMs - positionMs) } == true ->
                 "sleep_timer"
             else -> null
@@ -205,6 +234,10 @@ class CrossfadeController(
                 "track.id" to item.mediaId,
                 "crossfade.cut_ms" to cutMs,
                 "crossfade.fade_ms" to fadeMs,
+                "crossfade.plan" to plan.source,
+                "crossfade.audio_end_ms" to plan.audioEndMs,
+                "crossfade.natural_fade_ms" to plan.naturalFadeMs,
+                "track.duration_ms" to durationMs,
                 "player.position_ms" to positionMs,
             ),
         )
@@ -218,7 +251,9 @@ class CrossfadeController(
         isSeekingForCrossfade = true
         try {
             if (next != C.INDEX_UNSET) {
-                p.seekTo(next, 0)
+                val nextId = p.getMediaItemAt(next).mediaId
+                nextStartMs = TransitionPlanner.headStartMs(analyzer.envelope(nextId, TransitionAnalyzer.Kind.HEAD))
+                p.seekTo(next, nextStartMs)
             } else {
                 // 队列在等待期间变了，没有下一首：主播放器从原位置接着放，上一首在辅助 deck 上很快淡出
                 mixer.cancelTransition(INTERRUPT_FADE_MS)
@@ -227,7 +262,7 @@ class CrossfadeController(
         } finally {
             isSeekingForCrossfade = false
         }
-        NativeLog.info(LogTags.AUDIO, "crossfade.started", mapOf("player.next_index" to next))
+        NativeLog.info(LogTags.AUDIO, "crossfade.started", mapOf("player.next_index" to next, "crossfade.next_start_ms" to nextStartMs))
     }
 
     /** 用户操作打断过渡 */
@@ -270,6 +305,9 @@ class CrossfadeController(
 
     private companion object {
         const val POLL_INTERVAL_MS = 250L
+
+        /** 离结尾多久开始分析这首的结尾和下一首的开头 */
+        const val ANALYZE_LEAD_MS = 60_000L
 
         /** 切点前多久开始准备辅助播放器 */
         const val PREPARE_LEAD_MS = 5000L

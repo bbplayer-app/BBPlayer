@@ -23,6 +23,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
+import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.OrpheusDefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -59,6 +60,8 @@ import expo.modules.orpheus.manager.StatusBarLyricsManager
 import expo.modules.orpheus.manager.SuperLyricBackend
 import expo.modules.orpheus.manager.UnifiedLyricsManager
 import expo.modules.orpheus.mixer.OrpheusMixer
+import expo.modules.orpheus.mixer.AnalysisOutputProvider
+import expo.modules.orpheus.mixer.PcmConsumer
 import expo.modules.orpheus.model.LyricsData
 import expo.modules.orpheus.model.LyricsLine
 import expo.modules.orpheus.model.TrackRecord
@@ -334,8 +337,7 @@ class OrpheusMusicService : MediaLibraryService() {
         val mixer = if (USE_MIXER) OrpheusMixer(this) else null
         this.mixer = mixer
         val renderersFactory = buildRenderersFactory(
-            mixer,
-            OrpheusMixer.DeckRole.MAIN,
+            mixer?.let { m -> { m.createDeckProvider(OrpheusMixer.DeckRole.MAIN) } },
             loudnessTracker,
             testForceMediaCodec,
             captureSpectrum = true,
@@ -417,6 +419,9 @@ class OrpheusMusicService : MediaLibraryService() {
                 mainPlayer = player!!,
                 mixer = m,
                 auxPlayerFactory = { buildAuxPlayer(m, dataSourceFactory, testForceMediaCodec) },
+                analyzer = TransitionAnalyzer { consumer ->
+                    buildAnalysisPlayer(consumer, dataSourceFactory, testForceMediaCodec)
+                },
                 sleepTimerStopAt = { sleepTimerManager?.getStopTimeMs() },
             )
         }
@@ -433,8 +438,7 @@ class OrpheusMusicService : MediaLibraryService() {
         testForceMediaCodec: Boolean,
     ): ExoPlayer {
         val renderersFactory = buildRenderersFactory(
-            mixer,
-            OrpheusMixer.DeckRole.AUX,
+            { mixer.createDeckProvider(OrpheusMixer.DeckRole.AUX) },
             LoudnessStreamTracker(),
             testForceMediaCodec,
             captureSpectrum = false,
@@ -448,13 +452,36 @@ class OrpheusMusicService : MediaLibraryService() {
     }
 
     /**
+     * 智能过渡分析上一首结尾、下一首开头用的播放器：同样的解码和音频处理，但输出不出声，
+     * 数据收下就算播完（见 AnalysisOutputProvider），所以以解码的速度跑完要分析的那一段。
+     */
+    @OptIn(UnstableApi::class)
+    private fun buildAnalysisPlayer(
+        consumer: PcmConsumer,
+        dataSourceFactory: androidx.media3.datasource.DataSource.Factory,
+        testForceMediaCodec: Boolean,
+    ): ExoPlayer {
+        val renderersFactory = buildRenderersFactory(
+            { AnalysisOutputProvider(this, consumer) },
+            LoudnessStreamTracker(),
+            testForceMediaCodec,
+            captureSpectrum = false,
+        )
+        return ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(dataSourceFactory))
+            .setAudioAttributes(MUSIC_AUDIO_ATTRIBUTES, false)
+            .setHandleAudioBecomingNoisy(false)
+            .build()
+    }
+
+    /**
      * 播放器的渲染器工厂。主播放器和 crossfade 的辅助播放器用同一套解码和音频处理，
      * 只是混音器里的角色不同，辅助播放器也不需要频谱。
      */
     @OptIn(UnstableApi::class)
     private fun buildRenderersFactory(
-        mixer: OrpheusMixer?,
-        role: OrpheusMixer.DeckRole,
+        /** 每个 sink 的 AudioOutputProvider，null 时用 sink 默认的 AudioTrack */
+        outputProviderFactory: (() -> AudioOutputProvider)?,
         loudnessTracker: LoudnessStreamTracker,
         testForceMediaCodec: Boolean,
         captureSpectrum: Boolean,
@@ -477,8 +504,8 @@ class OrpheusMusicService : MediaLibraryService() {
                     .setEnableFloatOutput(true)
                     .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
                     .setAudioProcessorChain(SpeedAudioProcessorChain())
-                if (mixer != null) {
-                    builder.setAudioOutputProvider(mixer.createDeckProvider(role))
+                if (outputProviderFactory != null) {
+                    builder.setAudioOutputProvider(outputProviderFactory())
                 }
                 val audioSink = builder.build()
                 val pcmSink = PcmProcessingAudioSink(
