@@ -57,7 +57,10 @@ export function resolveAudioQualityCardState(
 }
 
 export interface PendingSwitchTimer {
-	start: () => void
+	/** 开始计时，已在计时时不重置。delayMs 不传时用创建时的时长 */
+	start: (delayMs?: number) => void
+	/** 正在计时时换成 delayMs 从头再计；已经 settle 或超时的不再计时 */
+	restart: (delayMs?: number) => void
 	settle: () => void
 	dispose: () => void
 }
@@ -79,7 +82,7 @@ export function createPendingSwitchTimer(
 		timer = null
 	}
 
-	const start = () => {
+	const start = (overrideMs?: number) => {
 		if (disposed || timer !== null) {
 			return
 		}
@@ -90,7 +93,16 @@ export function createPendingSwitchTimer(
 			if (!disposed) {
 				onTimeout()
 			}
-		}, delayMs)
+		}, overrideMs ?? delayMs)
+	}
+
+	const restart = (overrideMs?: number) => {
+		if (disposed || timer === null) {
+			return
+		}
+
+		clear()
+		start(overrideMs)
 	}
 
 	const settle = () => {
@@ -102,5 +114,5 @@ export function createPendingSwitchTimer(
 		disposed = true
 	}
 
-	return { start, settle, dispose }
+	return { start, restart, settle, dispose }
 }
