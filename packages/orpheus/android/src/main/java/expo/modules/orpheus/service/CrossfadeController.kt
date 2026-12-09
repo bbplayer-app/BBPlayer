@@ -13,6 +13,7 @@ import expo.modules.bbplayernative.telemetry.NativeLog
 import expo.modules.orpheus.mixer.OrpheusMixer
 import expo.modules.orpheus.telemetry.LogTags
 import expo.modules.orpheus.util.GeneralStorage
+import kotlin.math.abs
 
 /**
  * 歌曲之间的淡入淡出（crossfade）。
@@ -64,6 +65,11 @@ class CrossfadeController(
     /** arm 时排在下一首的歌，过渡方式按它的开头定 */
     private var armedNextId: String? = null
 
+    /** 规划时定好的下一首起点，下一首没变时交接用它 */
+    private var plannedNextStartMs: Long? = null
+
+    /** 这次过渡里上一首在辅助播放器上要变到的倍速，1 表示不变速 */
+
     /** 主播放器正在因为过渡切到下一首：这次切歌算自然切歌，不算用户操作 */
     var isSeekingForCrossfade = false
         private set
@@ -76,6 +82,10 @@ class CrossfadeController(
     }
 
     private val mainListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (state != State.IDLE) logPlayerState("main", playbackState)
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             handler.removeCallbacks(pollRunnable)
             if (isPlaying) handler.post(pollRunnable)
@@ -126,6 +136,10 @@ class CrossfadeController(
     }
 
     private val auxListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (state != State.IDLE) logPlayerState("aux", playbackState)
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             NativeLog.warning(
                 LogTags.AUDIO,
@@ -184,6 +198,13 @@ class CrossfadeController(
             TransitionAnalyzer.Status.READY ->
                 analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.TAIL)
                     ?.let { TransitionPlanner.plan(it, durationMs, maxFadeMs, head) }
+                    ?.let {
+                        TransitionPlanner.alignBeats(
+                            it,
+                            analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.TAIL)?.beats,
+                            nextItem?.let { n -> analyzer.envelope(n.mediaId, TransitionAnalyzer.Kind.HEAD)?.beats },
+                        )
+                    }
                     ?: fixed
 
             // 分析还在跑，固定切点还没到准备的时候就再等等
@@ -242,6 +263,10 @@ class CrossfadeController(
             inOffsetUs = plan.inOffsetMs * 1000,
             inFadeUs = plan.inFadeMs * 1000,
             mainPositionUs = positionMs * 1000,
+            bassSwapUs = plan.bassSwapMs?.let { it * 1000 } ?: C.TIME_UNSET,
+            scheduleByMedia = plan.mode == TransitionPlanner.Mode.BEAT_MIX,
+            outRate = plan.auxSpeed,
+            outRateRampUs = TEMPO_RAMP_MS * 1000,
         )
         mixer.startTransition(request, listener)?.let { reason ->
             logSkipped(reason, item.mediaId)
@@ -249,6 +274,8 @@ class CrossfadeController(
         }
         state = State.ARMED
         armedNextId = nextItem?.mediaId
+        // 按分析结果定的起点（对拍时必须用这个）；没分析出开头时交接那一刻再取
+        plannedNextStartMs = if (plan.source == "analyzed" && head != null) plan.inStartMs else null
         val aux = auxPlayer ?: auxPlayerFactory().also {
             it.addListener(auxListener)
             auxPlayer = it
@@ -262,7 +289,9 @@ class CrossfadeController(
             "crossfade.armed",
             mapOf(
                 "track.id" to item.mediaId,
+                "track.title" to item.mediaMetadata.title?.toString(),
                 "crossfade.next_id" to nextItem?.mediaId,
+                "crossfade.next_title" to nextItem?.mediaMetadata?.title?.toString(),
                 "crossfade.cut_ms" to cutMs,
                 "crossfade.mode" to plan.mode.name.lowercase(),
                 "crossfade.out_hold_ms" to plan.outHoldMs,
@@ -275,9 +304,42 @@ class CrossfadeController(
                 "crossfade.head_first_second_db" to head?.firstSecondDb?.let { Math.round(it * 10) / 10f },
                 "crossfade.audio_end_ms" to plan.audioEndMs,
                 "crossfade.natural_fade_ms" to plan.naturalFadeMs,
+                "crossfade.beat_align" to (if (plan.beats != null) "aligned" else plan.beatSkip),
+                "crossfade.beat_shift_ms" to plan.beats?.shiftMs,
+                "crossfade.mix_beats" to plan.mixBeats,
+                "crossfade.tail_grid" to plan.tailGrid,
+                "crossfade.head_grid" to plan.headGrid,
+                "crossfade.tail_density_db" to plan.tailDensityDb?.let { "%.1f".format(it) },
+                "crossfade.head_density_db" to plan.headDensityDb?.let { "%.1f".format(it) },
+                "crossfade.bass_swap_ms" to plan.bassSwapMs,
+                "crossfade.aux_speed" to plan.auxSpeed.takeIf { it != 1.0 }?.let { "%.4f".format(it) },
+                "crossfade.tail_beat_ms" to plan.beats?.tailBeatMs,
+                "crossfade.head_beat_ms" to plan.beats?.headBeatMs,
                 "track.duration_ms" to durationMs,
                 "player.position_ms" to positionMs,
-            ),
+            ) + beatAttrs(item.mediaId, nextItem?.mediaId),
+        )
+    }
+
+    /** automix 前期只记日志：两首的速度、置信度和速度差（把 2 倍关系当作同一速度） */
+    private fun beatAttrs(tailId: String, nextId: String?): Map<String, Any?> {
+        val tail = analyzer.envelope(tailId, TransitionAnalyzer.Kind.TAIL)?.beats
+        val head = nextId?.let { analyzer.envelope(it, TransitionAnalyzer.Kind.HEAD)?.beats }
+        val diff = if (tail != null && head != null) {
+            listOf(0.5, 1.0, 2.0).minOf { abs(head.bpm * it / tail.bpm - 1) } * 100
+        } else {
+            null
+        }
+        return mapOf(
+            "crossfade.tail_bpm" to tail?.bpm?.let { "%.2f".format(it) },
+            "crossfade.tail_beat_confidence" to tail?.confidence?.let { "%.2f".format(it) },
+            "crossfade.tail_downbeat_confidence" to tail?.grid?.structure?.downbeatConfidence?.let { "%.2f".format(it) },
+            "crossfade.tail_phrase_confidence" to tail?.grid?.structure?.phraseConfidence?.let { "%.2f".format(it) },
+            "crossfade.head_bpm" to head?.bpm?.let { "%.2f".format(it) },
+            "crossfade.head_beat_confidence" to head?.confidence?.let { "%.2f".format(it) },
+            "crossfade.head_downbeat_confidence" to head?.grid?.structure?.downbeatConfidence?.let { "%.2f".format(it) },
+            "crossfade.head_phrase_confidence" to head?.grid?.structure?.phraseConfidence?.let { "%.2f".format(it) },
+            "crossfade.tempo_diff_pct" to diff?.let { "%.2f".format(it) },
         )
     }
 
@@ -300,8 +362,12 @@ class CrossfadeController(
         try {
             if (next != C.INDEX_UNSET) {
                 val nextId = p.getMediaItemAt(next).mediaId
-                nextStartMs = TransitionPlanner.head(analyzer.envelope(nextId, TransitionAnalyzer.Kind.HEAD))?.startMs ?: 0
-                p.seekTo(next, nextStartMs)
+                nextStartMs = plannedNextStartMs.takeIf { nextId == armedNextId }
+                    ?: TransitionPlanner.head(analyzer.envelope(nextId, TransitionAnalyzer.Kind.HEAD))?.startMs
+                    ?: 0
+                // 起点由混音器精确裁剪（精确到帧，对拍要靠它）；主播放器 seek 到前面一点，免得 seek 落点偏后
+                mixer.setIncomingStart(nextStartMs * 1000)
+                p.seekTo(next, (nextStartMs - INCOMING_PREROLL_MS).coerceAtLeast(0))
             } else {
                 // 队列在等待期间变了，没有下一首：主 deck 恢复出声接着放，上一首在辅助 deck 上很快淡出
                 mixer.cancelTransition(INTERRUPT_FADE_MS)
@@ -350,6 +416,24 @@ class CrossfadeController(
         }
     }
 
+    /** 过渡期间播放器状态变化（诊断卡顿用：缓冲会让对应的 deck 暂停） */
+    private fun logPlayerState(player: String, playbackState: Int) {
+        NativeLog.info(
+            LogTags.AUDIO,
+            "crossfade.player_state",
+            mapOf(
+                "crossfade.player" to player,
+                "crossfade.state" to when (playbackState) {
+                    Player.STATE_BUFFERING -> "buffering"
+                    Player.STATE_READY -> "ready"
+                    Player.STATE_ENDED -> "ended"
+                    else -> "idle"
+                },
+                "crossfade.phase" to state.name.lowercase(),
+            ),
+        )
+    }
+
     private fun logSkipped(reason: String, mediaId: String) {
         NativeLog.info(
             LogTags.AUDIO,
@@ -375,7 +459,16 @@ class CrossfadeController(
         /** 辅助播放器从切点前多久开始解码，给对齐留出余量 */
         const val PREROLL_MS = 1000L
 
+        /** 下一首比起点提前多少开始解码，多出来的由混音器丢掉 */
+        const val INCOMING_PREROLL_MS = 200L
+
         const val INTERRUPT_FADE_MS = 100
+
+        /**
+         * 上一首变速（混音器里重采样，速度和音高一起变）从接上起连续地变多久；
+         * 要比 [TransitionPlanner.TEMPO_RAMP_LEAD_MS] 短，下一首进来前已经稳定
+         */
+        const val TEMPO_RAMP_MS = 2500L
         const val AUX_ERROR_FADE_MS = 50
     }
 }
