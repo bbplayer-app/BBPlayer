@@ -1,6 +1,7 @@
 import { CustomError } from '@/lib/errors'
 
 import log, { flatErrorMessage } from './log'
+import { isNetworkError } from './network'
 import toast from './toast'
 
 /**
@@ -14,6 +15,25 @@ export function toastAndLogError(
 	error: unknown,
 	scope: string,
 ) {
+	if (isNetworkError(error)) {
+		// 离线 / 无联网权限：不展示底层错误细节，也不算 bug
+		toast.error(`${message}：网络连接失败`, {
+			description: '请检查网络连接，或确认应用已被允许使用网络',
+			duration: 4000,
+			// 同一时刻多个请求同时失败时只保留一个 toast
+			id: 'network-error',
+		})
+		log
+			.extend(scope)
+			.warning(
+				'ui.operation.network_error',
+				{ 'operation.message': message },
+				error,
+			)
+
+		return
+	}
+
 	if (error instanceof CustomError) {
 		toast.error(`${message} -- ${error.type}`, {
 			description: flatErrorMessage(error),

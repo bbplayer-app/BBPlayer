@@ -483,7 +483,7 @@ function RootLayout() {
 							<NavigationRailOverlay />
 						</SilentErrorBoundary>
 					)}
-					<Toaster />
+					<Toaster closeButton />
 					<SilentErrorBoundary
 						name='overlay.player_queue'
 						scope={ProjectScope.Player}
