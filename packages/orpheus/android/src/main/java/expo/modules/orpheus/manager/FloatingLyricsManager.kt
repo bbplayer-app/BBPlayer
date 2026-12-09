@@ -44,6 +44,9 @@ class FloatingLyricsManager(private val context: Context, private val player: Ex
     /** Callback invoked when the user clicks "清空歌词" in the settings panel. */
     var onClearLyricsRequested: ((trackId: String) -> Unit)? = null
 
+    /** 上一首按钮的点击回调，由 Service 注入，保证和 App 内的「上一首」语义一致。 */
+    var onSkipToPrevious: (() -> Unit)? = null
+
     private var currentLine: LyricsLine? = null
     private var currentProgressMs: Long = 0L
 
@@ -261,7 +264,10 @@ class FloatingLyricsManager(private val context: Context, private val player: Ex
 
         // Playback Row
         val controlsRow = LinearLayout(uiContext).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, 0, 0, 24) }
-        controlsRow.addView(createControlButton(R.drawable.outline_skip_previous_24) { player?.seekToPreviousMediaItem() })
+        controlsRow.addView(createControlButton(R.drawable.outline_skip_previous_24) {
+            val handler = onSkipToPrevious
+            if (handler != null) handler() else player?.seekToPreviousMediaItem()
+        })
         controlsRow.addView(View(uiContext), LinearLayout.LayoutParams(40, 1))
         playPauseButton = createControlButton(if (player?.isPlaying == true) R.drawable.outline_pause_24 else R.drawable.outline_play_arrow_24) {
             if (player?.isPlaying == true) player.pause() else player?.play()
