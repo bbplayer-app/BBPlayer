@@ -17,15 +17,14 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
-import kotlin.math.roundToInt
 
 /**
- * 在 DefaultAudioSink 之前用浮点做响度均衡和均衡器，最后过一级峰值限制器再转成 16 位。
+ * 在 DefaultAudioSink 之前用浮点做响度均衡和均衡器，最后过一级峰值限制器，以浮点交给里面的 sink。
  *
  * DefaultAudioSink 会先把浮点 PCM 截成 16 位，再交给 setAudioProcessors 里的处理器，解码出来超过满刻度的
  * 采样（AAC 很常见）在那一步就被硬截断了，均衡器提升出来的峰值也只能逐个采样削掉。所以这一层对渲染器
- * 声明可以直接接收浮点，解码器就会输出浮点；这里依次做响度增益、均衡器、限制器并转成 16 位，再交给
- * 里面的 DefaultAudioSink。倍速、去头尾静音照旧在里面做。
+ * 声明可以直接接收浮点，解码器就会输出浮点；这里依次做响度增益、均衡器、限制器，再交给里面开了浮点输出的
+ * [androidx.media3.exoplayer.audio.OrpheusDefaultAudioSink]，AudioTrack 也是浮点。倍速、裁掉编码器延迟和填充照旧在里面做。
  *
  * 三个处理器都是输入一帧输出一帧，这一层不攒数据：处理结果全部交给里面的 sink 之后才告诉渲染器这个
  * buffer 收下了。所以 seek、切歌、播到结尾时这里都不会有剩下的数据。
@@ -69,8 +68,8 @@ class PcmProcessingAudioSink(
         processorsNeedFlush = true
         configuredSinceLastBuffer = true
         val bytesPerSample = Util.getByteDepth(inputFormat.pcmEncoding)
-        val outputFormat = inputFormat.buildUpon().setPcmEncoding(C.ENCODING_PCM_16BIT).build()
-        val outputBufferSize = if (specifiedBufferSize > 0) specifiedBufferSize / bytesPerSample * 2 else 0
+        val outputFormat = inputFormat.buildUpon().setPcmEncoding(C.ENCODING_PCM_FLOAT).build()
+        val outputBufferSize = if (specifiedBufferSize > 0) specifiedBufferSize / bytesPerSample * 4 else 0
         super.configure(outputFormat, outputBufferSize, outputChannels)
     }
 
@@ -80,7 +79,7 @@ class PcmProcessingAudioSink(
             format = processor.configure(format)
             if (format == AudioProcessor.AudioFormat.NOT_SET) return false
         }
-        return format.encoding == C.ENCODING_PCM_16BIT
+        return format.encoding == C.ENCODING_PCM_FLOAT
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
@@ -159,14 +158,14 @@ class PcmProcessingAudioSink(
 }
 
 /**
- * 处理链最后一步：浮点转 16 位，转换前过一级峰值限制器。
+ * 处理链最后一步：峰值限制器，输出仍是浮点。
  *
  * 某一帧任一声道超过满刻度时，立刻把增益压到刚好不超（不做前瞻，攻击是瞬时的），之后按
  * [LIMITER_RELEASE_MS] 的时间常数慢慢放回 1。和逐个采样削波相比，这样只是短时间整体变小声，波形形状不变。
  *
  * 均衡器开启且关掉了它的“限幅器”开关时不做限制，超过满刻度的采样直接截断。
  * 峰值只看声道映射后实际播放的声道，编码器延迟帧（之后会被里面的 sink 裁掉）不参与。
- * 转 16 位时加 TPDF dither。
+ * 输出浮点不需要 dither，超出 [-1, 1] 的部分截断。
  */
 @UnstableApi
 class PcmOutputLimiter : BaseAudioProcessor() {
@@ -174,7 +173,6 @@ class PcmOutputLimiter : BaseAudioProcessor() {
     private var limiterGain = 1f
     private var releaseCoefficient = 0f
     private var frame = FloatArray(0)
-    private var ditherState = DITHER_SEED
     private var peakChannels: IntArray? = null
     private var peakChannelsForFormat = IntArray(0)
     private var framesToIgnore = 0
@@ -201,14 +199,14 @@ class PcmOutputLimiter : BaseAudioProcessor() {
         return AudioProcessor.AudioFormat(
             inputAudioFormat.sampleRate,
             inputAudioFormat.channelCount,
-            C.ENCODING_PCM_16BIT,
+            C.ENCODING_PCM_FLOAT,
         )
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val size = inputBuffer.remaining()
         if (size == 0) return
-        val output = replaceOutputBuffer(size / 2)
+        val output = replaceOutputBuffer(size)
         output.order(ByteOrder.nativeOrder())
         inputBuffer.order(ByteOrder.nativeOrder())
         val limiting = isLimiterEnabled()
@@ -231,30 +229,11 @@ class PcmOutputLimiter : BaseAudioProcessor() {
                     nextGain(peak)
                 }
             }
-            for (i in 0 until channels) {
-                val scaled = (frame[i] * gain * SHORT_SCALE + tpdfDither()).roundToInt()
-                output.putShort(scaled.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
-            }
+            for (i in 0 until channels) output.putFloat((frame[i] * gain).coerceIn(-1f, 1f))
         }
         // 不足一帧的尾巴（正常不会出现）丢掉
         inputBuffer.position(inputBuffer.limit())
         output.flip()
-    }
-
-    /**
-     * TPDF dither：两个 [0, 1) 均匀随机数相加再减 1，得到 (-1, 1) LSB 的三角分布噪声。
-     * 让重新量化的误差和信号无关，变成很轻的白噪声，而不是跟着信号走的谐波失真。
-     */
-    private fun tpdfDither(): Float = nextUniform() + nextUniform() - 1f
-
-    // xorshift32，只在播放线程用，不需要 java.util.Random 的同步
-    private fun nextUniform(): Float {
-        var x = ditherState
-        x = x xor (x shl 13)
-        x = x xor (x ushr 17)
-        x = x xor (x shl 5)
-        ditherState = x
-        return (x ushr 8) * UNIFORM_SCALE
     }
 
     private fun nextGain(peak: Float): Float {
@@ -285,11 +264,8 @@ class PcmOutputLimiter : BaseAudioProcessor() {
     }
 
     private companion object {
-        const val SHORT_SCALE = 32768f
         const val LIMITER_CEILING = 32767f / 32768f
         const val LIMITER_RELEASE_MS = 100f
         const val LIMITER_DONE = 0.9999f
-        const val DITHER_SEED = 0x2545F491
-        const val UNIFORM_SCALE = 1f / (1 shl 24)
     }
 }

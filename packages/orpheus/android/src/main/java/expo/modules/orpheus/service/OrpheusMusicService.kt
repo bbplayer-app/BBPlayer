@@ -17,7 +17,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
-import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -25,7 +24,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.OrpheusDefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
@@ -55,6 +54,7 @@ import expo.modules.orpheus.manager.LoudnessStreamTracker
 import expo.modules.orpheus.manager.LoudnessTrackingRenderer
 import expo.modules.orpheus.manager.PcmProcessingAudioSink
 import expo.modules.orpheus.manager.SpectrumCaptureAudioSink
+import expo.modules.orpheus.manager.SpeedAudioProcessorChain
 import expo.modules.orpheus.manager.StatusBarLyricsManager
 import expo.modules.orpheus.manager.SuperLyricBackend
 import expo.modules.orpheus.manager.UnifiedLyricsManager
@@ -328,12 +328,13 @@ class OrpheusMusicService : MediaLibraryService() {
             ): AudioSink? {
                 this.enableFloatOutput = enableFloatOutput
                 this.enableAudioOutputPlaybackParams = enableAudioOutputPlaybackParams
-                // 响度均衡和均衡器在 PcmProcessingAudioSink 里用浮点做，交给 DefaultAudioSink 的已经是 16 位，
-                // 所以 DefaultAudioSink 自己不需要处理器。开启 float 输出会绕过倍速，所以不要开启
-                val audioSink = DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(enableFloatOutput)
+                // 响度均衡和均衡器在 PcmProcessingAudioSink 里用浮点做，交给里面的 sink 的也是浮点，所以这里要开
+                // float 输出，否则会被转回 16 位。原版 DefaultAudioSink 开 float 输出后不做倍速，所以用打过补丁的
+                // OrpheusDefaultAudioSink，处理器链里只放做倍速的 Sonic（见 SpeedAudioProcessorChain）
+                val audioSink = OrpheusDefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(true)
                     .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
-                    .setAudioProcessors(arrayOf<AudioProcessor>())
+                    .setAudioProcessorChain(SpeedAudioProcessorChain())
                     .build()
                 val pcmSink = PcmProcessingAudioSink(
                     audioSink,
