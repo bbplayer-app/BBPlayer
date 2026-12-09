@@ -704,6 +704,541 @@ test("shuffle outlives a cleared queue") {
     check(queue.getPlaybackQueue().first?.id == queue.getCurrentTrack()?.id, "and start on the current track")
 }
 
+// MARK: - Audio quality
+
+/// What the chooser takes from a video with these streams, as "kind id", or "none" for the MP4.
+func choose(_ preference: AudioQualityPreference, aac: [Int] = [30216, 30232, 30280], hiRes: Bool = false, dolby: Bool = false,
+            unindexed: Set<Int> = []) -> String {
+    func candidate(_ id: Int) -> AudioStreamCandidate<Int> {
+        return AudioStreamCandidate(stream: id, id: id, playable: !unindexed.contains(id))
+    }
+    let choice = AudioStreamChooser.choose(preference, aac: aac.map(candidate), hiRes: hiRes ? candidate(AudioStreamId.hires) : nil,
+                                           dolby: dolby ? [candidate(AudioStreamId.dolby)] : [])
+    return choice.map { "\($0.kind.rawValue) \($0.candidate.id)" } ?? "none"
+}
+
+test("each AAC choice takes its own stream") {
+    check(choose(.low) == "normal 30216", "低 should take 64k")
+    check(choose(.standard) == "normal 30232", "标准 should take 132k")
+    check(choose(.high) == "normal 30280", "高品 should take 192k")
+}
+
+test("a missing AAC stream gives way to the best one below it, else the lowest") {
+    check(choose(.high, aac: [30216, 30232]) == "normal 30232", "高品 should settle for 132k")
+    check(choose(.standard, aac: [30216, 30280]) == "normal 30216", "a stream below comes before one above")
+    check(choose(.low, aac: [30232, 30280]) == "normal 30232", "with nothing below, the lowest")
+}
+
+test("Hi-Res and Dolby are taken only when asked for and offered") {
+    check(choose(.high, hiRes: true, dolby: true) == "normal 30280", "高品 stays with AAC")
+    check(choose(.hires, hiRes: true, dolby: true) == "hires 30251", "Hi-Res should take the FLAC stream")
+    check(choose(.dolby, hiRes: true, dolby: true) == "dolby 30250", "Dolby should take the Dolby stream")
+    check(choose(.dolby, hiRes: true) == "hires 30251", "Dolby without a Dolby stream should take Hi-Res")
+    check(choose(.hires) == "normal 30280", "Hi-Res without a FLAC stream should take 高品")
+    check(choose(.dolby) == "normal 30280", "Dolby with neither should take 高品")
+}
+
+test("a stream without an index gives way to the next choice") {
+    check(choose(.dolby, hiRes: true, dolby: true, unindexed: [30250]) == "hires 30251", "Dolby should give way to Hi-Res")
+    check(choose(.hires, hiRes: true, unindexed: [30251]) == "normal 30280", "Hi-Res should give way to 高品")
+    check(choose(.high, unindexed: [30280]) == "normal 30232", "192k should give way to 132k")
+    check(choose(.high, unindexed: [30216, 30232, 30280]) == "none", "with no playable stream it's the MP4")
+}
+
+test("the offered qualities follow the answer, not what can play") {
+    check(AudioStreamChooser.offeredQualities(aacIds: [30216, 30232, 30280], hasHiRes: true, hasDolby: false) == [.low, .standard, .high, .hires],
+          "three AAC streams and Hi-Res")
+    check(AudioStreamChooser.offeredQualities(aacIds: [30280], hasHiRes: false, hasDolby: true) == [.high, .dolby], "高品 and Dolby")
+}
+
+test("a fallback is anything short of the choice") {
+    func info(_ preference: AudioQualityPreference, _ kind: AudioQualityKind, _ id: Int? = nil) -> AudioQualityInfo {
+        return AudioQualityInfo(preferredQuality: preference, actualKind: kind, actualStreamId: id)
+    }
+    check(!info(.high, .normal, 30280).isFallback, "192k for 高品 is what was asked for")
+    check(info(.high, .normal, 30232).isFallback, "132k for 高品 is a fallback")
+    check(!info(.low, .normal, 30280).isFallback, "a better stream than asked for is not")
+    check(info(.hires, .normal, 30280).isFallback, "AAC for Hi-Res is a fallback")
+    check(info(.dolby, .hires, 30251).isFallback, "Hi-Res for Dolby is a fallback")
+    check(info(.high, .durl).isFallback, "the MP4 is a fallback")
+    check(!info(.high, .unknown).isFallback && !info(.high, .local).isFallback, "an unknown or local stream is not")
+}
+
+test("an unknown saved choice reads as 高品") {
+    check(AudioQualityPreference.normalize(nil) == .high, "nothing saved")
+    check(AudioQualityPreference.normalize("lossless") == .high, "a value this version doesn't know")
+    check(AudioQualityPreference.normalize("dolby") == .dolby, "a known value")
+}
+
+test("the panel reads a stream only once AVPlayer has accepted it") {
+    let f = makeFixture()
+    var reported: [AudioQualityInfo] = []
+    f.manager.onAudioQualityChanged = { reported.append($0) }
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    f.manager.setQueue(["A", "B"].map { track($0) }, startIndex: 0)
+    check(f.manager.getCurrentAudioQuality()?.actualKind == .unknown, "unknown while the lookup runs")
+    let segmentBase = BilibiliPlayUrlResponse.SegmentBase(initialization: "0-999", index_range: "1000-1999")
+    BilibiliApi.shared.answerStream(.success(BilibiliStream(urls: ["https://cdn0.test/A.m4s"], segmentBase: segmentBase, measuredLoudness: nil,
+                                                            kind: .hires, streamId: AudioStreamId.hires, codecs: "fLaC",
+                                                            availableQualities: [.high, .hires])))
+    pump()
+    check(f.manager.getCurrentAudioQuality()?.actualKind == .unknown, "still unknown before the item is ready")
+    check(reported.map(\.actualKind) == [.unknown], "only the track start's unknown before the item is ready")
+    f.player.becomeReady(duration: 200)
+    pump()
+    check(f.manager.getCurrentAudioQuality()?.actualKind == .hires, "Hi-Res once ready")
+    check(reported.map(\.actualKind) == [.unknown, .hires], "Hi-Res reported once, when ready")
+    GeneralStorage.shared.preferredAudioQuality = .low
+    check(f.manager.getCurrentAudioQuality()?.preferredQuality == .hires, "the playing track keeps the choice it was loaded with")
+}
+
+test("a track change tells the panel the quality is unknown until the new track is ready") {
+    let f = playingA()
+    var reported: [AudioQualityInfo] = []
+    f.manager.onAudioQualityChanged = { reported.append($0) }
+    f.manager.playNext()
+    check(reported.map(\.actualKind) == [.unknown], "A's quality must not stand for B's")
+    check(f.manager.getCurrentAudioQuality()?.actualKind == .unknown, "and reading it says the same")
+    BilibiliApi.shared.answerStream(.failure(offline))
+    pump()
+    check(reported.map(\.actualKind) == [.unknown], "a failed lookup leaves it unknown, not A's")
+    f.manager.seek(to: 0)
+    check(reported.count == 1, "nothing else reports it meanwhile")
+}
+
+test("the MP4 fallback keeps the choice the track was loaded with") {
+    GeneralStorage.shared.preferredAudioQuality = .low
+    let f = playingHlsA()
+    check(BilibiliApi.shared.streamRequestCount == 1, "A should have been looked up once")
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    f.player.failItem(offline)
+    pump()
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [false], "the MP4 should be fetched")
+    check(BilibiliApi.shared.streamRequests.map(\.quality) == [.low], "with A's own choice, not the new one")
+    answer("A")
+    f.manager.playNext()
+    check(BilibiliApi.shared.streamRequests.map(\.quality) == [.hires], "the next track should use the new choice")
+}
+
+test("a new quality choice reloads the track where playback has got to") {
+    let f = playingHlsA()
+    f.player.advance(to: 30)
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    let result = f.manager.reloadCurrentTrackForQualityChange()
+    check(result.reloaded && result.reason == "reloaded", "A should reload")
+    check(BilibiliApi.shared.streamRequests.map(\.quality) == [.hires], "with the new choice")
+    check(f.player.currentItem?.url == hlsPlaylist && f.player.rate > 0, "A should play on meanwhile")
+    f.player.calls.removeAll()
+    answerHls("A")
+    check(f.player.count("replace:\(hlsPlaylist)") == 0, "the old item should play on while the new asset loads")
+    f.player.advance(to: 33)
+    check(finishTrackLoad(hlsPlaylist), "the new asset should be loading")
+    check(f.player.calls.contains("seek:33"), "at the position reached once the new asset was ready")
+    check(f.player.rate > 0, "and keep playing")
+    check(f.events.errors.isEmpty, "a reload is not an error")
+}
+
+test("a reload that comes back after a skip is dropped") {
+    let f = playingHlsA()
+    GeneralStorage.shared.preferredAudioQuality = .low
+    _ = f.manager.reloadCurrentTrackForQualityChange()
+    f.manager.playNext()
+    answerHls("A")
+    check(AVAsset.trackLoads.isEmpty, "the dropped reload must not start loading an asset")
+    check(f.player.currentItem == nil || f.player.currentItem?.url != hlsPlaylist, "A's reload must not load over B")
+    answer("B")
+    check(f.player.currentItem?.url == mediaUrl("B"), "B should play")
+}
+
+test("a reload that comes back after a failover is dropped") {
+    let f = playingHlsA(mirrors: 1)
+    GeneralStorage.shared.preferredAudioQuality = .low
+    _ = f.manager.reloadCurrentTrackForQualityChange()
+    f.player.calls.removeAll()
+    f.player.failItem(offline)
+    pump()
+    check(f.player.count("replace:\(hlsPlaylist)") == 1, "the mirror should replace the failed item")
+    answerHls("A")
+    check(AVAsset.trackLoads.isEmpty, "the dropped reload must not start loading an asset")
+    check(f.player.count("replace:\(hlsPlaylist)") == 1, "the reload must not replace the mirror")
+}
+
+test("the spectrum turned on during a reload moves to the MP4 even if the reload fails") {
+    let f = playingHlsA()
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    _ = f.manager.reloadCurrentTrackForQualityChange()
+    setSpectrum(f, true)
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [true], "the move should wait for the reload")
+    BilibiliApi.shared.answerStream(.failure(offline))
+    pump()
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [false], "the MP4 should be fetched once the reload has failed")
+}
+
+test("the spectrum turned on during a reload moves to the MP4 when a failover drops the reload") {
+    let f = playingHlsA(mirrors: 1)
+    _ = f.manager.reloadCurrentTrackForQualityChange()
+    setSpectrum(f, true)
+    f.player.failItem(offline)
+    pump()
+    answerHls("A")
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [false], "the MP4 should be fetched for the mirror")
+}
+
+test("a lookup a failure started during a reload doesn't replace the reloaded stream") {
+    let f = playingHlsA()
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    _ = f.manager.reloadCurrentTrackForQualityChange()
+    f.player.failItem(offline)
+    pump()
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [true, false], "the reload and the MP4 fallback should both be on their way")
+    answerHls("A")
+    check(finishTrackLoad(hlsPlaylist), "the new asset should be loading")
+    check(f.player.currentItem?.url == hlsPlaylist, "the reloaded stream should be loaded")
+    answer("A")
+    check(f.player.currentItem?.url == hlsPlaylist, "the older MP4 lookup must not replace it")
+}
+
+test("a reload that lands after a failure resumes where the failure happened") {
+    let f = playingHlsA()
+    f.player.advance(to: 42)
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    _ = f.manager.reloadCurrentTrackForQualityChange()
+    f.player.failItem(offline)
+    pump()
+    f.player.calls.removeAll()
+    answerHls("A")
+    check(finishTrackLoad(hlsPlaylist), "the new asset should be loading")
+    check(f.player.calls.contains("seek:42"), "the reloaded stream should start where the failed one stopped, not from the top")
+}
+
+test("a reload that lands before the failure is handled resumes where the item failed") {
+    let f = playingHlsA()
+    f.player.advance(to: 42)
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    _ = f.manager.reloadCurrentTrackForQualityChange()
+    f.player.calls.removeAll()
+    let segmentBase = BilibiliPlayUrlResponse.SegmentBase(initialization: "0-999", index_range: "1000-1999")
+    // The reload's answer is queued first, the item's failure right after it.
+    BilibiliApi.shared.answerStream(.success(BilibiliStream(urls: ["https://cdn0.test/A.m4s"], segmentBase: segmentBase, measuredLoudness: nil)))
+    f.player.failItem(offline)
+    pump()
+    check(finishTrackLoad(hlsPlaylist), "the new asset should be loading")
+    check(f.player.calls.contains("seek:42"), "the reloaded stream should start where the item failed, not from the top")
+}
+
+test("a restored track not played yet takes the new choice when played") {
+    GeneralStorage.shared.saveQueue([track("A"), track("B")])
+    GeneralStorage.shared.savePosition(index: 1, positionSec: 75)
+    GeneralStorage.shared.isRestoreEnabled = true
+    let f = makeFixture()
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    let result = f.manager.reloadCurrentTrackForQualityChange()
+    check(!result.reloaded && result.reason == "not_loaded", "nothing of the restored track is loaded yet")
+    check(BilibiliApi.shared.streamRequestCount == 0, "nothing should be looked up before play")
+    f.manager.play()
+    check(BilibiliApi.shared.streamRequests.map(\.quality) == [.hires], "play should look it up with the new choice")
+}
+
+test("a failed first lookup takes the new choice on the next play") {
+    let f = makeFixture()
+    f.manager.setQueue(["A", "B"].map { track($0) }, startIndex: 0)
+    BilibiliApi.shared.answerStream(.failure(offline))
+    pump()
+    GeneralStorage.shared.preferredAudioQuality = .standard
+    let result = f.manager.reloadCurrentTrackForQualityChange()
+    check(!result.reloaded && result.reason == "not_loaded", "nothing of A is loaded")
+    f.manager.play()
+    check(BilibiliApi.shared.streamRequests.map(\.quality) == [.standard], "the retry should use the new choice")
+}
+
+test("a lookup a failure started is made again with the new choice") {
+    let f = playingHlsA()
+    f.player.advance(to: 30)
+    f.player.failItem(offline)
+    pump()
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [false], "the MP4 fallback should be on its way")
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    let result = f.manager.reloadCurrentTrackForQualityChange()
+    check(result.reloaded && result.reason == "reloaded", "the lookup should be made again")
+    check(BilibiliApi.shared.streamRequests.map(\.quality) == [.high, .hires], "with the new choice")
+    answer("A")
+    check(f.player.currentItem?.url != mediaUrl("A"), "the earlier fallback must not load")
+    f.player.calls.removeAll()
+    answerHls("A")
+    check(f.player.currentItem?.url == hlsPlaylist, "the new choice's stream should load")
+    check(f.player.calls.contains("seek:30"), "where the failure happened")
+}
+
+test("with the spectrum on, a reload during the move to the MP4 waits for the spectrum") {
+    let f = playingHlsA()
+    setSpectrum(f, true)
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [false], "the move should be fetching the MP4")
+    let result = f.manager.reloadCurrentTrackForQualityChange()
+    check(!result.reloaded && result.reason == "spectrum", "the MP4 is on its way")
+}
+
+test("with the spectrum on, an HLS item the move couldn't replace switches, then moves again") {
+    let f = playingHlsA()
+    setSpectrum(f, true)
+    BilibiliApi.shared.answerStream(.failure(offline))
+    pump()
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    let result = f.manager.reloadCurrentTrackForQualityChange()
+    check(result.reloaded, "the HLS item still playing should switch")
+    check(BilibiliApi.shared.streamRequests.map(\.quality) == [.hires], "with the new choice")
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [true], "as audio")
+    answerHls("A")
+    check(finishTrackLoad(hlsPlaylist), "the new asset should be loading")
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [false], "the new item should move to the MP4 again")
+}
+
+test("a skip while the new asset loads drops the switch") {
+    let f = playingHlsA()
+    var answers: [OrpheusPlayerManager.QualityReloadResult] = []
+    _ = f.manager.reloadCurrentTrackForQualityChange { answers.append($0) }
+    answerHls("A")
+    f.manager.playNext()
+    check(answers.map(\.reason) == ["no_track"], "the switch should be answered as replaced")
+    f.player.calls.removeAll()
+    check(finishTrackLoad(hlsPlaylist), "the new asset was loading")
+    check(f.player.count("replace:\(hlsPlaylist)") == 0, "A's new stream must not load over B")
+}
+
+test("a failover while the new asset loads answers failed and lets the spectrum move go ahead") {
+    let f = playingHlsA(mirrors: 1)
+    var answers: [OrpheusPlayerManager.QualityReloadResult] = []
+    _ = f.manager.reloadCurrentTrackForQualityChange { answers.append($0) }
+    answerHls("A")
+    setSpectrum(f, true)
+    check(BilibiliApi.shared.streamRequests.isEmpty, "the spectrum's move should wait for the switch")
+    f.player.failItem(offline)
+    pump()
+    check(finishTrackLoad(hlsPlaylist), "the new asset was loading")
+    check(answers.map(\.reason) == ["failed"], "the mirror kept the old choice, so the switch failed")
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [false], "the move to the MP4 should go ahead for the mirror")
+}
+
+/// A Hi-Res HLS stream for A that has started playing, then failed.
+func failedHiResA() -> Fixture {
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    let f = makeFixture()
+    f.manager.setQueue(["A", "B"].map { track($0) }, startIndex: 0)
+    let segmentBase = BilibiliPlayUrlResponse.SegmentBase(initialization: "0-999", index_range: "1000-1999")
+    BilibiliApi.shared.answerStream(.success(BilibiliStream(urls: ["https://cdn0.test/A.m4s"], segmentBase: segmentBase, measuredLoudness: nil,
+                                                            kind: .hires, streamId: AudioStreamId.hires, codecs: "fLaC")))
+    pump()
+    f.player.becomeReady(duration: 200)
+    f.player.advance(to: 50)
+    f.player.failItem(offline)
+    pump()
+    return f
+}
+
+test("a step-down lookup that fails tries the MP4 where the stream failed") {
+    let f = failedHiResA()
+    check(BilibiliApi.shared.streamRequests.map(\.quality) == [.high], "AAC should be asked for first")
+    BilibiliApi.shared.answerStream(.failure(offline))
+    pump()
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [false], "the MP4 should be tried next")
+    check(BilibiliApi.shared.streamRequests.map(\.quality) == [.hires], "for the choice the track keeps")
+    check(f.events.errors.isEmpty, "nothing has failed for good yet")
+    f.player.calls.removeAll()
+    answer("A")
+    check(f.player.calls.contains("seek:50"), "from where the stream failed")
+}
+
+test("with the spectrum on, a step-down that fails doesn't ask for the MP4 twice") {
+    let f = playingHlsA()
+    setSpectrum(f, true)
+    BilibiliApi.shared.answerStream(.failure(offline))
+    pump()
+    BilibiliApi.shared.reset()
+    let segmentBase = BilibiliPlayUrlResponse.SegmentBase(initialization: "0-999", index_range: "1000-1999")
+    // A Hi-Res reload on the HLS item the move couldn't replace, so a step-down follows its failure.
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    _ = f.manager.reloadCurrentTrackForQualityChange()
+    BilibiliApi.shared.answerStream(.success(BilibiliStream(urls: ["https://cdn0.test/A.m4s"], segmentBase: segmentBase, measuredLoudness: nil,
+                                                            kind: .hires, streamId: AudioStreamId.hires)))
+    pump()
+    check(finishTrackLoad(hlsPlaylist), "the new asset should be loading")
+    BilibiliApi.shared.reset()
+    f.player.failItem(offline)
+    pump()
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [false], "the step-down is the MP4 already, with the spectrum on")
+    BilibiliApi.shared.answerStream(.failure(offline))
+    pump()
+    check(BilibiliApi.shared.streamRequests.isEmpty, "the same MP4 must not be asked for again")
+    check(!f.events.errors.isEmpty, "the failure should be reported")
+}
+
+test("a reload that restarts a lookup is answered once that lookup lands") {
+    let f = playingHlsA()
+    f.player.failItem(offline)
+    pump()
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    var answers: [OrpheusPlayerManager.QualityReloadResult] = []
+    let immediate = f.manager.reloadCurrentTrackForQualityChange { answers.append($0) }
+    check(immediate.reloaded, "the lookup should be made again")
+    check(answers.isEmpty, "the answer should wait for the new lookup")
+    answer("A")
+    check(answers.isEmpty, "the earlier fallback landing is not this reload's answer")
+    answerHls("A")
+    check(answers.map(\.reason) == ["reloaded"], "the new stream should answer it as reloaded")
+
+    let g = playingHlsA()
+    g.player.failItem(offline)
+    pump()
+    var failed: [OrpheusPlayerManager.QualityReloadResult] = []
+    _ = g.manager.reloadCurrentTrackForQualityChange { failed.append($0) }
+    answer("A")
+    BilibiliApi.shared.answerStream(.failure(offline))
+    pump()
+    check(failed.map(\.reason) == ["failed"], "a failed lookup should answer it as failed")
+}
+
+test("a skip answers a reload waiting on a restarted lookup") {
+    let f = playingHlsA()
+    f.player.failItem(offline)
+    pump()
+    var answers: [OrpheusPlayerManager.QualityReloadResult] = []
+    _ = f.manager.reloadCurrentTrackForQualityChange { answers.append($0) }
+    f.manager.playNext()
+    check(answers.map(\.reason) == ["no_track"], "the skip should answer it, once")
+    answer("A")
+    answerHls("A")
+    answer("B")
+    check(answers.count == 1, "nothing landing later answers it again")
+}
+
+test("a restored track not played yet answers not_loaded even with the spectrum on") {
+    GeneralStorage.shared.saveQueue([track("A"), track("B")])
+    GeneralStorage.shared.savePosition(index: 1, positionSec: 75)
+    GeneralStorage.shared.isRestoreEnabled = true
+    GeneralStorage.shared.isSpectrumVisualizerEnabled = true
+    let f = makeFixture()
+    let result = f.manager.reloadCurrentTrackForQualityChange()
+    check(!result.reloaded && result.reason == "not_loaded", "play looks it up with the new choice, whatever the spectrum is then")
+}
+
+test("with the spectrum on, a new choice is kept for when it is off") {
+    GeneralStorage.shared.isSpectrumVisualizerEnabled = true
+    let f = playingA()
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    let result = f.manager.reloadCurrentTrackForQualityChange()
+    check(!result.reloaded && result.reason == "spectrum", "the MP4 the spectrum needs comes in one quality")
+    check(BilibiliApi.shared.streamRequestCount == 1, "nothing more should be looked up")
+    setSpectrum(f, false)
+    f.manager.playNext()
+    check(BilibiliApi.shared.streamRequests.map(\.quality) == [.hires], "the next track should use the choice")
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [true], "as audio, now the spectrum is off")
+}
+
+test("an MP4 played for the spectrum says why") {
+    GeneralStorage.shared.isSpectrumVisualizerEnabled = true
+    let f = playingA()
+    check(BilibiliApi.shared.streamRequests.isEmpty, "the lookup should have been answered")
+    check(f.manager.getCurrentAudioQuality()?.fallbackReason == .spectrum, "the spectrum's MP4 should say so")
+    check(f.manager.getCurrentAudioQuality()?.dictionary["fallbackReason"] as? String == "spectrum", "and JS should get the reason")
+}
+
+test("the MP4 a failed stream falls back to gives no reason") {
+    let f = playingHlsA()
+    f.player.failItem(offline)
+    pump()
+    answer("A")
+    f.player.becomeReady(duration: 200)
+    pump()
+    check(f.manager.getCurrentAudioQuality()?.actualKind == .durl, "the failed HLS item should have fallen back to the MP4")
+    check(f.manager.getCurrentAudioQuality()?.fallbackReason == nil, "which is a plain fallback")
+    check(f.manager.getCurrentAudioQuality()?.dictionary["fallbackReason"] == nil, "so JS gets no reason at all")
+}
+
+test("the move to the MP4 for the spectrum says why") {
+    let f = playingHlsA()
+    setSpectrum(f, true)
+    answer("A")
+    check(finishTrackLoad(mediaUrl("A")), "the MP4's tracks should be loading")
+    f.player.becomeReady(duration: 200)
+    pump()
+    check(f.manager.getCurrentAudioQuality()?.fallbackReason == .spectrum, "the MP4 should say it is there for the spectrum")
+}
+
+test("a reload is declined for a download or a track not from Bilibili") {
+    let f = makeFixture()
+    check(f.manager.reloadCurrentTrackForQualityChange().reason == "no_track", "an empty queue has nothing to reload")
+    OrpheusDownloadManager.shared.localFiles["A"] = URL(fileURLWithPath: "/downloads/A.mp4")
+    var web = track("C")
+    web.url = "https://example.test/C.mp3"
+    f.manager.setQueue([track("A"), web], startIndex: 0)
+    pump()
+    check(f.manager.reloadCurrentTrackForQualityChange().reason == "downloaded", "a download plays as it was downloaded")
+    f.manager.playNext()
+    pump()
+    check(f.manager.reloadCurrentTrackForQualityChange().reason == "not_bilibili", "a web stream has no qualities")
+    check(BilibiliApi.shared.streamRequestCount == 0, "nothing should have been looked up")
+}
+
+test("a reload's lookup that fails is answered as failed") {
+    let f = playingHlsA()
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    var answers: [OrpheusPlayerManager.QualityReloadResult] = []
+    let immediate = f.manager.reloadCurrentTrackForQualityChange { answers.append($0) }
+    check(immediate.reloaded, "the switch should start")
+    check(answers.isEmpty, "JS should wait for the lookup")
+    BilibiliApi.shared.answerStream(.failure(offline))
+    pump()
+    check(answers.map(\.reason) == ["failed"] && answers.first?.reloaded == false, "a failed lookup should read as failed")
+    check(f.player.currentItem?.url == hlsPlaylist, "and A should play on")
+
+    let g = playingHlsA()
+    var reloaded: [OrpheusPlayerManager.QualityReloadResult] = []
+    _ = g.manager.reloadCurrentTrackForQualityChange { reloaded.append($0) }
+    answerHls("A")
+    check(reloaded.isEmpty, "not before the new asset has loaded")
+    check(finishTrackLoad(hlsPlaylist), "the new asset should be loading")
+    check(reloaded.map(\.reason) == ["reloaded"] && reloaded.first?.reloaded == true, "a new stream should read as reloaded")
+}
+
+test("clearing the queue during a reload answers it and frees the spectrum move") {
+    let f = playingHlsA()
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    var answers: [String] = []
+    _ = f.manager.reloadCurrentTrackForQualityChange { answers.append($0.reason) }
+    f.manager.clearQueue()
+    check(answers == ["no_track"], "the reload should be answered when playback stops")
+    BilibiliApi.shared.answerStream(.failure(offline))
+    pump()
+    check(answers == ["no_track"], "and answered only once")
+    f.manager.setQueue([track("A")], startIndex: 0)
+    answerHls("A")
+    f.player.becomeReady(duration: 200)
+    setSpectrum(f, true)
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [false], "the next HLS item should still move to the MP4")
+}
+
+test("a Hi-Res stream that fails gives way to AAC before the MP4") {
+    GeneralStorage.shared.preferredAudioQuality = .hires
+    let f = makeFixture()
+    f.manager.setQueue(["A", "B"].map { track($0) }, startIndex: 0)
+    let segmentBase = BilibiliPlayUrlResponse.SegmentBase(initialization: "0-999", index_range: "1000-1999")
+    BilibiliApi.shared.answerStream(.success(BilibiliStream(urls: ["https://cdn0.test/A.m4s"], segmentBase: segmentBase, measuredLoudness: nil,
+                                                            kind: .hires, streamId: AudioStreamId.hires, codecs: "fLaC",
+                                                            availableQualities: [.high, .hires])))
+    pump()
+    f.player.becomeReady(duration: 200)
+    f.player.failItem(offline)
+    pump()
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [true], "AAC should be tried, not the MP4")
+    check(BilibiliApi.shared.streamRequests.map(\.quality) == [.high], "by asking for 高品")
+    answerHls("A")
+    f.player.becomeReady(duration: 200)
+    pump()
+    check(f.manager.getCurrentAudioQuality()?.preferredQuality == .hires, "the track keeps the choice it was loaded with")
+    f.player.failItem(offline)
+    pump()
+    check(BilibiliApi.shared.streamRequests.map(\.audioOnly) == [false], "a failed AAC stream should fall back to the MP4")
+}
+
 // MARK: - Result
 
 print("")
