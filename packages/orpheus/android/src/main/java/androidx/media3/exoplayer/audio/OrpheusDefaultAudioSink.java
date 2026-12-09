@@ -7,6 +7,7 @@
  * - Renamed to OrpheusDefaultAudioSink; nested public types are reused from DefaultAudioSink.
  * - With float output enabled, the audio processor chain (SonicAudioProcessor) still runs, so
  *   playback speed and pitch work without falling back to 16-bit output.
+ * - Builder.build() requires an explicit audio processor chain when float output is enabled.
  *
  * When upgrading media3, copy the new DefaultAudioSink.java and re-apply these changes.
  */
@@ -202,8 +203,10 @@ public final class OrpheusDefaultAudioSink implements AudioSink {
     /**
      * Sets whether to enable 32-bit float output or integer output. Where possible, 32-bit float
      * output will be used if the input is 32-bit float, and also if the input is high resolution
-     * (24-bit or 32-bit) integer PCM. Audio processing (for example, speed adjustment) will not be
-     * available when float output is in use.
+     * (24-bit or 32-bit) integer PCM. ORPHEUS PATCH: the audio processor chain still runs when
+     * float output is in use, so it must accept float PCM and has to be set explicitly with {@link
+     * #setAudioProcessorChain} (the default chain contains SilenceSkippingAudioProcessor, which only
+     * accepts 16-bit PCM).
      *
      * <p>The default value is {@code false}.
      */
@@ -323,6 +326,9 @@ public final class OrpheusDefaultAudioSink implements AudioSink {
       checkState(!buildCalled);
       buildCalled = true;
       if (audioProcessorChain == null) {
+        // ORPHEUS PATCH: the default chain can't configure float PCM.
+        checkState(
+            !enableFloatOutput, "Float output needs an explicit float-capable AudioProcessorChain");
         audioProcessorChain = new DefaultAudioProcessorChain();
       }
       if (audioOutputProvider == null) {
