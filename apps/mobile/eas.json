@@ -25,6 +25,7 @@
 				"EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP": "1",
 				"EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP": "1",
 				"APP_VARIANT": "production",
+				"BBPLAYER_OFFICIAL_BUILD": "1",
 				"ABI_FILTERS": "arm64-v8a"
 			}
 		},
@@ -37,7 +38,8 @@
 			"env": {
 				"EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP": "1",
 				"EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP": "1",
-				"APP_VARIANT": "production"
+				"APP_VARIANT": "production",
+				"BBPLAYER_OFFICIAL_BUILD": "1"
 			}
 		},
 		"prod-universal": {
@@ -50,6 +52,7 @@
 				"EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP": "1",
 				"EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP": "1",
 				"APP_VARIANT": "production",
+				"BBPLAYER_OFFICIAL_BUILD": "1",
 				"ABI_FILTERS": "armeabi-v7a,arm64-v8a,x86,x86_64"
 			}
 		},
@@ -64,6 +67,7 @@
 				"EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP": "1",
 				"EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP": "1",
 				"APP_VARIANT": "preview",
+				"BBPLAYER_OFFICIAL_BUILD": "1",
 				"ABI_FILTERS": "arm64-v8a"
 			}
 		}

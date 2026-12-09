@@ -49,6 +49,19 @@ mise -C apps/mobile run emulator
 
 构建产物保存在 `apps/mobile/temp-builds/`。这些任务沿用原来的 EAS profile 和签名流程。
 
+## 官方构建与热更新
+
+安装包更新检查和热更新（OTA）默认关闭，只有官方构建会打开。官方打包流程通过
+`BBPLAYER_OFFICIAL_BUILD=1` 注入：
+
+- `eas.json` 的 `preview` / `prod-*` profile
+- `.github/workflows/update.yml` 和 `apps/hot-update-cli`（发布热更新时必须带上，
+  否则热更新包里的 public config 会缺少更新服务地址）
+
+从源码直接构建、或在其上二次开发时不要设置这个变量：产物不会请求官方更新接口，
+也不会被官方 OTA 覆盖。需要发布自己的更新时，在 `app.config.ts` 里把
+`UPDATE_SERVER_URL` 和 `updateManifestUrl` 换成自己的服务。
+
 ## 更多文档
 
 所有的开发指南、架构说明以及最佳实践都位于仓库 GitHub Wiki 中： https://github.com/bbplayer-app/BBPlayer/wiki

@@ -13,7 +13,10 @@ import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import { useMenuActions } from '@/hooks/ui/useMenuActions'
-import { checkForAppUpdate } from '@/lib/services/updateService'
+import {
+	checkForAppUpdate,
+	isAppUpdateCheckAvailable,
+} from '@/lib/services/updateService'
 import { toastAndLogError } from '@/utils/error-handling'
 import { shareTodayLogFile } from '@/utils/shareLog'
 import {
@@ -58,6 +61,12 @@ export default function GeneralSettingsPage() {
 	const [isCheckingForUpdate, setIsCheckingForUpdate] = useState(false)
 
 	const handleCheckForUpdate = async () => {
+		if (!isAppUpdateCheckAvailable()) {
+			toast.info('当前构建未启用官方更新检查')
+
+			return
+		}
+
 		setIsCheckingForUpdate(true)
 
 		try {
