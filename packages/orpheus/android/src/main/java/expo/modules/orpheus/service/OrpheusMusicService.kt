@@ -58,6 +58,7 @@ import expo.modules.orpheus.manager.SpeedAudioProcessorChain
 import expo.modules.orpheus.manager.StatusBarLyricsManager
 import expo.modules.orpheus.manager.SuperLyricBackend
 import expo.modules.orpheus.manager.UnifiedLyricsManager
+import expo.modules.orpheus.mixer.OrpheusMixer
 import expo.modules.orpheus.model.LyricsData
 import expo.modules.orpheus.model.LyricsLine
 import expo.modules.orpheus.model.TrackRecord
@@ -134,6 +135,9 @@ class OrpheusMusicService : MediaLibraryService() {
     companion object {
         private const val RESUME_SAVE_INTERVAL_MS = 5000L
         private const val STREAM_MISMATCH_RECOVERY_COOLDOWN_MS = 60_000L
+
+        /** 关掉后每个 sink 各自用一个 AudioTrack，和接入混音器之前完全一样，出问题时用来对比 */
+        private const val USE_MIXER = true
 
         private inline fun <reified T : Throwable> Throwable.hasCause(): Boolean =
             generateSequence(this) { it.cause }.take(16).any { it is T }
@@ -321,6 +325,9 @@ class OrpheusMusicService : MediaLibraryService() {
             private var enableFloatOutput = false
             private var enableAudioOutputPlaybackParams = false
 
+            // 所有 sink 的 PCM 都混到同一个 AudioTrack（见 OrpheusMixer），为 crossfade 做准备
+            private var mixer: OrpheusMixer? = null
+
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
@@ -331,11 +338,15 @@ class OrpheusMusicService : MediaLibraryService() {
                 // 响度均衡和均衡器在 PcmProcessingAudioSink 里用浮点做，交给里面的 sink 的也是浮点，所以这里要开
                 // float 输出，否则会被转回 16 位。原版 DefaultAudioSink 开 float 输出后不做倍速，所以用打过补丁的
                 // OrpheusDefaultAudioSink，处理器链里只放做倍速的 Sonic（见 SpeedAudioProcessorChain）
-                val audioSink = OrpheusDefaultAudioSink.Builder(context)
+                val builder = OrpheusDefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(true)
                     .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
                     .setAudioProcessorChain(SpeedAudioProcessorChain())
-                    .build()
+                if (USE_MIXER) {
+                    val sharedMixer = mixer ?: OrpheusMixer(context).also { mixer = it }
+                    builder.setAudioOutputProvider(sharedMixer.createDeckProvider(OrpheusMixer.DeckRole.MAIN))
+                }
+                val audioSink = builder.build()
                 val pcmSink = PcmProcessingAudioSink(
                     audioSink,
                     LoudnessGainProcessor(loudnessTracker),
