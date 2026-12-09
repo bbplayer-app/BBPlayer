@@ -468,6 +468,15 @@ class ExpoOrpheusModule : Module() {
             // 增益由音频处理器在播放线程读取开关，写入即生效
             .set { enabled: Boolean -> GeneralStorage.setLoudnessNormalizationEnabled(enabled) }
 
+        Property("crossfadeEnabled")
+            .get { GeneralStorage.isCrossfadeEnabled() }
+            // 过渡控制器每次判断时读取，写入即生效
+            .set { enabled: Boolean -> GeneralStorage.setCrossfadeEnabled(enabled) }
+
+        Property("crossfadeDurationMs")
+            .get { GeneralStorage.getCrossfadeDurationMs() }
+            .set { durationMs: Int -> GeneralStorage.setCrossfadeDurationMs(durationMs) }
+
         Property("autoplayOnStartEnabled")
             .get { GeneralStorage.isAutoplayOnStartEnabled() }
             .set { enabled: Boolean -> GeneralStorage.setAutoplayOnStartEnabled(enabled) }

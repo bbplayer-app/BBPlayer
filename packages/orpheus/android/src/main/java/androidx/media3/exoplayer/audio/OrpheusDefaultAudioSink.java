@@ -90,6 +90,7 @@ import java.lang.annotation.Target;
 import java.math.RoundingMode;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import expo.modules.orpheus.mixer.MediaTimedOutput;
 import java.util.ArrayDeque;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -432,6 +433,8 @@ public final class OrpheusDefaultAudioSink implements AudioSink {
   private boolean startMediaTimeUsNeedsSync;
   private boolean startMediaTimeUsNeedsInit;
   private long startMediaTimeUs;
+  /** Orpheus: offset of the stream being output, from {@link #setOutputStreamOffsetUs}. */
+  private long outputStreamOffsetUs;
   private float volume;
 
   @Nullable private ByteBuffer inputBuffer;
@@ -1017,6 +1020,9 @@ public final class OrpheusDefaultAudioSink implements AudioSink {
     }
     int bytesRemaining = outputBuffer.remaining();
     boolean fullyHandled;
+    if (audioOutput instanceof MediaTimedOutput) {
+      notifyWriteMediaTime((MediaTimedOutput) audioOutput);
+    }
     try {
       fullyHandled =
           audioOutput.write(outputBuffer, inputBufferAccessUnitCount, avSyncPresentationTimeUs);
@@ -1511,6 +1517,37 @@ public final class OrpheusDefaultAudioSink implements AudioSink {
           + estimatedMediaDurationSinceLastCheckpointUs
           + mediaPositionParameters.mediaPositionDriftUs;
     }
+  }
+
+  /**
+   * Orpheus: tells the output which media time the next written frame belongs to. Mirrors {@link
+   * #applyMediaPositionParameters} for the write head without consuming checkpoints (the playout
+   * position still needs them).
+   */
+  private void notifyWriteMediaTime(MediaTimedOutput output) {
+    if (startMediaTimeUsNeedsInit) {
+      return;
+    }
+    long writtenUs = configuration.framesToDurationUs(getWrittenFrames());
+    MediaPositionParameters parameters = mediaPositionParameters;
+    for (MediaPositionParameters checkpoint : mediaPositionParametersCheckpoints) {
+      if (checkpoint.audioOutputPositionUs > writtenUs) {
+        break;
+      }
+      parameters = checkpoint;
+    }
+    float speed = parameters.playbackParameters.speed;
+    long mediaTimeUs =
+        parameters.mediaTimeUs
+            + Util.getMediaDurationForPlayoutDuration(
+                writtenUs - parameters.audioOutputPositionUs, speed);
+    // Buffer timestamps are renderer time (period time + stream offset); report the item's own time.
+    output.onWriteMediaTime(mediaTimeUs - outputStreamOffsetUs, speed);
+  }
+
+  @Override
+  public void setOutputStreamOffsetUs(long outputStreamOffsetUs) {
+    this.outputStreamOffsetUs = outputStreamOffsetUs;
   }
 
   private long applySkipping(long positionUs) {

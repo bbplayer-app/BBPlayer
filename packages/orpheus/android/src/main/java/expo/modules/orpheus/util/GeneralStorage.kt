@@ -37,6 +37,11 @@ object GeneralStorage {
     private const val DEFAULT_CUSTOM_EQUALIZER_PRESETS_JSON = ""
 
     private const val KEY_LOUDNESS_NORMALIZATION_ENABLED = "config_loudness_normalization_enabled"
+    private const val KEY_CROSSFADE_ENABLED = "config_crossfade_enabled"
+    private const val KEY_CROSSFADE_DURATION_MS = "config_crossfade_duration_ms"
+    const val CROSSFADE_MIN_DURATION_MS = 1000
+    const val CROSSFADE_MAX_DURATION_MS = 12000
+    private const val CROSSFADE_DEFAULT_DURATION_MS = 6000
     private const val KEY_SAVED_QUEUE = "saved_queue_json_list"
     private const val KEY_SAVED_INDEX = "saved_index"
     private const val KEY_SAVED_POSITION = "saved_position"
@@ -110,6 +115,31 @@ object GeneralStorage {
 
     fun isLoudnessNormalizationEnabled(): Boolean {
         return safeKv.decodeBool(KEY_LOUDNESS_NORMALIZATION_ENABLED, true)
+    }
+
+    fun isCrossfadeEnabled(): Boolean = kv?.decodeBool(KEY_CROSSFADE_ENABLED, false) ?: false
+
+    fun setCrossfadeEnabled(enabled: Boolean) {
+        try {
+            safeKv.encode(KEY_CROSSFADE_ENABLED, enabled)
+        } catch (e: Exception) {
+            NativeLog.error(LogTags.STORAGE, "storage.crossfade.set_failed", error = e)
+        }
+    }
+
+    fun getCrossfadeDurationMs(): Int =
+        (kv?.decodeInt(KEY_CROSSFADE_DURATION_MS, CROSSFADE_DEFAULT_DURATION_MS) ?: CROSSFADE_DEFAULT_DURATION_MS)
+            .coerceIn(CROSSFADE_MIN_DURATION_MS, CROSSFADE_MAX_DURATION_MS)
+
+    fun setCrossfadeDurationMs(durationMs: Int) {
+        try {
+            safeKv.encode(
+                KEY_CROSSFADE_DURATION_MS,
+                durationMs.coerceIn(CROSSFADE_MIN_DURATION_MS, CROSSFADE_MAX_DURATION_MS),
+            )
+        } catch (e: Exception) {
+            NativeLog.error(LogTags.STORAGE, "storage.crossfade.set_failed", error = e)
+        }
     }
 
     fun isAutoplayOnStartEnabled(): Boolean {
@@ -252,6 +282,8 @@ object GeneralStorage {
             KEY_PREFERRED_AUDIO_QUALITY to getPreferredAudioQuality(),
             KEY_RESTORE_POSITION_ENABLED to isRestoreEnabled(),
             KEY_LOUDNESS_NORMALIZATION_ENABLED to isLoudnessNormalizationEnabled(),
+            KEY_CROSSFADE_ENABLED to isCrossfadeEnabled(),
+            KEY_CROSSFADE_DURATION_MS to getCrossfadeDurationMs(),
             KEY_AUTOPLAY_ON_START_ENABLED to isAutoplayOnStartEnabled(),
             KEY_SPECTRUM_VISUALIZER_ENABLED to isSpectrumVisualizerEnabled(),
             KEY_EQUALIZER_CONFIG_JSON to json.encodeToString(getEqualizerConfig()),
@@ -271,6 +303,8 @@ object GeneralStorage {
         (data[KEY_PREFERRED_AUDIO_QUALITY] as? String)?.let { setPreferredAudioQuality(it) }
         (data[KEY_RESTORE_POSITION_ENABLED] as? Boolean)?.let { setRestoreEnabled(it) }
         (data[KEY_LOUDNESS_NORMALIZATION_ENABLED] as? Boolean)?.let { setLoudnessNormalizationEnabled(it) }
+        (data[KEY_CROSSFADE_ENABLED] as? Boolean)?.let { setCrossfadeEnabled(it) }
+        (data[KEY_CROSSFADE_DURATION_MS] as? Number)?.let { setCrossfadeDurationMs(it.toInt()) }
         (data[KEY_AUTOPLAY_ON_START_ENABLED] as? Boolean)?.let { setAutoplayOnStartEnabled(it) }
         (data[KEY_SPECTRUM_VISUALIZER_ENABLED] as? Boolean)?.let { setSpectrumVisualizerEnabled(it) }
         (data[KEY_EQUALIZER_CONFIG_JSON] as? String)?.let { value ->
