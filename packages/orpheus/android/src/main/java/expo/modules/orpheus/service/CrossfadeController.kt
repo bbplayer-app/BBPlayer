@@ -330,6 +330,7 @@ class CrossfadeController(
             bassSwapUs = plan.bassSwapMs?.let { it * 1000 } ?: C.TIME_UNSET,
             scheduleByMedia = plan.mode == TransitionPlanner.Mode.BEAT_MIX,
             outRate = plan.auxSpeed,
+            echoDelayUs = (plan.echoDelayMs ?: 0L) * 1000,
             outRateRampUs = TEMPO_RAMP_MS * 1000,
         )
         mixer.startTransition(request, listener)?.let { reason ->
@@ -374,12 +375,15 @@ class CrossfadeController(
                 "crossfade.beat_align" to (if (plan.beats != null) "aligned" else plan.beatSkip),
                 "crossfade.beat_shift_ms" to plan.beats?.shiftMs,
                 "crossfade.mix_beats" to plan.mixBeats,
+                "crossfade.halved" to plan.halved,
                 "crossfade.tail_grid" to plan.tailGrid,
                 "crossfade.head_grid" to plan.headGrid,
                 "crossfade.tail_density_db" to plan.tailDensityDb?.let { "%.1f".format(it) },
                 "crossfade.head_density_db" to plan.headDensityDb?.let { "%.1f".format(it) },
                 "crossfade.bass_swap_ms" to plan.bassSwapMs,
                 "crossfade.aux_speed" to plan.auxSpeed.takeIf { it != 1.0 }?.let { "%.4f".format(it) },
+                "crossfade.echo_delay_ms" to plan.echoDelayMs,
+                "crossfade.cost" to plan.cost?.let { "%.2f".format(it) },
                 "crossfade.tail_beat_ms" to plan.beats?.tailBeatMs,
                 "crossfade.head_beat_ms" to plan.beats?.headBeatMs,
                 "track.duration_ms" to durationMs,

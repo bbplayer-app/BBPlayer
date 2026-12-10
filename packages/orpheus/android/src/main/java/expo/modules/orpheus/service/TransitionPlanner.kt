@@ -1,8 +1,6 @@
 package expo.modules.orpheus.service
 
 import androidx.media3.common.util.UnstableApi
-import expo.modules.orpheus.service.TransitionAnalyzer.Beats
-import expo.modules.orpheus.service.TransitionAnalyzer.Envelope
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.log10
@@ -33,7 +31,24 @@ import kotlin.math.roundToLong
  */
 @UnstableApi
 object TransitionPlanner {
-    enum class Mode { CROSSFADE, FADE_THEN_CUT, HARD_CUT, FADE_IN, BEAT_MIX }
+    /**
+     * 下一首前奏没拍子时，允许跳过前奏、从拍子可信处开始放来对拍。
+     * 会改掉歌的开头，默认关；留给以后更激进的 DJ 模式打开
+     */
+    @Volatile
+    var allowIntroSkip = false
+
+    /**
+     * 上一首拍子可信、下一首拍子认不出来（前奏没拍子、自由速度）时，上一首也用 [Mode.ECHO_OUT] 收尾：
+     * 回声只需要上一首的拍子。没打开时这种情况退回普通交叉
+     */
+    @Volatile
+    var echoWhenHeadUnclear = false
+    /**
+     * [ECHO_OUT]：速度差太大或拍号对不上、没法对拍时，上一首在小节第一拍停下，最后一拍的回声按它的速度
+     * 一下下衰减，下一首在停下的那一刻进来。回声替两首之间的节奏差“过桥”，比平淡的音量交叉有设计感
+     */
+    enum class Mode { CROSSFADE, FADE_THEN_CUT, HARD_CUT, FADE_IN, BEAT_MIX, ECHO_OUT }
 
     enum class HeadShape { SHARP, NORMAL, SLOW }
 
@@ -86,6 +101,12 @@ object TransitionPlanner {
         /** 交接那段两首的编曲密度（中频响度相对这段里响的部分，dB） */
         val tailDensityDb: Double? = null,
         val headDensityDb: Double? = null,
+        /** 怀疑认成了两倍速、按一半速度对拍的一侧：tail、head、both */
+        val halved: String? = null,
+        /** [Mode.ECHO_OUT] 的回声间隔（上一首的一拍或两拍） */
+        val echoDelayMs: Long? = null,
+        /** 对拍方案的代价（越小越好），各候选里选最小的 */
+        val cost: Double? = null,
     ) {
         /** 上一首从切点到放完一共多长 */
         val outTotalMs: Long get() = outHoldMs + outFadeMs
@@ -129,8 +150,11 @@ object TransitionPlanner {
         // 用一秒左右的滑动平均看趋势，找最后一次还在正常响度附近的位置，之后就是自然淡出
         val radius = (TAIL_SMOOTH_US / tail.blockUs).toInt()
         val smoothed = smooth(db, radius)
+        // 趋势要和平滑过的正常水平比：稀疏的打击声（点击、单个鼓点）平滑后整体都低于原始的高分位，会被当成整段在淡出
+        val smoothLoud = smoothed.copyOfRange(0, lastSound + 1).filter { it > FLOOR_DB }.sorted()
+        val smoothReference = smoothLoud.getOrNull(((smoothLoud.size - 1) * LOUD_PERCENTILE).toInt()) ?: reference
         var fadeStart = lastSound
-        while (fadeStart > 0 && !(smoothed[fadeStart] >= reference - FADE_DROP_DB)) fadeStart--
+        while (fadeStart > 0 && !(smoothed[fadeStart] >= smoothReference - FADE_DROP_DB)) fadeStart--
         val fadeStartUs = minOf(tail.blockStartUs(fadeStart) + tail.blockUs / 2, endUs)
         return TailShape(endUs, fadeStartUs)
     }
@@ -185,36 +209,87 @@ object TransitionPlanner {
      */
     fun alignBeats(
         plan: Plan,
-        tail: Beats?,
-        next: Beats?,
+        tailBeats: Beats?,
+        nextBeats: Beats?,
         tailKey: KeyDetector.Key? = null,
         headKey: KeyDetector.Key? = null,
     ): Plan {
         if (plan.source != "analyzed") return plan
-        if (tail == null || next == null) return plan.copy(beatSkip = "no_beats")
-        if (tail.confidence < MIN_BEAT_CONFIDENCE || next.confidence < MIN_BEAT_CONFIDENCE) {
-            return plan.copy(beatSkip = "low_confidence")
+        val tailClear = tailBeats != null && tailBeats.confidence >= MIN_BEAT_CONFIDENCE
+        val headClear = nextBeats != null && nextBeats.confidence >= MIN_BEAT_CONFIDENCE
+        if (tailClear && !headClear && echoWhenHeadUnclear) {
+            val reason = if (nextBeats == null) "no_beats" else "low_confidence"
+            val tail = if (suspectDoubled(tailBeats!!)) tailBeats.halved() else tailBeats
+            val bar = tail.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats ?: BeatTracker.BAR
+            return echoOut(plan, tail, bar, reason)
         }
-        // 没有鼓的慢歌（钢琴弹唱、清唱）拍子常被认成两倍快。只有认出来的速度偏快、
-        // 一半也说得通时才拿鼓点判断；速度本来就不快的，鼓不明显也照样对拍
-        if (suspectDoubled(tail) || suspectDoubled(next)) {
-            return plan.copy(beatSkip = "no_drums")
+        if (tailBeats == null || nextBeats == null) return plan.copy(beatSkip = "no_beats")
+        if (!tailClear || !headClear) return plan.copy(beatSkip = "low_confidence")
+        // 没有鼓的慢歌（钢琴弹唱、清唱）拍子常被认成两倍快。只有认出来的速度偏快、鼓又不明显时，
+        // 按一半速度对拍（小节信息不可信，只对到拍子上）
+        val tailHalved = suspectDoubled(tailBeats)
+        val headHalved = suspectDoubled(nextBeats)
+        val tail = if (tailHalved) tailBeats.halved() else tailBeats
+        val next = if (headHalved) nextBeats.halved() else nextBeats
+        val halved = when {
+            tailHalved && headHalved -> "both"
+            tailHalved -> "tail"
+            headHalved -> "head"
+            else -> null
         }
+        val result = alignGrids(plan, tail, next, tailKey, headKey)
+        return if (halved == null) result else result.copy(halved = halved)
+    }
+
+    private fun alignGrids(
+        plan: Plan,
+        tail: Beats,
+        next: Beats,
+        tailKey: KeyDetector.Key?,
+        headKey: KeyDetector.Key?,
+    ): Plan {
+        // 拍号：两边都认出来又不一样（3/4 接 4/4）就不做 DJ 式交接，对不上小节
+        val tailBar = tail.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats
+        val headBar = next.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats
+        val meterClash = tailBar != null && headBar != null && tailBar != headBar
+        val bar = tailBar ?: headBar ?: BeatTracker.BAR
+        // 交接拍数取整小节：4/4 是 16 和 8，3/4 是 15 和 9，6/8 是 18 和 6
+        val longBeats = barMultiple(MIX_BEATS_LONG, bar)
+        val shortBeats = barMultiple(MIX_BEATS_SHORT, bar)
         val ratio = listOf(0.5, 1.0, 2.0).minBy { abs(next.bpm * it / tail.bpm - 1) }
         val diff = abs(next.bpm * ratio / tail.bpm - 1)
-        if (diff > MAX_STRETCH) return plan.copy(beatSkip = "tempo_diff")
-        // 先试不变速的长交接；速度对不上时让上一首变速对上，再不行退到短交接
+        if (diff > MAX_STRETCH) return echoOut(plan, tail, bar, "tempo_diff")
+        // 代价寻优：交接长度 × 变不变速 × 上一首的出点往前退几小节，全部试一遍，取代价最小的
         val matched = next.bpm * ratio / tail.bpm
         val skips = ArrayList<String>()
-        if (keyClash(tailKey, headKey)) {
-            skips.add("key_clash")
+        var best: Plan? = null
+        if (meterClash) {
+            skips.add("meter_clash")
         } else {
-            beatMix(plan, tail, next, ratio, MIX_BEATS_LONG, 1.0, skips)?.let { return it }
-            if (diff > MIN_STRETCH) beatMix(plan, tail, next, ratio, MIX_BEATS_LONG, matched, skips)?.let { return it }
+            val clash = keyClash(tailKey, headKey)
+            if (clash) skips.add("key_clash")
+            // 调性打架时不做长交接（两首长时间叠在一起会打架）
+            // 快歌（两首都快）叠 16 拍太乱，也只做短交接
+            val fast = minOf(tail.bpm, next.bpm * ratio) >= FAST_BPM
+            val lengths = if (clash || fast) listOf(shortBeats) else listOf(longBeats, shortBeats)
+            val speeds = if (diff > MIN_STRETCH) listOf(1.0, matched) else listOf(1.0)
+            // 下一首前奏没拍子（清唱、铺底）时，也试试从拍子可信处开始放，跳过前奏（代价里扣分）
+            val introSkipMs = next.validFromUs / 1000 - plan.inStartMs
+            val starts = if (allowIntroSkip && introSkipMs > next.periodUs / 1000 && introSkipMs <= MAX_INTRO_SKIP_MS) {
+                listOf(plan, plan.copy(inStartMs = next.validFromUs / 1000))
+            } else {
+                listOf(plan)
+            }
+            for (start in starts) for (beats in lengths) for (speed in speeds) for (backBars in 0..MAX_BACK_BARS) {
+                val p = beatMix(start, tail, next, ratio, beats, speed, backBars * bar, longBeats, skips) ?: continue
+                val cost = p.cost!! + if (start === plan) 0.0 else INTRO_SKIP_COST
+                if (best == null || cost < best.cost!!) best = p.copy(cost = cost)
+            }
         }
-        beatMix(plan, tail, next, ratio, MIX_BEATS_SHORT, 1.0, skips)?.let { return it }
-        val mixSkip = skips.lastOrNull()?.let { "mix_$it" }
-        if (diff > MAX_TEMPO_DIFF) return plan.copy(beatSkip = mixSkip ?: "tempo_diff")
+        best?.let { return it }
+        val mixSkip = skips.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key?.let { "mix_$it" }
+        if (meterClash && diff > MAX_TEMPO_DIFF) return echoOut(plan, tail, bar, "mix_meter_clash")
+        if (diff > MAX_TEMPO_DIFF) return echoOut(plan, tail, bar, mixSkip ?: "tempo_diff")
         if (plan.mode == Mode.FADE_IN) return plan.copy(beatSkip = "mode")
 
         var p = plan.copy(beatSkip = mixSkip)
@@ -265,7 +340,7 @@ object TransitionPlanner {
                 p.copy(inOffsetMs = inOffset, outHoldMs = inOffset - p.outFadeMs, beats = match)
             }
 
-            Mode.FADE_IN, Mode.BEAT_MIX -> p
+            Mode.FADE_IN, Mode.BEAT_MIX, Mode.ECHO_OUT -> p
         }
     }
 
@@ -287,6 +362,8 @@ object TransitionPlanner {
         ratio: Double,
         beats: Int,
         speed: Double,
+        backBeats: Int,
+        longBeats: Int,
         skips: MutableList<String>,
     ): Plan? {
         val audioEnd = plan.audioEndMs ?: return null
@@ -303,7 +380,14 @@ object TransitionPlanner {
         // 上一首：交接在渐弱开始前的最后一拍结束；能认出乐句/小节就退到它的边界上，交接正好是最后一个完整的乐句
         val kEnd0 = Math.floor((fadeStartUs - tail.firstBeatUs) / pA).toLong()
         val tailUnit = gridUnit(tail.grid.structure, beats, kEnd0, floor = true)
-        val kEnd = tailUnit?.snapped ?: kEnd0
+        // 往前退整小节：结尾那段太满、出了有效区或者那里乐句不清楚时，早一点交接可能更好（代价里扣分）
+        val kEnd = (tailUnit?.snapped ?: kEnd0) - backBeats
+        val tailLabel = when {
+            tailUnit == null -> "beat"
+            backBeats == 0 -> tailUnit.label
+            tailUnit.label == "phrase" && backBeats % beats == 0 -> "phrase"
+            else -> "bar"
+        }
         val kMid = kEnd - half
         val midA = tail.firstBeatUs + kMid * pA
 
@@ -316,14 +400,21 @@ object TransitionPlanner {
         val jMid = Math.round((firstB + half * pA / speed - next.firstBeatUs) / next.periodUs).toDouble()
         val midB = next.firstBeatUs + jMid * next.periodUs
 
-        // 两首在交接那段都很满就不叠：人声叠人声、整套编曲叠整套编曲，对上拍也是糊的
+        // 交接用到的拍子都要在拍子可信的一段里（前后各容一拍）：前奏、渐弱、自由速度的地方网格是外推的
+        val tailFrom = midA - half * pA
+        val tailTo = midA + half * pA
+        val headTo = firstB + beats * pA / speed
+        if (tailFrom < tail.validFromUs - pA || tailTo > tail.validToUs.toDouble() + pA ||
+            firstB < next.validFromUs - next.periodUs || headTo > next.validToUs.toDouble() + next.periodUs
+        ) {
+            skips += "outside_valid"
+            return null
+        }
+
+        // 两首在交接那段有多满只进代价（满的叠在一起扣分），不硬拦：评测台上两首都满的 Daft Punk 对拍听着没问题
         val tailDensity = tail.grid.structure?.meanDensity((kEnd - beats).toInt(), beats)
         val headBeats = Math.round(beats * pA / speed / next.periodUs).toInt().coerceAtLeast(1)
         val headDensity = next.grid.structure?.meanDensity(jFirst.toInt(), headBeats)
-        if (tailDensity != null && headDensity != null && tailDensity > -DENSE_DB && headDensity > -DENSE_DB) {
-            skips += "dense"
-            return null
-        }
         // 下一首的 midB 落在上一首的 midA 上；下一首进来后放了 midB − h，上一首同时走了 speed 倍的媒体时间
         val entryUs = midA - speed * (midB - h)
         val entryMs = (entryUs / 1000).roundToLong()
@@ -331,8 +422,23 @@ object TransitionPlanner {
         val inFade = ((midB - h) / 1000).roundToLong()
         val lead = if (speed == 1.0) CROSSFADE_ENTRY_LEAD_MS else TEMPO_RAMP_LEAD_MS
         val cut = entryMs - lead
-        if (cut <= 0 || inFade < MIN_MIX_FADE_IN_MS) return null
+        if (cut <= 0) {
+            skips += "too_early"
+            return null
+        }
+        // 快歌的拍子短，8 拍交接的前一半不到 1.5 秒；按下一首的拍子算也够 4 拍就行
+        if (inFade < minOf(MIN_MIX_FADE_IN_MS.toDouble(), MIN_MIX_FADE_IN_BEATS * next.periodUs / 1000)) {
+            skips += "short_in_fade"
+            return null
+        }
         val outFade = (half * pA / speed / 1000).roundToLong()
+        val headLabel = headUnit?.label ?: "beat"
+        val cost = gridCost(tailLabel) + gridCost(headLabel) +
+            (if (beats < longBeats) SHORT_MIX_COST else 0.0) +
+            abs(speed - 1) / MAX_STRETCH * STRETCH_COST +
+            half * pA / speed * residual / (MAX_DRIFT_MS * 1000) * DRIFT_COST +
+            backBeats.toDouble() / beats * BACK_COST +
+            densityCost(tailDensity, headDensity)
         return plan.copy(
             cutMs = cut,
             outHoldMs = midMs - cut,
@@ -344,10 +450,67 @@ object TransitionPlanner {
             bassSwapMs = midMs - cut,
             mixBeats = beats,
             auxSpeed = speed,
-            tailGrid = tailUnit?.label ?: "beat",
-            headGrid = headUnit?.label ?: "beat",
+            tailGrid = tailLabel,
+            headGrid = headLabel,
             tailDensityDb = tailDensity,
             headDensityDb = headDensity,
+            cost = cost,
+        )
+    }
+
+    private fun gridCost(label: String) = when (label) {
+        "phrase" -> 0.0
+        "half_phrase" -> 0.15
+        "bar" -> 0.3
+        else -> 0.6
+    }
+
+    /** 两边越满越扣分：按没那么满的一边算（一边空、一边满叠起来没问题） */
+    private fun densityCost(tail: Double?, head: Double?): Double {
+        if (tail == null || head == null) return DENSITY_COST / 2
+        return ((minOf(tail, head) + DENSITY_SPAN_DB) / DENSITY_SPAN_DB).coerceIn(0.0, 1.0) * DENSITY_COST
+    }
+
+    /**
+     * 跨速的回声收尾：上一首在渐弱前最后一个小节（能认出就是乐句）第一拍停下，停之前那一下送进回声，
+     * 回声按上一首的速度重复、每次变小变薄；下一首在停下那一刻进来。只需要上一首的拍子可信。
+     * 上一首本身就是长淡出、或者下一首是慢慢起来的，就不用回声，返回原方案。
+     */
+    private fun echoOut(plan: Plan, tail: Beats, bar: Int, reason: String): Plan {
+        val skipped = plan.copy(beatSkip = reason)
+        if (plan.mode == Mode.FADE_IN) return skipped
+        if ((plan.naturalFadeMs ?: 0) > ECHO_MAX_NATURAL_FADE_MS) return skipped
+        val audioEnd = plan.audioEndMs ?: return skipped
+        val fadeStartUs = (audioEnd - (plan.naturalFadeMs ?: 0)) * 1000.0
+        val pA = tail.periodUs
+        val k0 = Math.floor((fadeStartUs - tail.firstBeatUs) / pA).toLong()
+        val unit = gridUnit(tail.grid.structure, bar * 2, k0, floor = true)
+        val k = unit?.snapped ?: k0
+        val echoAtUs = tail.firstBeatUs + k * pA
+        // 结尾淡出时拍子常认不出来，网格往后外推一段：回声点差几十毫秒听不出来
+        if (echoAtUs < tail.validFromUs || echoAtUs > tail.validToUs + ECHO_MAX_EXTRAPOLATE_US) return skipped
+        val delayUs = echoDelayUs(pA)
+        val echoAt = (echoAtUs / 1000).roundToLong()
+        val cut = echoAt - ECHO_LEAD_MS
+        if (cut <= 0) return skipped
+        val hold = echoAt - cut
+        val inFade = if (plan.mode == Mode.CROSSFADE) ECHO_IN_FADE_MS else MICRO_FADE_MS
+        return plan.copy(
+            cutMs = cut,
+            outHoldMs = hold,
+            outFadeMs = (delayUs * ECHO_REPEATS / 1000).roundToLong(),
+            // 回声单独响一会儿下一首再进来，不然回声被盖住听着像切歌
+            inOffsetMs = hold + (delayUs * maxOf(1L, Math.round(ECHO_SOLO_US / delayUs)) / 1000).roundToLong(),
+            inFadeMs = inFade,
+            mode = Mode.ECHO_OUT,
+            beats = null,
+            beatSkip = reason,
+            bassSwapMs = null,
+            mixBeats = null,
+            auxSpeed = 1.0,
+            tailGrid = unit?.label ?: "beat",
+            headGrid = null,
+            echoDelayMs = (delayUs / 1000).roundToLong(),
         )
     }
 
@@ -364,12 +527,13 @@ object TransitionPlanner {
             return if (floor) k - r else if (r == 0L) k else k + (mod - r)
         }
         if (s.phraseConfidence >= MIN_PHRASE_CONFIDENCE) {
-            val mod = if (beats >= PHRASE_BEATS) PHRASE_BEATS else beats
-            val label = if (mod == PHRASE_BEATS) "phrase" else "half_phrase"
+            val phrase = s.phraseBeats
+            val mod = if (beats >= phrase) phrase else beats
+            val label = if (mod == phrase) "phrase" else "half_phrase"
             val snapped = snap(mod, s.phraseStart % mod)
             if (abs(snapped - k) <= beats / 2) return GridUnit(label, snapped)
         }
-        if (s.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE) return GridUnit("bar", snap(BAR_BEATS, s.downbeat))
+        if (s.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE) return GridUnit("bar", snap(s.barBeats, s.downbeat))
         return null
     }
 
@@ -404,8 +568,19 @@ object TransitionPlanner {
         }
         val firstSecondDb = (10 * log10(power / maxOf(n, 1) + 1e-12)).toFloat() - reference
 
+        // 前奏比正文安静但一下子就起来（清音吉他、镲片数拍、拨弦）也算猛起：淡入会把这一下吃掉。
+        // 按开头几秒自己的水平量起音，真正的渐起（铺底慢慢推上来）在这里也是慢的
+        val introEnd = minOf(smoothed.size, first + (HEAD_INTRO_US / head.blockUs).toInt())
+        val intro = (first until introEnd).map { smoothed[it] }.sorted()
+        val introReference = intro[((intro.size - 1) * LOUD_PERCENTILE).toInt()]
+        val introReached = (first until introEnd).firstOrNull { smoothed[it] >= introReference - ATTACK_DROP_DB }
+        val introAttackMs = ((introReached ?: introEnd) - first) * blockMs
+        val introFirstSecondDb = firstSecondDb + reference - introReference
+        val sharpIntro = introAttackMs <= SHARP_ATTACK_MS && introFirstSecondDb >= SHARP_FIRST_SECOND_DB
+
         val shape = when {
             attackMs <= SHARP_ATTACK_MS && firstSecondDb >= SHARP_FIRST_SECOND_DB -> HeadShape.SHARP
+            sharpIntro -> HeadShape.SHARP
             attackMs >= SLOW_ATTACK_MS || firstSecondDb < SLOW_FIRST_SECOND_DB -> HeadShape.SLOW
             else -> HeadShape.NORMAL
         }
@@ -472,7 +647,57 @@ object TransitionPlanner {
     /** 下一首进来至少比切点晚这么久，给主播放器切歌留时间 */
     private const val MIN_ENTRY_LEAD_MS = 200L
 
-    /** DJ 式交接的拍数，先试长的，速度差太大时退到短的 */
+    /** 代价寻优：上一首的出点最多往前退几小节 */
+    private const val MAX_BACK_BARS = 2
+
+    /** 代价的各项权重（量纲都是“分”，0 最好）：短交接、变速到上限、漂移到上限、退一整段交接、两边都满 */
+    private const val SHORT_MIX_COST = 0.35
+    private const val STRETCH_COST = 0.4
+    private const val DRIFT_COST = 0.3
+    private const val BACK_COST = 0.3
+
+    /** 跳过下一首没拍子的前奏：最多跳这么长，代价 */
+    private const val MAX_INTRO_SKIP_MS = 16_000L
+    private const val INTRO_SKIP_COST = 0.5
+    private const val DENSITY_COST = 0.5
+
+    /** 密度从 -[DENSITY_SPAN_DB] dB（空）到 0 dB（满）线性扣分 */
+    private const val DENSITY_SPAN_DB = 10.0
+
+    /**
+     * 回声间隔按速度挑拍数，落在 250–450 ms 的好听区间里：慢歌半拍；常规流行、电音附点八分（3/4 拍，
+     * DJ 常用，自带切分感）；快歌 1、3/2、2 拍里挑最接近 350 ms 的
+     */
+    private fun echoDelayUs(beatUs: Double): Double {
+        val bpm = 60_000_000.0 / beatUs
+        val multiples = when {
+            bpm < ECHO_SLOW_BPM -> listOf(0.5)
+            bpm < ECHO_FAST_BPM -> listOf(0.75)
+            else -> listOf(1.0, 1.5, 2.0)
+        }
+        return multiples.map { it * beatUs }.minBy { abs(it - ECHO_TARGET_DELAY_US) }
+    }
+
+    private const val ECHO_SLOW_BPM = 110.0
+    private const val ECHO_FAST_BPM = 145.0
+    private const val ECHO_TARGET_DELAY_US = 350_000.0
+
+    /** 回声单独响大约这么久下一首才进来（取整到回声次数，至少一次） */
+    private const val ECHO_SOLO_US = 700_000.0
+
+    /** 两首都不低于这个速度时只做短交接 */
+    private const val FAST_BPM = 160.0
+    private const val ECHO_REPEATS = 6
+    private const val ECHO_LEAD_MS = 1500L
+    private const val ECHO_IN_FADE_MS = 300L
+
+    /** 上一首自己的淡出比这个长就不加回声，直接交叉；短一些的淡出在开始淡的那个小节上回声收掉 */
+    private const val ECHO_MAX_NATURAL_FADE_MS = 8000L
+
+    /** 回声点最多比可信的节拍网格晚这么久 */
+    private const val ECHO_MAX_EXTRAPOLATE_US = 10_000_000.0
+
+    /** DJ 式交接的拍数（4/4 时；其他拍号取最近的整小节），先试长的，速度差太大时退到短的 */
     private const val MIX_BEATS_LONG = 16
     private const val MIX_BEATS_SHORT = 8
 
@@ -498,14 +723,14 @@ object TransitionPlanner {
     /** 小节、乐句检测的置信度要到这个才用 */
     const val MIN_DOWNBEAT_CONFIDENCE = 0.5
     private const val MIN_PHRASE_CONFIDENCE = 0.5
-    private const val BAR_BEATS = 4
-    private const val PHRASE_BEATS = 16
 
-    /** 交接那段两首的中频响度都在这段响的部分以下这么多以内，算都很满 */
-    private const val DENSE_DB = 3.0
+    /** 离 [target] 拍最近的整小节拍数，至少一小节 */
+    private fun barMultiple(target: Int, bar: Int) = (Math.round(target.toDouble() / bar).toInt() * bar).coerceAtLeast(bar)
 
-    /** DJ 式交接里下一首推上来至少要这么久 */
+
+    /** DJ 式交接里下一首推上来至少要这么久，或者至少下一首的这么多拍（快歌按拍数，取短的） */
     private const val MIN_MIX_FADE_IN_MS = 1500L
+    private const val MIN_MIX_FADE_IN_BEATS = 4
 
     /** 对拍的交叉淡化里，下一首至少比切点晚这么久进来 */
     private const val CROSSFADE_ENTRY_LEAD_MS = 800L
@@ -527,6 +752,9 @@ object TransitionPlanner {
     private const val ATTACK_DROP_DB = 6f
 
     private const val SHARP_ATTACK_MS = 150.0
+
+    /** 按前奏自己的水平量起音时看开头多长 */
+    private const val HEAD_INTRO_US = 3_000_000L
     private const val SHARP_FIRST_SECOND_DB = -8f
     private const val SLOW_ATTACK_MS = 1000.0
     private const val SLOW_FIRST_SECOND_DB = -15f
