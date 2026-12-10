@@ -17,8 +17,10 @@ import {
 import type { TransitionDeckColors } from '@/features/player/components/main/transitionDeckTheme'
 import {
 	beatSkipLabel,
+	echoSkipLabel,
 	formatCountdown,
 	formatMediaTime,
+	halvedLabel,
 	transitionSummary,
 } from '@/features/player/utils/transition'
 import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
@@ -95,6 +97,35 @@ function planStats(info: TransitionInfo, plan: TransitionPlan) {
 			value: bandsIsolated(plan) ? 'LR4 低/中/高' : '未启用',
 		},
 		{
+			label: '回声间隔',
+			value:
+				plan.echoDelayMs !== null
+					? `${(plan.echoDelayMs / 1000).toFixed(2)}s`
+					: '—',
+		},
+		{
+			label: '回声点',
+			value:
+				plan.mode === 'echo_out'
+					? plan.echoBackMs
+						? `退 ${(plan.echoBackMs / 1000).toFixed(1)}s`
+						: '小节末尾'
+					: '—',
+		},
+		{
+			label: '人声概率',
+			value:
+				plan.echoVocal !== null ? `${Math.round(plan.echoVocal * 100)}%` : '—',
+		},
+		{
+			label: '半速',
+			value: halvedLabel(plan.halved) ?? '无',
+		},
+		{
+			label: '代价',
+			value: plan.cost !== null ? plan.cost.toFixed(3) : '—',
+		},
+		{
 			label: '上一首速度',
 			value:
 				plan.auxSpeed !== null && Math.abs(plan.auxSpeed - 1) > 0.0005
@@ -119,6 +150,12 @@ function planStats(info: TransitionInfo, plan: TransitionPlan) {
 
 	if (plan.beatSkip) {
 		rows.push({ label: '跳过对拍', value: plan.beatSkip })
+	}
+
+	const echoSkip = echoSkipLabel(plan.echoSkip)
+
+	if (echoSkip) {
+		rows.push({ label: '跳过回声', value: echoSkip })
 	}
 
 	if (info.userChoice) {
@@ -326,16 +363,29 @@ function ProductView({
 				<View
 					style={[styles.controlDivider, { backgroundColor: deck.divider }]}
 				/>
-				<DeckControl
-					label='换低音'
-					accent={deck.incoming}
-					value={
-						bassSwapOffset !== null
-							? `+${(bassSwapOffset / 1000).toFixed(1)}s`
-							: '不换'
-					}
-					deck={deck}
-				/>
+				{plan.mode === 'echo_out' ? (
+					<DeckControl
+						label='回声'
+						accent={deck.incoming}
+						value={
+							plan.echoDelayMs !== null
+								? `${(plan.echoDelayMs / 1000).toFixed(2)}s`
+								: '—'
+						}
+						deck={deck}
+					/>
+				) : (
+					<DeckControl
+						label='换低音'
+						accent={deck.incoming}
+						value={
+							bassSwapOffset !== null
+								? `+${(bassSwapOffset / 1000).toFixed(1)}s`
+								: '不换'
+						}
+						deck={deck}
+					/>
+				)}
 			</View>
 		</View>
 	)

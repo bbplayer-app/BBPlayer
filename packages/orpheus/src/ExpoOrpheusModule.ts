@@ -184,6 +184,18 @@ export interface TransitionPlan {
 	tempoDiffPct: number | null
 	tailGrid: string | null
 	headGrid: string | null
+	/** 怀疑认成两倍速、按一半速度对拍的一侧：tail、head、both */
+	halved: string | null
+	/** 对拍方案的代价，各候选里选最小 */
+	cost: number | null
+	/** 回声收尾的回声间隔（上一首的一拍或两拍），不是回声收尾时为 null */
+	echoDelayMs: number | null
+	/** 想回声收尾但没做的原因：vocal、no_vocal_data、long_fade、fade_in、no_end、outside_valid、too_early */
+	echoSkip: string | null
+	/** 回声点附近的人声概率（没做时是找过的里面最大的） */
+	echoVocal: number | null
+	/** 为了避开人声，回声点比渐弱前最后一个小节提前了多久 */
+	echoBackMs: number | null
 }
 
 /** 响度包络：第 i 个点对应 startMs + i * stepMs，单位 dB */

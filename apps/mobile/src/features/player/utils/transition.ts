@@ -46,6 +46,17 @@ const SKIP_REASON_LABELS = new Map<string, string>([
 	['sleep_timer', '定时关闭'],
 ])
 
+/** 想回声收尾却没做的原因 */
+const ECHO_SKIP_LABELS = new Map<string, string>([
+	['vocal', '附近都有人声'],
+	['no_vocal_data', '没有人声数据'],
+	['long_fade', '上一首本来就是长淡出'],
+	['fade_in', '下一首是淡入'],
+	['no_end', '不知道这首在哪结束'],
+	['outside_valid', '结尾的拍子认不出来'],
+	['too_early', '回声点在开头之前'],
+])
+
 export function skipReasonLabel(reason: string | null | undefined) {
 	if (!reason) return '不过渡'
 
@@ -56,6 +67,21 @@ export function beatSkipLabel(reason: string | null | undefined) {
 	if (!reason) return null
 
 	return BEAT_SKIP_LABELS.get(reason) ?? reason
+}
+
+export function echoSkipLabel(reason: string | null | undefined) {
+	if (!reason) return null
+
+	return ECHO_SKIP_LABELS.get(reason) ?? reason
+}
+
+/** 被当成两倍速、按一半速度对拍的一侧 */
+export function halvedLabel(halved: string | null | undefined) {
+	if (!halved) return null
+
+	if (halved === 'both') return '两首'
+
+	return halved === 'tail' ? '上一首' : '下一首'
 }
 
 /** 过渡结束的时间（上一首的媒体时间） */
@@ -108,6 +134,14 @@ export function transitionSummary(info: TransitionInfo) {
 		const skip = beatSkipLabel(plan.beatSkip)
 
 		if (skip) lines.push(skip)
+
+		if (plan.mode === 'echo_out' && plan.echoDelayMs) {
+			const back = plan.echoBackMs
+				? `，往前退了 ${(plan.echoBackMs / 1000).toFixed(1)}s 避开人声`
+				: ''
+
+			lines.push(`回声间隔 ${(plan.echoDelayMs / 1000).toFixed(2)}s${back}`)
+		}
 	}
 
 	if (plan.inStartMs >= 1000) {

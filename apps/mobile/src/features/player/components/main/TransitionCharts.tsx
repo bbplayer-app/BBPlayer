@@ -42,6 +42,12 @@ const BASS_SWAP_RAMP_MS = 60
 /** 三段隔离下上一首中频在换低音后收掉的比例，和原生 OUT_MID_SHARE 一致 */
 const OUT_MID_SHARE = 0.6
 
+/** 回声收尾时原声收掉的时长 = 回声间隔 / 这个数，和原生一致 */
+const ECHO_DRY_FADE_DIVISOR = 25
+
+/** 回声返回时的干湿比，和原生 EchoOut.WET 一致 */
+const ECHO_WET = 0.8
+
 /** 调试包络图两条轨道的高度 */
 const ENVELOPE_LANE_HEIGHT = 58
 const ENVELOPE_LANE_GAP = 8
@@ -104,6 +110,44 @@ function incomingGain(plan: TransitionPlan, t: number) {
 	const x = (t - plan.inOffsetMs) / plan.inFadeMs
 
 	return x >= 1 ? 1 : Math.sin((x * Math.PI) / 2)
+}
+
+/** 回声返回的增益；不是回声收尾时为 null */
+function echoWetGain(plan: TransitionPlan, t: number) {
+	if (plan.mode !== 'echo_out' || !plan.echoDelayMs) return null
+
+	if (t < plan.outHoldMs) return 1
+
+	const f = t - plan.outHoldMs
+
+	if (f >= plan.outFadeMs) return 0
+
+	return Math.cos((f / plan.outFadeMs) * (Math.PI / 2))
+}
+
+/** 回声收尾时上一首的原声：保持结束后的二三十毫秒里很快收掉，只剩回声 */
+function outgoingDryGain(plan: TransitionPlan, t: number) {
+	const echo = echoWetGain(plan, t)
+
+	if (echo === null) return outgoingGain(plan, t)
+
+	if (t < plan.outHoldMs) return 1
+
+	const len = Math.max(1, (plan.echoDelayMs ?? 0) / ECHO_DRY_FADE_DIVISOR)
+	const f = t - plan.outHoldMs
+
+	if (f >= len) return 0
+
+	return Math.cos((f / len) * (Math.PI / 2))
+}
+
+/** 上一首实际听到的增益：回声收尾时是原声加上回声 */
+function outgoingAudibleGain(plan: TransitionPlan, t: number) {
+	const echo = echoWetGain(plan, t)
+
+	if (echo === null) return outgoingGain(plan, t)
+
+	return Math.min(1, outgoingDryGain(plan, t) + echo * ECHO_WET)
 }
 
 /** 对拍混音里有换低音才走原生三段隔离（BandIsolator） */
@@ -248,6 +292,14 @@ function mixCurvePath(
 }
 
 function mixCaption(plan: TransitionPlan, beatPeriodMs: number | undefined) {
+	if (plan.mode === 'echo_out' && plan.echoDelayMs) {
+		const back = plan.echoBackMs
+			? ` · 退 ${(plan.echoBackMs / 1000).toFixed(1)}s 避开人声`
+			: ''
+
+		return `回声 ${(plan.echoDelayMs / 1000).toFixed(2)}s${back}`
+	}
+
 	if (plan.mixBeats && plan.mixBeats > 0) {
 		const swap =
 			plan.bassSwapMs !== null && beatPeriodMs && beatPeriodMs > 0
@@ -316,11 +368,22 @@ export function TransitionMixWave({
 			outgoingCurve: mixCurvePath(
 				plotWidth,
 				range,
-				(t) => outgoingGain(plan, t),
+				(t) => outgoingDryGain(plan, t),
 				(g) =>
 					MIX_LANE_TOP_CENTER +
 					(1 - g) * (MIX_LANE_BOTTOM_CENTER - MIX_LANE_TOP_CENTER),
 			),
+			echoCurve:
+				plan.mode === 'echo_out'
+					? mixCurvePath(
+							plotWidth,
+							range,
+							(t) => (echoWetGain(plan, t) ?? 0) * ECHO_WET,
+							(g) =>
+								MIX_LANE_TOP_CENTER +
+								(1 - g) * (MIX_LANE_BOTTOM_CENTER - MIX_LANE_TOP_CENTER),
+						)
+					: null,
 			incomingCurve: mixCurvePath(
 				plotWidth,
 				range,
@@ -460,6 +523,17 @@ export function TransitionMixWave({
 					strokeJoin='round'
 					style='stroke'
 				/>
+				{drawing.echoCurve && (
+					<Path
+						path={drawing.echoCurve}
+						color={deck.outgoing}
+						opacity={0.45}
+						strokeWidth={1.2}
+						strokeCap='round'
+						strokeJoin='round'
+						style='stroke'
+					/>
+				)}
 				<Path
 					path={drawing.incomingCurve}
 					color={deck.incoming}
@@ -670,7 +744,7 @@ function outgoingLane(
 ): EnvelopeLane {
 	return {
 		toChart: (ms) => outgoingChartTime(plan, ms),
-		gain: (t) => outgoingGain(plan, t),
+		gain: (t) => outgoingAudibleGain(plan, t),
 		envelope: info.tail,
 		beats: info.tailBeats,
 	}

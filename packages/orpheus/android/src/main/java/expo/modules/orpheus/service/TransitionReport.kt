@@ -31,6 +31,12 @@ object TransitionReport {
         "tempoDiffPct" to plan.beats?.tempoDiffPct,
         "tailGrid" to plan.tailGrid,
         "headGrid" to plan.headGrid,
+        "halved" to plan.halved,
+        "cost" to plan.cost,
+        "echoDelayMs" to plan.echoDelayMs?.toDouble(),
+        "echoSkip" to plan.echoSkip,
+        "echoVocal" to plan.echoVocal,
+        "echoBackMs" to plan.echoBackMs?.toDouble(),
     )
 
     /** 包络降到 [ENVELOPE_STEP_US] 一个点（按能量平均），{ startMs, stepMs, db[] } */
