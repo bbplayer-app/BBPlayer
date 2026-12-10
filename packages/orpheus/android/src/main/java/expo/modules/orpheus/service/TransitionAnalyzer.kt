@@ -13,6 +13,7 @@ import expo.modules.orpheus.mixer.PcmConsumer
 import expo.modules.orpheus.telemetry.LogTags
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Executors
 
 /**
  * 给智能过渡算音量包络：用一个不出声的播放器（见 [expo.modules.orpheus.mixer.AnalysisOutputProvider]）
@@ -45,6 +46,11 @@ class TransitionAnalyzer(
     private data class Key(val mediaId: String, val kind: Kind)
 
     private val handler = Handler(Looper.getMainLooper())
+
+    /** 解码停在标称时长之前时，用已收到的部分把节拍算完（重活，不放主线程） */
+    private val finisher = Executors.newSingleThreadExecutor { Thread(it, "OrpheusAnalysisFinish") }
+    private var lastDecodedUs = -1L
+    private var stalledChecks = 0
     private val collector = Collector(modelLoader, vocalLoader)
     private var player: ExoPlayer? = null
     private val queue = ArrayDeque<Job>()
@@ -67,6 +73,38 @@ class TransitionAnalyzer(
                     "decoded_to=${collector.decodedToUs() / 1000}"
             }
             complete(job, ok = false, reason = diag)
+        }
+    }
+
+    /**
+     * 实际音频可能比播放器给的时长短（B 站 DASH 的时长按视频算，音频常短几百毫秒），解码到头也到不了
+     * [Job.endUs]，分析播放器又停在缓冲里不进 ENDED，只能等超时。每秒看一次解码进度，
+     * 连续 [STALL_CHECKS] 次没动、离标称结尾又不远，就按已收到的算完
+     */
+    private val stallRunnable = object : Runnable {
+        override fun run() {
+            val job = running ?: return
+            val decoded = collector.decodedToUs()
+            if (decoded >= 0 && decoded == lastDecodedUs) stalledChecks++ else stalledChecks = 0
+            lastDecodedUs = decoded
+            if (stalledChecks >= STALL_CHECKS && decoded >= job.endUs - STALL_TOLERANCE_US) {
+                NativeLog.info(
+                    LogTags.AUDIO,
+                    "crossfade.analysis_stalled",
+                    mapOf(
+                        "track.id" to job.item.mediaId,
+                        "crossfade.kind" to job.kind.name.lowercase(),
+                        "crossfade.decoded_to_ms" to decoded / 1000,
+                        "crossfade.end_ms" to job.endUs / 1000,
+                    ),
+                )
+                finisher.execute {
+                    collector.finishNow()
+                    handler.post { if (running === job) complete(job, ok = true) }
+                }
+                return
+            }
+            handler.postDelayed(this, STALL_CHECK_MS)
         }
     }
 
@@ -116,6 +154,7 @@ class TransitionAnalyzer(
 
     fun release() {
         handler.removeCallbacksAndMessages(null)
+        finisher.shutdown()
         queue.clear()
         pending.clear()
         running = null
@@ -142,11 +181,15 @@ class TransitionAnalyzer(
         p.prepare()
         p.play()
         handler.postDelayed(timeoutRunnable, JOB_TIMEOUT_MS)
+        lastDecodedUs = -1L
+        stalledChecks = 0
+        handler.postDelayed(stallRunnable, STALL_CHECK_MS)
     }
 
     private fun complete(job: Job, ok: Boolean, reason: String? = null) {
         if (running !== job) return
         handler.removeCallbacks(timeoutRunnable)
+        handler.removeCallbacks(stallRunnable)
         running = null
         val envelope = collector.end().takeIf { ok }
         player?.let {
@@ -328,20 +371,33 @@ class TransitionAnalyzer(
                 s.push(mediaTimeUs, sampleRate, channels, floats, frames)
                 if (s.reachedEnd && !s.beatsDone) {
                     // 在分析播放器的线程上算，避免占主线程
-                    runCatching {
-                        s.finishBeats(
-                            net = beatModel(),
-                            onModelError = { NativeLog.warning(LogTags.AUDIO, "crossfade.beat_model_failed", error = it) },
-                            vocalNet = if (s.tail) vocalModel() else null,
-                            onVocalError = { NativeLog.warning(LogTags.AUDIO, "crossfade.vocal_model_failed", error = it) },
-                        )
-                    }.onFailure {
-                        s.abandonBeats()
-                        NativeLog.warning(LogTags.AUDIO, "crossfade.beat_analysis_failed", error = it)
-                    }
+                    finish(s)
                     onReachedEnd?.invoke()
                     onReachedEnd = null
                 }
+            }
+        }
+
+        private fun finish(s: SegmentAnalysis) {
+            runCatching {
+                s.finishBeats(
+                    net = beatModel(),
+                    onModelError = { NativeLog.warning(LogTags.AUDIO, "crossfade.beat_model_failed", error = it) },
+                    vocalNet = if (s.tail) vocalModel() else null,
+                    onVocalError = { NativeLog.warning(LogTags.AUDIO, "crossfade.vocal_model_failed", error = it) },
+                )
+            }.onFailure {
+                s.abandonBeats()
+                NativeLog.warning(LogTags.AUDIO, "crossfade.beat_analysis_failed", error = it)
+            }
+        }
+
+        /** 解码停在窗口结尾之前：按已收到的部分把节拍算完，之后不再等 [onReachedEnd] */
+        fun finishNow() {
+            synchronized(lock) {
+                val s = segment ?: return
+                if (!s.beatsDone) finish(s)
+                onReachedEnd = null
             }
         }
 
@@ -368,6 +424,11 @@ class TransitionAnalyzer(
         private const val HEAD_BEAT_WINDOW_US = 30_000_000L
 
         private const val JOB_TIMEOUT_MS = 20_000L
+        private const val STALL_CHECK_MS = 1000L
+        private const val STALL_CHECKS = 2
+
+        /** 解码停在离标称结尾这么近以内，才当成“音频比标称短”按已收到的算 */
+        private const val STALL_TOLERANCE_US = 3_000_000L
         private const val MAX_RESULTS = 32
     }
 }

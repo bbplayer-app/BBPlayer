@@ -57,13 +57,22 @@ internal open class TransitionShape(
     fun echoSend(k: Long): Float =
         if (echoDelayFrames <= 0 || k < holdFrames - echoDelayFrames) 0f else outgoingGain(k)
 
-    /** 回声返回的增益：保持结束后在 [fadeFrames] 内按 cos 收到 0，保证到点一定结束 */
+    /**
+     * 回声返回的增益：保持结束后在 [fadeFrames] 内按 cos 收到 0，保证到点一定结束。
+     * 下一首是猛起（几乎不淡入）时，它一进来就在一个回声间隔内把回声压掉：
+     * 回声尾巴叠在满音量的第一拍上会顶到限幅，听着也糊
+     */
     open fun echoWet(k: Long): Float {
         if (echoDelayFrames <= 0) return 0f
-        if (k < holdFrames) return 1f
+        val duck = if (inFadeFrames * ECHO_DUCK_FADE_DIVISOR <= echoDelayFrames && k > inOffsetFrames) {
+            (1f - (k - inOffsetFrames).toFloat() / echoDelayFrames).coerceAtLeast(0f)
+        } else {
+            1f
+        }
+        if (k < holdFrames) return duck
         val f = k - holdFrames
         if (f >= fadeFrames) return 0f
-        return cos(PI / 2 * f / fadeFrames).toFloat()
+        return cos(PI / 2 * f / fadeFrames).toFloat() * duck
     }
 
     /** 下一首（从 [inOffsetFrames] 起放）第 [k] 帧的淡入增益 */
@@ -142,6 +151,9 @@ internal open class TransitionShape(
 
         /** 回声收尾时原声收掉的时长 = 回声间隔 / 这个数 */
         const val ECHO_DRY_FADE_FRAMES_DIVISOR = 25L
+
+        /** 下一首淡入短于回声间隔的这么多分之一（猛起、几乎不淡入）时，它一进来就压掉回声 */
+        const val ECHO_DUCK_FADE_DIVISOR = 4L
     }
 }
 
