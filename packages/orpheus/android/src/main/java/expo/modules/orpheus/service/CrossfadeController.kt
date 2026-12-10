@@ -199,11 +199,9 @@ class CrossfadeController(
                 analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.TAIL)
                     ?.let { TransitionPlanner.plan(it, durationMs, maxFadeMs, head) }
                     ?.let {
-                        TransitionPlanner.alignBeats(
-                            it,
-                            analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.TAIL)?.beats,
-                            nextItem?.let { n -> analyzer.envelope(n.mediaId, TransitionAnalyzer.Kind.HEAD)?.beats },
-                        )
+                        val tailEnv = analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.TAIL)
+                        val headEnv = nextItem?.let { n -> analyzer.envelope(n.mediaId, TransitionAnalyzer.Kind.HEAD) }
+                        TransitionPlanner.alignBeats(it, tailEnv?.beats, headEnv?.beats, tailEnv?.key, headEnv?.key)
                     }
                     ?: fixed
 
@@ -323,8 +321,10 @@ class CrossfadeController(
 
     /** automix 前期只记日志：两首的速度、置信度和速度差（把 2 倍关系当作同一速度） */
     private fun beatAttrs(tailId: String, nextId: String?): Map<String, Any?> {
-        val tail = analyzer.envelope(tailId, TransitionAnalyzer.Kind.TAIL)?.beats
-        val head = nextId?.let { analyzer.envelope(it, TransitionAnalyzer.Kind.HEAD)?.beats }
+        val tailEnv = analyzer.envelope(tailId, TransitionAnalyzer.Kind.TAIL)
+        val headEnv = nextId?.let { analyzer.envelope(it, TransitionAnalyzer.Kind.HEAD) }
+        val tail = tailEnv?.beats
+        val head = headEnv?.beats
         val diff = if (tail != null && head != null) {
             listOf(0.5, 1.0, 2.0).minOf { abs(head.bpm * it / tail.bpm - 1) } * 100
         } else {
@@ -333,13 +333,18 @@ class CrossfadeController(
         return mapOf(
             "crossfade.tail_bpm" to tail?.bpm?.let { "%.2f".format(it) },
             "crossfade.tail_beat_confidence" to tail?.confidence?.let { "%.2f".format(it) },
+            "crossfade.tail_percussion" to tail?.grid?.percussion?.let { "%.3f".format(it) },
             "crossfade.tail_downbeat_confidence" to tail?.grid?.structure?.downbeatConfidence?.let { "%.2f".format(it) },
             "crossfade.tail_phrase_confidence" to tail?.grid?.structure?.phraseConfidence?.let { "%.2f".format(it) },
             "crossfade.head_bpm" to head?.bpm?.let { "%.2f".format(it) },
             "crossfade.head_beat_confidence" to head?.confidence?.let { "%.2f".format(it) },
+            "crossfade.head_percussion" to head?.grid?.percussion?.let { "%.3f".format(it) },
             "crossfade.head_downbeat_confidence" to head?.grid?.structure?.downbeatConfidence?.let { "%.2f".format(it) },
             "crossfade.head_phrase_confidence" to head?.grid?.structure?.phraseConfidence?.let { "%.2f".format(it) },
             "crossfade.tempo_diff_pct" to diff?.let { "%.2f".format(it) },
+            "crossfade.tail_key" to tailEnv?.key?.let { "${it.name} ${it.camelot} %.2f".format(it.confidence) },
+            "crossfade.head_key" to headEnv?.key?.let { "${it.name} ${it.camelot} %.2f".format(it.confidence) },
+            "crossfade.beat_model" to tail?.grid?.model,
         )
     }
 

@@ -83,6 +83,8 @@ dependencies {
     implementation "androidx.media3:media3-datasource-okhttp:1.9.0"
     implementation "com.squareup.okhttp3:okhttp:4.12.0"
     implementation "androidx.documentfile:documentfile:1.0.1"
+    // 端上跑节拍模型（beat_this small0，见 BeatModel.kt）
+    implementation "com.google.ai.edge.litert:litert:1.4.2"
     compileOnly "com.facebook.react:react-android"
     // 运行时由 @sentry/react-native 提供，版本随它走
     compileOnly project(':sentry_react-native')

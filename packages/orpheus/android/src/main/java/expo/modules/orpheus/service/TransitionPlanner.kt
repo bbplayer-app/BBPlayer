@@ -179,14 +179,25 @@ object TransitionPlanner {
      * 淡出后进入和硬切选下一首的第一拍，对在上一首结束附近的那拍上，让节奏接着走。
      * 交叉过长时，两首速度的微小差异会累积成听得出的错拍，所以按速度差缩短交叉。
      */
-    fun alignBeats(plan: Plan, tail: Beats?, next: Beats?): Plan {
+    /**
+     * @param tailKey 上一首结尾的调性、[headKey] 下一首开头的调性，都有把握又不和谐时不做长对拍
+     *   （两首长时间叠在一起会打架），只试短的
+     */
+    fun alignBeats(
+        plan: Plan,
+        tail: Beats?,
+        next: Beats?,
+        tailKey: KeyDetector.Key? = null,
+        headKey: KeyDetector.Key? = null,
+    ): Plan {
         if (plan.source != "analyzed") return plan
         if (tail == null || next == null) return plan.copy(beatSkip = "no_beats")
         if (tail.confidence < MIN_BEAT_CONFIDENCE || next.confidence < MIN_BEAT_CONFIDENCE) {
             return plan.copy(beatSkip = "low_confidence")
         }
-        // 没有鼓的（钢琴、弦乐、清唱）：拍子常被认成两倍快，对拍也没意义
-        if (tail.grid.percussion < MIN_PERCUSSION || next.grid.percussion < MIN_PERCUSSION) {
+        // 没有鼓的慢歌（钢琴弹唱、清唱）拍子常被认成两倍快。只有认出来的速度偏快、
+        // 一半也说得通时才拿鼓点判断；速度本来就不快的，鼓不明显也照样对拍
+        if (suspectDoubled(tail) || suspectDoubled(next)) {
             return plan.copy(beatSkip = "no_drums")
         }
         val ratio = listOf(0.5, 1.0, 2.0).minBy { abs(next.bpm * it / tail.bpm - 1) }
@@ -195,8 +206,12 @@ object TransitionPlanner {
         // 先试不变速的长交接；速度对不上时让上一首变速对上，再不行退到短交接
         val matched = next.bpm * ratio / tail.bpm
         val skips = ArrayList<String>()
-        beatMix(plan, tail, next, ratio, MIX_BEATS_LONG, 1.0, skips)?.let { return it }
-        if (diff > MIN_STRETCH) beatMix(plan, tail, next, ratio, MIX_BEATS_LONG, matched, skips)?.let { return it }
+        if (keyClash(tailKey, headKey)) {
+            skips.add("key_clash")
+        } else {
+            beatMix(plan, tail, next, ratio, MIX_BEATS_LONG, 1.0, skips)?.let { return it }
+            if (diff > MIN_STRETCH) beatMix(plan, tail, next, ratio, MIX_BEATS_LONG, matched, skips)?.let { return it }
+        }
         beatMix(plan, tail, next, ratio, MIX_BEATS_SHORT, 1.0, skips)?.let { return it }
         val mixSkip = skips.lastOrNull()?.let { "mix_$it" }
         if (diff > MAX_TEMPO_DIFF) return plan.copy(beatSkip = mixSkip ?: "tempo_diff")
@@ -463,9 +478,22 @@ object TransitionPlanner {
 
     /**
      * 高频起音占比低于这个算没有鼓。测试歌：有鼓的流行/摇滚/电子 0.034–0.064，
-     * 钢琴弹唱（Someone Like You 开头）0.017–0.030，钢琴独奏、交响 0.001–0.02
+     * 钢琴弹唱（Someone Like You 开头）0.017–0.030，钢琴独奏、交响 0.001–0.02。
+     * 只配合 [DOUBLED_SUSPECT_BPM] 用，不单独拦对拍
      */
     private const val MIN_PERCUSSION = 0.032
+
+    /** 调性置信度到这么多才拿来判断和不和谐 */
+    private const val MIN_KEY_CONFIDENCE = 0.8
+
+    fun keyClash(a: KeyDetector.Key?, b: KeyDetector.Key?): Boolean =
+        a != null && b != null && a.confidence >= MIN_KEY_CONFIDENCE && b.confidence >= MIN_KEY_CONFIDENCE &&
+            !KeyDetector.compatible(a, b)
+
+    /** 认出的速度不低于这个时，才怀疑是没鼓的慢歌被认成了两倍快（一半是 57 BPM 以上的慢歌） */
+    private const val DOUBLED_SUSPECT_BPM = 115.0
+
+    private fun suspectDoubled(b: Beats) = b.bpm >= DOUBLED_SUSPECT_BPM && b.grid.percussion < MIN_PERCUSSION
 
     /** 小节、乐句检测的置信度要到这个才用 */
     private const val MIN_DOWNBEAT_CONFIDENCE = 0.5

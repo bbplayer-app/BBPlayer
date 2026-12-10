@@ -419,9 +419,10 @@ class OrpheusMusicService : MediaLibraryService() {
                 mainPlayer = player!!,
                 mixer = m,
                 auxPlayerFactory = { buildAuxPlayer(m, dataSourceFactory, testForceMediaCodec) },
-                analyzer = TransitionAnalyzer { consumer ->
-                    buildAnalysisPlayer(consumer, dataSourceFactory, testForceMediaCodec)
-                },
+                analyzer = TransitionAnalyzer(
+                    playerFactory = { consumer -> buildAnalysisPlayer(consumer, dataSourceFactory, testForceMediaCodec) },
+                    modelLoader = { BeatModel.load(this) },
+                ),
                 sleepTimerStopAt = { sleepTimerManager?.getStopTimeMs() },
             )
         }

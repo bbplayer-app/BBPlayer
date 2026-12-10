@@ -19,10 +19,16 @@ import kotlin.math.log10
  * 给智能过渡算音量包络：用一个不出声的播放器（见 [expo.modules.orpheus.mixer.AnalysisOutputProvider]）
  * 以解码速度跑一遍上一首的结尾（[Kind.TAIL]）或下一首的开头（[Kind.HEAD]），按块记下响度（结尾 [TAIL_BLOCK_US]，开头 [HEAD_BLOCK_US]，开头要量起音快慢所以更细）。
  *
+ * 同一段音频只算一次频谱（[AudioFrontend]），拿去找拍子（[BeatTracker]，有 [BeatModel] 时用模型）和判断调性（[KeyDetector]）。
+ *
  * 一次只跑一个任务，结果按歌缓存。只在主线程上使用。
  */
 @UnstableApi
-class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) {
+class TransitionAnalyzer(
+    private val playerFactory: (PcmConsumer) -> ExoPlayer,
+    /** 节拍模型；为 null 或加载失败时只用谱通量找拍子 */
+    modelLoader: (() -> BeatModel)? = null,
+) {
     enum class Kind { TAIL, HEAD }
 
     enum class Status { NONE, PENDING, READY, FAILED }
@@ -35,6 +41,7 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
      * @param db 每块的均方响度（dBFS），这一块没有数据时是 NaN
      * @param endUs 实际解码到的最后的媒体时间（结尾分析时就是这首真正的长度）
      * @param beats 节拍网格（拍子不清楚、太短时是 null），时间换成了媒体时间
+     * @param key 这一段的调性，算不出来时是 null
      */
     class Envelope(
         val startUs: Long,
@@ -42,6 +49,7 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
         val db: FloatArray,
         val endUs: Long,
         val beats: Beats?,
+        val key: KeyDetector.Key? = null,
     ) {
         fun blockStartUs(i: Int): Long = startUs + i * blockUs
     }
@@ -71,7 +79,7 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
     private data class Key(val mediaId: String, val kind: Kind)
 
     private val handler = Handler(Looper.getMainLooper())
-    private val collector = Collector()
+    private val collector = Collector(modelLoader)
     private var player: ExoPlayer? = null
     private val queue = ArrayDeque<Job>()
     private var running: Job? = null
@@ -146,6 +154,7 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
         pending.clear()
         running = null
         collector.end()
+        collector.release()
         player?.let {
             it.removeListener(playerListener)
             it.release()
@@ -206,12 +215,18 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
                 attrs["crossfade.beat_count"] = b.count
                 attrs["crossfade.tempo_agreement"] = "%.2f".format(g.tempoAgreement)
                 attrs["crossfade.percussion"] = "%.3f".format(g.percussion)
+                attrs["crossfade.beat_model"] = g.model
                 g.structure?.let { st ->
                     attrs["crossfade.downbeat_ms"] = (b.firstBeatUs + st.downbeat * b.periodUs).toLong() / 1000
                     attrs["crossfade.downbeat_confidence"] = "%.2f".format(st.downbeatConfidence)
                     attrs["crossfade.phrase_ms"] = (b.firstBeatUs + st.phraseStart * b.periodUs).toLong() / 1000
                     attrs["crossfade.phrase_confidence"] = "%.2f".format(st.phraseConfidence)
                 }
+            }
+            envelope.key?.let { k ->
+                attrs["crossfade.key"] = k.name
+                attrs["crossfade.camelot"] = k.camelot
+                attrs["crossfade.key_confidence"] = "%.2f".format(k.confidence)
             }
             NativeLog.info(LogTags.AUDIO, "crossfade.analyzed", attrs)
         } else {
@@ -231,7 +246,7 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
     }
 
     /** 在分析播放器的播放线程上收 PCM，按块累加 */
-    private class Collector : PcmConsumer {
+    private class Collector(private val modelLoader: (() -> BeatModel)?) : PcmConsumer {
         private val lock = Any()
         private var active = false
         private var windowStartUs = 0L
@@ -240,9 +255,12 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
         private var blockUs = TAIL_BLOCK_US
         private var beatsBeforeFade = false
 
-        /** 节拍检测：按第一次收到的采样率建，中途采样率或声道变了就放弃 */
-        private var tracker: BeatTracker? = null
+        /** 频谱：按第一次收到的采样率建，中途采样率变了或跳转过就放弃 */
+        private var frontend: AudioFrontend? = null
         private var trackerRate = 0
+        private var model: BeatModel? = null
+        private var modelFailed = false
+        private var key: KeyDetector.Key? = null
         private var trackerFailed = false
         private var trackerOriginUs = C.TIME_UNSET
         private var mono = FloatArray(0)
@@ -265,7 +283,8 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
                 windowStartUs = startUs
                 windowEndUs = endUs
                 this.envelopeEndUs = envelopeEndUs
-                tracker = null
+                frontend = null
+                key = null
                 trackerRate = 0
                 trackerFailed = false
                 trackerOriginUs = C.TIME_UNSET
@@ -282,27 +301,59 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
 
         fun beatElapsedMs(): Long = synchronized(lock) { beatNanos / 1_000_000 }
 
-        /** 跑完节拍检测（只跑一次）。在分析播放器的线程上调用，避免占主线程 */
-        private fun finishBeats() {
+        /**
+         * 算频谱、跑模型、找拍子、判调性（只跑一次）。在分析播放器的线程上调用，避免占主线程。
+         * [heavy] 为 false 时（超时等走主线程的收尾）直接放弃，不在主线程上跑这些
+         */
+        private fun finishBeats(heavy: Boolean = true) {
             if (gridDone) return
             gridDone = true
-            val t = tracker ?: return
+            val fe = frontend ?: return
+            frontend = null
+            if (trackerFailed || !heavy) return
             val start = System.nanoTime()
-            grid = if (trackerFailed) {
-                null
-            } else {
-                runCatching {
-                    // 结尾只用渐弱开始之前的部分：渐弱里的拍子越来越弱，会把置信度拉低
-                    val fadeStartUs = if (beatsBeforeFade) {
-                        buildEnvelope(null)?.let { TransitionPlanner.tailShape(it) }?.fadeStartUs
-                    } else {
-                        null
-                    }
-                    t.finish(fadeStartUs?.let { (it - trackerOriginUs).toDouble() } ?: Double.MAX_VALUE)
-                }.getOrNull()
+            runCatching {
+                val spectra = fe.finish() ?: return@runCatching
+                val activations = beatModel()?.let { m ->
+                    runCatching { m.run(spectra) }
+                        .onFailure { NativeLog.warning(LogTags.AUDIO, "crossfade.beat_model_failed", error = it) }
+                        .getOrNull()
+                }
+                // 结尾只用渐弱开始之前的部分：渐弱里的拍子越来越弱，会把置信度拉低
+                val fadeStartUs = if (beatsBeforeFade) {
+                    buildEnvelope(null)?.let { TransitionPlanner.tailShape(it) }?.fadeStartUs
+                } else {
+                    null
+                }
+                grid = BeatTracker().analyze(
+                    spectra,
+                    activations,
+                    fadeStartUs?.let { (it - trackerOriginUs).toDouble() } ?: Double.MAX_VALUE,
+                )
+                key = KeyDetector.detect(spectra)
             }
             beatNanos += System.nanoTime() - start
-            tracker = null
+        }
+
+        /** 第一次用到时加载模型；失败一次就不再试 */
+        private fun beatModel(): BeatModel? {
+            model?.let { return it }
+            val loader = modelLoader ?: return null
+            if (modelFailed) return null
+            return runCatching { loader() }
+                .onSuccess { model = it }
+                .onFailure {
+                    modelFailed = true
+                    NativeLog.warning(LogTags.AUDIO, "crossfade.beat_model_failed", error = it)
+                }
+                .getOrNull()
+        }
+
+        fun release() {
+            synchronized(lock) {
+                model?.close()
+                model = null
+            }
         }
 
         fun decodedToUs(): Long = synchronized(lock) { if (maxEndUs == C.TIME_UNSET) -1 else maxEndUs }
@@ -313,7 +364,7 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
                 if (!active) return null
                 active = false
                 onReachedEnd = null
-                finishBeats()
+                finishBeats(heavy = false)
                 val g = grid
                 val beats = if (g == null || trackerOriginUs == C.TIME_UNSET) {
                     null
@@ -327,7 +378,7 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
                         grid = g,
                     )
                 }
-                return buildEnvelope(beats)
+                return buildEnvelope(beats)?.let { Envelope(it.startUs, it.blockUs, it.db, it.endUs, it.beats, key) }
             }
         }
 
@@ -384,15 +435,15 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
                 }
                 if (feedBeats && monoCount > 0) {
                     val beatStart = System.nanoTime()
-                    if (tracker == null) {
-                        tracker = BeatTracker(sampleRate)
+                    if (frontend == null) {
+                        frontend = AudioFrontend(sampleRate)
                         trackerRate = sampleRate
                         trackerOriginUs = startUs + monoStart * C.MICROS_PER_SECOND / sampleRate
                     }
                     if (sampleRate != trackerRate) {
                         trackerFailed = true
                     } else {
-                        tracker?.push(mono, 0, monoCount)
+                        frontend?.push(mono, 0, monoCount)
                     }
                     beatNanos += System.nanoTime() - beatStart
                 }
@@ -411,7 +462,7 @@ class TransitionAnalyzer(private val playerFactory: (PcmConsumer) -> ExoPlayer) 
             synchronized(lock) {
                 lastEndUs = C.TIME_UNSET
                 // 跳转过就接不上了，节拍网格不可信
-                if (tracker != null) trackerFailed = true
+                if (frontend != null) trackerFailed = true
             }
         }
     }
