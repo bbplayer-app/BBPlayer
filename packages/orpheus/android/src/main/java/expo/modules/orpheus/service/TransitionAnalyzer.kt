@@ -86,6 +86,9 @@ class TransitionAnalyzer(
     private var runningStartedAt = 0L
     private val pending = HashSet<Key>()
 
+    /** 每个任务结束（成功或失败）后在主线程上调用 */
+    var onResult: ((mediaId: String, kind: Kind) -> Unit)? = null
+
     /** 最近的结果，null 表示分析失败 */
     private val results = object : LinkedHashMap<Key, Envelope?>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, Envelope?>?) = size > MAX_RESULTS
@@ -243,6 +246,7 @@ class TransitionAnalyzer(
             )
         }
         startNext()
+        onResult?.invoke(job.item.mediaId, job.kind)
     }
 
     /** 在分析播放器的播放线程上收 PCM，按块累加 */

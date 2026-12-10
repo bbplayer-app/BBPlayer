@@ -42,6 +42,8 @@ class CrossfadeController(
     private val analyzer: TransitionAnalyzer,
     /** 定时停止的时间（System.currentTimeMillis），没开时为 null */
     private val sleepTimerStopAt: () -> Long?,
+    /** 发给界面的事件（onTransitionChanged、onBeatGridChanged），在主线程上调用 */
+    private val onEvent: (name: String, body: Map<String, Any?>) -> Unit = { _, _ -> },
 ) {
     /**
      * ARMED：辅助播放器在预载，等切点。SPLICED：上一首已经交给辅助 deck，主播放器还静音放着上一首，等下一首该进来。
@@ -68,7 +70,28 @@ class CrossfadeController(
     /** 规划时定好的下一首起点，下一首没变时交接用它 */
     private var plannedNextStartMs: Long? = null
 
-    /** 这次过渡里上一首在辅助播放器上要变到的倍速，1 表示不变速 */
+    /** 当前这次过渡（或计划）是哪两首、怎么过渡，界面显示用 */
+    private var shownPlan: TransitionPlanner.Plan? = null
+    private var shownFromId: String? = null
+    private var shownToId: String? = null
+    private var publishedSignature: String? = null
+
+    /** 当前这次过渡已经切到下一首、没有被打断：上一首淡完就算完成 */
+    private var completedSwitch = false
+
+    /** 用户对当前这首结尾的选择：skip 不过渡，plain 不对拍 */
+    private var userChoice: Pair<TrackKey, String>? = null
+
+    /** 过渡信息，界面打开时先取一次，之后跟着 onTransitionChanged 更新 */
+    var transitionInfo: Map<String, Any?> = mapOf("phase" to "idle")
+        private set
+
+    /** 界面要不要当前这首的节拍网格（背景跟拍） */
+    private var beatGridActive = false
+    private var beatGridSignature: String? = null
+
+    var beatGridInfo: Map<String, Any?>? = null
+        private set
 
     /** 主播放器正在因为过渡切到下一首：这次切歌算自然切歌，不算用户操作 */
     var isSeekingForCrossfade = false
@@ -107,7 +130,10 @@ class CrossfadeController(
                 oldPosition.mediaItemIndex != newPosition.mediaItemIndex
             ) {
                 decidedFor = null
+                userChoice = null
                 interrupt("seek")
+                if (state == State.IDLE) publish("idle")
+                refreshBeatGrid()
             }
         }
 
@@ -149,10 +175,15 @@ class CrossfadeController(
             )
             mixer.cancelTransition(AUX_ERROR_FADE_MS)
             finish()
+            publish("idle")
         }
     }
 
     init {
+        analyzer.onResult = { _, _ ->
+            refreshBeatGrid()
+            poll()
+        }
         mainPlayer.addListener(mainListener)
         if (mainPlayer.isPlaying) handler.post(pollRunnable)
     }
@@ -172,8 +203,12 @@ class CrossfadeController(
     }
 
     private fun poll() {
+        refreshBeatGrid()
         if (state != State.IDLE) return
-        if (!GeneralStorage.isCrossfadeEnabled()) return
+        if (!GeneralStorage.isCrossfadeEnabled()) {
+            publish("idle")
+            return
+        }
         val p = mainPlayer
         if (!p.isPlaying) return
         val item = p.currentMediaItem ?: return
@@ -192,6 +227,7 @@ class CrossfadeController(
             nextItem?.let { analyzer.request(it, TransitionAnalyzer.Kind.HEAD) }
         }
         val fixed = TransitionPlanner.fixed(durationMs, maxFadeMs)
+        val choice = userChoice?.takeIf { it.first == key }?.second
         // 下一首的开头通常比结尾先分析完；还没好就按普通开头处理，交接时再取一次起点
         val head = nextItem?.let { TransitionPlanner.head(analyzer.envelope(it.mediaId, TransitionAnalyzer.Kind.HEAD)) }
         val plan = when (analyzer.status(item.mediaId, TransitionAnalyzer.Kind.TAIL)) {
@@ -199,9 +235,14 @@ class CrossfadeController(
                 analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.TAIL)
                     ?.let { TransitionPlanner.plan(it, durationMs, maxFadeMs, head) }
                     ?.let {
-                        val tailEnv = analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.TAIL)
-                        val headEnv = nextItem?.let { n -> analyzer.envelope(n.mediaId, TransitionAnalyzer.Kind.HEAD) }
-                        TransitionPlanner.alignBeats(it, tailEnv?.beats, headEnv?.beats, tailEnv?.key, headEnv?.key)
+                        // 用户选了普通过渡就不对拍
+                        if (choice == Choice.PLAIN) {
+                            it.copy(beatSkip = "user")
+                        } else {
+                            val tailEnv = analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.TAIL)
+                            val headEnv = nextItem?.let { n -> analyzer.envelope(n.mediaId, TransitionAnalyzer.Kind.HEAD) }
+                            TransitionPlanner.alignBeats(it, tailEnv?.beats, headEnv?.beats, tailEnv?.key, headEnv?.key)
+                        }
                     }
                     ?: fixed
 
@@ -212,10 +253,24 @@ class CrossfadeController(
             TransitionAnalyzer.Status.FAILED -> fixed
         }
         val cutMs = plan.cutMs
-        if (positionMs < cutMs - PREPARE_LEAD_MS) return
+        if (positionMs < cutMs - PREPARE_LEAD_MS) {
+            when {
+                choice == Choice.SKIP -> {
+                    decidedFor = key
+                    logSkipped("user", item.mediaId)
+                    publish("skipped", plan, item.mediaId, nextItem?.mediaId, "user")
+                }
+                // 节拍网格要了这首的结尾时很早就能定下计划，界面仍然到快放完时才显示
+                nextItem == null || p.repeatMode == Player.REPEAT_MODE_ONE ||
+                    positionMs < durationMs - ANALYZE_LEAD_MS -> publish("idle")
+                else -> publish("planned", plan, item.mediaId, nextItem.mediaId)
+            }
+            return
+        }
 
         decidedFor = key
         val skipReason = when {
+            choice == Choice.SKIP -> "user"
             positionMs > cutMs - MIN_PREPARE_LEAD_MS -> "late"
             nextItem == null -> "last_track"
             p.repeatMode == Player.REPEAT_MODE_ONE -> "repeat_one"
@@ -227,6 +282,11 @@ class CrossfadeController(
         }
         if (skipReason != null) {
             logSkipped(skipReason, item.mediaId)
+            if (nextItem == null || skipReason == "repeat_one") {
+                publish("idle")
+            } else {
+                publish("skipped", plan, item.mediaId, nextItem.mediaId, skipReason)
+            }
             return
         }
 
@@ -246,11 +306,17 @@ class CrossfadeController(
                     if (gen != generation) return@post
                     logSkipped(reason, item.mediaId)
                     finish()
+                    publish("skipped", plan, item.mediaId, nextItem?.mediaId, reason)
                 }
             }
 
             override fun onOutgoingFinished() {
-                handler.post { if (gen == generation) finish() }
+                handler.post {
+                    if (gen != generation) return@post
+                    val done = completedSwitch
+                    finish()
+                    if (done) publish("done", shownPlan, shownFromId, shownToId) else publish("idle")
+                }
             }
         }
         val request = OrpheusMixer.TransitionRequest(
@@ -268,9 +334,12 @@ class CrossfadeController(
         )
         mixer.startTransition(request, listener)?.let { reason ->
             logSkipped(reason, item.mediaId)
+            publish("skipped", plan, item.mediaId, nextItem?.mediaId, reason)
             return
         }
         state = State.ARMED
+        completedSwitch = false
+        publish("armed", plan, item.mediaId, nextItem?.mediaId)
         armedNextId = nextItem?.mediaId
         // 按分析结果定的起点（对拍时必须用这个）；没分析出开头时交接那一刻再取
         plannedNextStartMs = if (plan.source == "analyzed" && head != null) plan.inStartMs else null
@@ -352,6 +421,7 @@ class CrossfadeController(
         if (state != State.ARMED) return
         state = State.SPLICED
         NativeLog.info(LogTags.AUDIO, "crossfade.spliced", emptyMap())
+        publish("mixing", shownPlan, shownFromId, shownToId)
     }
 
     /**
@@ -373,6 +443,7 @@ class CrossfadeController(
                 // 起点由混音器精确裁剪（精确到帧，对拍要靠它）；主播放器 seek 到前面一点，免得 seek 落点偏后
                 mixer.setIncomingStart(nextStartMs * 1000)
                 p.seekTo(next, (nextStartMs - INCOMING_PREROLL_MS).coerceAtLeast(0))
+                completedSwitch = true
             } else {
                 // 队列在等待期间变了，没有下一首：主 deck 恢复出声接着放，上一首在辅助 deck 上很快淡出
                 mixer.cancelTransition(INTERRUPT_FADE_MS)
@@ -399,14 +470,17 @@ class CrossfadeController(
                 mixer.cancelTransition(0)
                 NativeLog.info(LogTags.AUDIO, "crossfade.cancelled", mapOf("crossfade.reason" to reason))
                 finish()
+                publish("idle")
             }
 
             State.SPLICED, State.SWITCHED -> {
                 // 上一首很快淡完，淡完后混音器回调 onOutgoingFinished 再停辅助播放器。
                 // 主播放器还没切歌的话，混音器让它恢复出声，不再切
                 state = State.SWITCHED
+                completedSwitch = false
                 mixer.cancelTransition(INTERRUPT_FADE_MS)
                 NativeLog.info(LogTags.AUDIO, "crossfade.interrupted", mapOf("crossfade.reason" to reason))
+                publish("idle")
             }
         }
     }
@@ -419,6 +493,91 @@ class CrossfadeController(
             it.stop()
             it.clearMediaItems()
         }
+    }
+
+    /**
+     * 用户对这首结尾的过渡的选择：[Choice.SKIP] 这次不过渡，[Choice.PLAIN] 不对拍、用普通过渡，[Choice.AUTO] 恢复默认。
+     * 上一首已经交给辅助 deck 以后不能再改，返回 false。
+     */
+    fun setUserChoice(choice: String): Boolean {
+        if (state == State.SPLICED || state == State.SWITCHED) return false
+        val p = mainPlayer
+        val item = p.currentMediaItem ?: return false
+        val key = TrackKey(p.currentMediaItemIndex, item.mediaId)
+        if (state == State.ARMED) {
+            mixer.cancelTransition(0)
+            NativeLog.info(LogTags.AUDIO, "crossfade.cancelled", mapOf("crossfade.reason" to "user_$choice"))
+            finish()
+        }
+        if (decidedFor == key) decidedFor = null
+        userChoice = if (choice == Choice.AUTO) null else key to choice
+        publishedSignature = null
+        poll()
+        return true
+    }
+
+    /** 界面打开时要当前这首的节拍网格（会分析这首的开头和结尾），关掉后不再为它额外分析 */
+    fun setBeatGridActive(active: Boolean) {
+        beatGridActive = active
+        beatGridSignature = null
+        refreshBeatGrid()
+    }
+
+    private fun refreshBeatGrid() {
+        if (!beatGridActive) return
+        val p = mainPlayer
+        val item = p.currentMediaItem ?: return
+        val durationMs = p.duration
+        if (durationMs == C.TIME_UNSET || durationMs <= 0) return
+        analyzer.request(item, TransitionAnalyzer.Kind.HEAD)
+        analyzer.request(item, TransitionAnalyzer.Kind.TAIL, durationMs)
+        val headStatus = analyzer.status(item.mediaId, TransitionAnalyzer.Kind.HEAD)
+        val tailStatus = analyzer.status(item.mediaId, TransitionAnalyzer.Kind.TAIL)
+        val signature = "${item.mediaId}|$headStatus|$tailStatus"
+        if (signature == beatGridSignature) return
+        beatGridSignature = signature
+        val info = TransitionReport.beatGrid(
+            item.mediaId,
+            analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.HEAD),
+            analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.TAIL),
+            durationMs,
+        )
+        beatGridInfo = info
+        onEvent("onBeatGridChanged", info)
+    }
+
+    /** 把过渡信息发给界面；内容没变时不发 */
+    private fun publish(
+        phase: String,
+        plan: TransitionPlanner.Plan? = null,
+        fromId: String? = null,
+        toId: String? = null,
+        skipReason: String? = null,
+    ) {
+        val signature = "$phase|$fromId|$toId|${plan?.mode}|${plan?.cutMs}|${plan?.inOffsetMs}|${plan?.inStartMs}|" +
+            "${plan?.beatSkip}|${plan?.source}|$skipReason|${userChoice?.second}"
+        if (signature == publishedSignature) return
+        publishedSignature = signature
+        shownPlan = plan
+        shownFromId = fromId
+        shownToId = toId
+        val info = HashMap<String, Any?>()
+        info["phase"] = phase
+        info["fromId"] = fromId
+        info["toId"] = toId
+        info["skipReason"] = skipReason
+        info["userChoice"] = userChoice?.second
+        if (plan != null) {
+            info["plan"] = TransitionReport.plan(plan)
+            val tail = fromId?.let { analyzer.envelope(it, TransitionAnalyzer.Kind.TAIL) }
+            val head = toId?.let { analyzer.envelope(it, TransitionAnalyzer.Kind.HEAD) }
+            info["tail"] = TransitionReport.envelope(tail)
+            info["head"] = TransitionReport.envelope(head)
+            info["tailBeats"] = TransitionReport.beats(tail?.beats)
+            info["headBeats"] = TransitionReport.beats(head?.beats)
+        }
+        transitionInfo = info
+        onEvent("onTransitionChanged", info)
     }
 
     /** 过渡期间播放器状态变化（诊断卡顿用：缓冲会让对应的 deck 暂停） */
@@ -448,6 +607,12 @@ class CrossfadeController(
     }
 
     private data class TrackKey(val index: Int, val mediaId: String)
+
+    object Choice {
+        const val SKIP = "skip"
+        const val PLAIN = "plain"
+        const val AUTO = "auto"
+    }
 
     private companion object {
         const val POLL_INTERVAL_MS = 250L

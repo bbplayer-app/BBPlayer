@@ -35,12 +35,19 @@ const FLUID_SHADER = Skia.RuntimeEffect.Make(`
   uniform shader gradientB;
   uniform shader maskGradient;
   uniform float pixelRatio;
+  // 跟拍提亮（正）或压暗（负）的比例
+  uniform float pulse;
 
   half4 main(float2 position) {
     float4 a = gradientA.eval(position);
     float4 b = gradientB.eval(position);
     float mask = maskGradient.eval(position).a;
     float4 color = mix(a, b, mask);
+    if (pulse >= 0.0) {
+      color.rgb = mix(color.rgb, float3(color.a), pulse);
+    } else {
+      color.rgb = color.rgb * (1.0 + pulse);
+    }
 
     // 固定在物理像素上的零均值噪声；不随时间变化，避免闪烁。
     float2 pixel = floor(position * pixelRatio);
@@ -70,6 +77,16 @@ const FLOW_WRAP_MS = 180_000
  * 配色过渡由各自的共享值驱动，不受影响。
  */
 const FLOW_UPDATE_INTERVAL_MS = 45
+
+/** 脉冲高于这个值时每帧都更新，跟拍的跳动才不会一顿一顿 */
+const PULSE_ACTIVE_THRESHOLD = 0.01
+
+/** 脉冲为 1 时流动额外加快的倍数：拍点处往前推一下 */
+const PULSE_FLOW_KICK = 7
+
+/** 脉冲为 1 时深色背景提亮、浅色背景压暗的比例 */
+const PULSE_LIFT_DARK = 0.1
+const PULSE_DARKEN_LIGHT = 0.06
 
 /**
  * 用系统时钟取相位，而不是每个实例从 0 开始。
@@ -101,6 +118,11 @@ export interface FluidBackgroundProps {
 	transitionDuration?: number
 	/** 暂停/恢复时流动加减速的缓动时长，单位毫秒。 */
 	flowTransitionDuration?: number
+	/**
+	 * 跟拍脉冲（0–1 左右，拍点处跳起再衰减）：背景随之提亮并把流动往前推一下。
+	 * 系统开启减少动态效果时忽略。
+	 */
+	pulse?: SharedValue<number>
 	/** 默认绝对定位填满父容器；可覆盖为固定尺寸。 */
 	style?: StyleProp<ViewStyle>
 }
@@ -402,6 +424,7 @@ export function FluidBackground({
 	paused = false,
 	transitionDuration = 800,
 	flowTransitionDuration = 600,
+	pulse,
 	style,
 }: FluidBackgroundProps) {
 	const [size, setSize] = useState({ width: 0, height: 0 })
@@ -482,8 +505,9 @@ export function FluidBackground({
 
 	const frame = useFrameCallback(({ timeSincePreviousFrame }) => {
 		const pending = pendingFlowMs.value + (timeSincePreviousFrame ?? 0)
+		const beat = pulse?.value ?? 0
 
-		if (pending < FLOW_UPDATE_INTERVAL_MS) {
+		if (pending < FLOW_UPDATE_INTERVAL_MS && beat < PULSE_ACTIVE_THRESHOLD) {
 			pendingFlowMs.set(pending)
 
 			return
@@ -491,7 +515,11 @@ export function FluidBackground({
 
 		pendingFlowMs.set(0)
 		// 180 秒是三个周期的公倍数，回绕时三层均无视觉跳变。
-		elapsed.set((elapsed.value + pending * flowSpeed.value) % FLOW_WRAP_MS)
+		elapsed.set(
+			(elapsed.value +
+				pending * flowSpeed.value * (1 + beat * PULSE_FLOW_KICK)) %
+				FLOW_WRAP_MS,
+		)
 	}, false)
 
 	useEffect(() => {
@@ -521,6 +549,23 @@ export function FluidBackground({
 		return () => frame.setActive(false)
 	}, [frame, hasSize, isAppActive, paused, reducedMotion, isFlowEasing])
 
+	const resolvedScheme =
+		colorScheme ?? (systemColorScheme === 'light' ? 'light' : 'dark')
+
+	const pixelRatio = PixelRatio.get()
+
+	const uniforms = useDerivedValue(() => {
+		const beat = reducedMotion || !pulse ? 0 : pulse.value * flowSpeed.value
+
+		return {
+			pixelRatio,
+			pulse:
+				resolvedScheme === 'light'
+					? -beat * PULSE_DARKEN_LIGHT
+					: beat * PULSE_LIFT_DARK,
+		}
+	})
+
 	return (
 		<View
 			pointerEvents='none'
@@ -542,7 +587,7 @@ export function FluidBackground({
 						{FLUID_SHADER ? (
 							<Shader
 								source={FLUID_SHADER}
-								uniforms={{ pixelRatio: PixelRatio.get() }}
+								uniforms={uniforms}
 							>
 								<RotatingGradient
 									{...size}

@@ -126,6 +126,7 @@ class ExpoOrpheusModule : Module() {
     private var lastMediaId: String? = null
 
     private var audioQualityListener: OrpheusMusicService.AudioQualityEventListener? = null
+    private var transitionListener: ((String, Map<String, Any?>) -> Unit)? = null
 
     val json = Json { ignoreUnknownKeys = true }
 
@@ -324,7 +325,9 @@ class ExpoOrpheusModule : Module() {
             "onQueueChanged",
             "onAudioQualityChanged",
             "onEqualizerChanged",
-            "onControllerConnectFailed"
+            "onControllerConnectFailed",
+            "onTransitionChanged",
+            "onBeatGridChanged"
         )
 
         RegisterActivityContracts {
@@ -401,6 +404,13 @@ class ExpoOrpheusModule : Module() {
                     audioQualityListener = qualityListener
                     service.addAudioQualityEventListener(qualityListener)
 
+                    transitionListener?.let { service.removeTransitionEventListener(it) }
+                    val onTransition: (String, Map<String, Any?>) -> Unit = { name, body ->
+                        runCatching { sendEvent(name, body) }
+                    }
+                    transitionListener = onTransition
+                    service.addTransitionEventListener(onTransition)
+
                     service.addLyricEventListener(object : OrpheusMusicService.LyricEventListener {
                         override fun onLyricCleared(trackId: String) {
                             sendEvent(
@@ -443,6 +453,8 @@ class ExpoOrpheusModule : Module() {
                     OrpheusMusicService.instance?.removeAudioQualityEventListener(listener)
                 }
                 audioQualityListener = null
+                transitionListener?.let { OrpheusMusicService.instance?.removeTransitionEventListener(it) }
+                transitionListener = null
                 OrpheusMusicService.removeOnServiceReadyListener { }
                 player = null
                 SpectrumAnalyzer.isCapturing = false
@@ -472,6 +484,25 @@ class ExpoOrpheusModule : Module() {
             .get { GeneralStorage.isCrossfadeEnabled() }
             // 过渡控制器每次判断时读取，写入即生效
             .set { enabled: Boolean -> GeneralStorage.setCrossfadeEnabled(enabled) }
+
+        // 当前这首结尾的过渡：{ phase: idle|planned|armed|mixing|done|skipped, plan?, 包络, 节拍 }
+        AsyncFunction("getTransitionInfo") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.transitionInfo }
+        }
+
+        // 用户对这次过渡的选择：skip 这次不过渡，plain 普通淡化，auto 恢复默认。过渡已经开始时返回 false
+        AsyncFunction("setTransitionChoice") Coroutine { choice: String ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.setTransitionChoice(choice) }
+        }
+
+        // 界面需要当前这首的节拍网格时打开（会额外分析这首的开头和结尾），结果通过 onBeatGridChanged 推送
+        AsyncFunction("setBeatGridActive") Coroutine { active: Boolean ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.setBeatGridActive(active) }
+        }
+
+        AsyncFunction("getBeatGrid") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.beatGridInfo }
+        }
 
         Property("crossfadeDurationMs")
             .get { GeneralStorage.getCrossfadeDurationMs() }

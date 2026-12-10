@@ -23,6 +23,7 @@ import {
 	useDerivedValue,
 	useEvent,
 	useHandler,
+	useReducedMotion,
 	useSharedValue,
 	withTiming,
 } from 'react-native-reanimated'
@@ -43,6 +44,7 @@ import { PlayerHeader } from '@/features/player/components/main/PlayerHeader'
 import PlayerMainTab from '@/features/player/components/main/PlayerMainTab'
 import { PlayerFunctionalMenu } from '@/features/player/components/menu/PlayerFunctionalMenu'
 import { FluidBackground } from '@/features/player/components/visuals/FluidBackground'
+import { useBeatPulse } from '@/features/player/hooks/useBeatPulse'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import usePreventRemove from '@/hooks/router/usePreventRemove'
 import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
@@ -159,6 +161,12 @@ export default function PlayerPage() {
 
 	const isFocused = useIsFocused()
 	const isPlaying = useIsPlaying()
+	const reducedMotion = useReducedMotion()
+
+	const beatPulse = useBeatPulse(
+		isFluidBackground && isFocused && !reducedMotion,
+	)
+
 	const [palette, setPalette] = useState<ExtractedPalette | null>(null)
 
 	// 当前 ImageRef 对应的封面 URL。expo-image 在新图解码完成前会继续返回上一张图，
@@ -422,6 +430,7 @@ export default function PlayerPage() {
 							fallbackColor={colors.background}
 							colorScheme={colorScheme === 'light' ? 'light' : 'dark'}
 							paused={!isFocused || !isPlaying}
+							pulse={beatPulse}
 						/>
 					</SilentErrorBoundary>
 				)}
