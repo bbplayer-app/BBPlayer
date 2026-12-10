@@ -201,7 +201,7 @@ class CrossfadeController(
                     ?.let {
                         val tailEnv = analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.TAIL)
                         val headEnv = nextItem?.let { n -> analyzer.envelope(n.mediaId, TransitionAnalyzer.Kind.HEAD) }
-                        TransitionPlanner.alignBeats(it, tailEnv?.beats, headEnv?.beats, tailEnv?.key, headEnv?.key)
+                        TransitionPlanner.alignBeats(it, tailEnv?.beats, headEnv?.beats, tailEnv?.key, headEnv?.key, tailEnv?.vocal)
                     }
                     ?: fixed
 
@@ -314,6 +314,9 @@ class CrossfadeController(
                 "crossfade.bass_swap_ms" to plan.bassSwapMs,
                 "crossfade.aux_speed" to plan.auxSpeed.takeIf { it != 1.0 }?.let { "%.4f".format(it) },
                 "crossfade.echo_delay_ms" to plan.echoDelayMs,
+                "crossfade.echo_skip" to plan.echoSkip,
+                "crossfade.echo_vocal" to plan.echoVocal?.let { "%.2f".format(it) },
+                "crossfade.echo_back_ms" to plan.echoBackMs,
                 "crossfade.cost" to plan.cost?.let { "%.2f".format(it) },
                 "crossfade.tail_beat_ms" to plan.beats?.tailBeatMs,
                 "crossfade.head_beat_ms" to plan.beats?.headBeatMs,

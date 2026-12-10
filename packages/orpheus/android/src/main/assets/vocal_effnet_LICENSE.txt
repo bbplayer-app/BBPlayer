@@ -1,0 +1,21 @@
+vocal_effnet.int8.tflite
+
+This model combines two models published by the Music Technology Group (MTG),
+Universitat Pompeu Fabra, as part of the Essentia models:
+
+  - discogs-effnet-bs1-1 (Discogs-EffNet feature extractor)
+  - voice_instrumental-discogs-effnet-1 (voice/instrumental classification head)
+
+Source: https://essentia.upf.edu/models/
+
+Changes: the two TensorFlow graphs were joined into one graph that outputs only
+the "voice" probability, converted to LiteRT (TensorFlow Lite) and its weights
+quantized to int8.
+
+Copyright (c) Music Technology Group, Universitat Pompeu Fabra.
+
+Licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+International License (CC BY-NC-SA 4.0).
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+This adapted model is distributed under the same license.

@@ -53,6 +53,9 @@ class AudioFrontend(private val inputRate: Int) {
         val mel: FloatArray,
         /** 每帧 12 个音级（C 起）的能量，按帧连续存放 */
         val chroma: FloatArray,
+        /** 重采样到 [SAMPLE_RATE] 的单声道采样（前 [sampleCount] 个有效），给人声检测再算一份自己的频谱 */
+        val samples: FloatArray,
+        val sampleCount: Int,
     ) {
         fun frameToUs(frame: Double) = frame * HOP * 1_000_000.0 / SAMPLE_RATE
     }
@@ -87,7 +90,7 @@ class AudioFrontend(private val inputRate: Int) {
             MEL.apply(mag, mel, f * MEL_BANDS) { ln(1 + LOG_MULTIPLIER * it) }
             addChroma(mag, chroma, f * 12)
         }
-        return Spectra(frames, magnitude, mel, chroma)
+        return Spectra(frames, magnitude, mel, chroma, samples, n)
     }
 
     /** 两头按 torch.stft(center=True, pad_mode="reflect") 反射补齐 */
@@ -138,7 +141,7 @@ class AudioFrontend(private val inputRate: Int) {
      * 带抗混叠的分数倍重采样（Kaiser 窗 sinc，每边 [Resampler.HALF_TAPS] 个输入采样）。
      * 同采样率时直接透传。
      */
-    private class Resampler(private val from: Int, private val to: Int) {
+    internal class Resampler(private val from: Int, private val to: Int) {
         private val step = from.toDouble() / to
         private var buf = FloatArray(1 shl 14)
 
@@ -211,7 +214,7 @@ class AudioFrontend(private val inputRate: Int) {
     }
 
     /** 原地基 2 FFT */
-    private class Fft(private val n: Int) {
+    internal class Fft(private val n: Int) {
         private val cosTable = DoubleArray(n / 2) { cos(2 * PI * it / n) }
         private val sinTable = DoubleArray(n / 2) { sin(2 * PI * it / n) }
         private val rev = IntArray(n).also { r ->

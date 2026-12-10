@@ -13,6 +13,7 @@ import kotlin.math.min
  * @param endUs 实际解码到的最后的媒体时间（结尾分析时就是这首真正的长度）
  * @param beats 节拍网格（拍子不清楚、太短时是 null），时间换成了媒体时间
  * @param key 这一段的调性，算不出来时是 null
+ * @param vocal 结尾渐弱前一段的人声概率，回声收尾用
  */
 class Envelope(
     val startUs: Long,
@@ -21,6 +22,8 @@ class Envelope(
     val endUs: Long,
     val beats: Beats?,
     val key: KeyDetector.Key? = null,
+    /** 结尾分析时渐弱前一段的人声概率（媒体时间），没算时是 null */
+    val vocal: VocalCurve? = null,
 ) {
     fun blockStartUs(i: Int): Long = startUs + i * blockUs
 }
@@ -140,7 +143,7 @@ class SegmentAnalysis(
     val windowEndUs: Long,
     private val envelopeEndUs: Long,
     val blockUs: Long,
-    private val tail: Boolean,
+    val tail: Boolean,
 ) {
     private val sumSq: DoubleArray
     private val counts: IntArray
@@ -161,10 +164,15 @@ class SegmentAnalysis(
     private var maxEndUs = UNSET
     private var grid: BeatTracker.Grid? = null
     private var key: KeyDetector.Key? = null
+    private var vocal: VocalCurve? = null
     private var done = false
 
     /** 节拍部分花了多久（频谱 + 模型 + 网格 + 调性） */
     var beatNanos = 0L
+        private set
+
+    /** 其中人声检测花了多久 */
+    var vocalNanos = 0L
         private set
 
     val decodedToUs: Long get() = maxEndUs
@@ -237,8 +245,14 @@ class SegmentAnalysis(
      *
      * @param net 节拍模型，null 或失败时退回谱通量
      * @param onModelError 模型出错时回调（记日志用），之后仍按谱通量继续
+     * @param vocalNet 人声模型，结尾分析时用来算渐弱前一段的人声概率；null 或失败时不算（回声收尾就不做）
      */
-    fun finishBeats(net: BeatNetwork?, onModelError: (Throwable) -> Unit = {}) {
+    fun finishBeats(
+        net: BeatNetwork?,
+        onModelError: (Throwable) -> Unit = {},
+        vocalNet: VocalNetwork? = null,
+        onVocalError: (Throwable) -> Unit = {},
+    ) {
         if (done) return
         done = true
         val fe = frontend ?: return
@@ -252,18 +266,24 @@ class SegmentAnalysis(
             }
             // 结尾只用渐弱开始之前的部分：渐弱里的拍子越来越弱，会把置信度拉低。
             // 剩下的太短说明“渐弱”是误判（比如稀疏的点击声、安静的段落），整段都用
-            val fadeStartUs = if (tail) {
-                buildEnvelope(null)?.let { TransitionPlanner.tailShape(it) }?.fadeStartUs
-                    ?.takeIf { it - originUs >= MIN_BEAT_SPAN_US }
-            } else {
-                null
-            }
+            val shapeFadeUs = if (tail) buildEnvelope(null)?.let { TransitionPlanner.tailShape(it) }?.fadeStartUs else null
+            val fadeStartUs = shapeFadeUs?.takeIf { it - originUs >= MIN_BEAT_SPAN_US }
             grid = BeatTracker().analyze(
                 spectra,
                 activations,
                 fadeStartUs?.let { (it - originUs).toDouble() } ?: Double.MAX_VALUE,
             )
             key = KeyDetector.detect(spectra)
+            if (tail && vocalNet != null) {
+                // 回声点在渐弱前最后一个小节、最多往前挪十几秒，只算这一段
+                val endUs = (spectra.sampleCount * 1_000_000L / AudioFrontend.SAMPLE_RATE)
+                val refUs = shapeFadeUs?.let { (it - originUs).coerceIn(0, endUs) } ?: endUs
+                val vocalStart = System.nanoTime()
+                vocal = runCatching {
+                    VocalDetector.curve(spectra, originUs, refUs - VOCAL_BEFORE_US, refUs + VOCAL_AFTER_US, vocalNet)
+                }.onFailure(onVocalError).getOrNull()
+                vocalNanos = System.nanoTime() - vocalStart
+            }
         }
         beatNanos += System.nanoTime() - start
     }
@@ -278,7 +298,7 @@ class SegmentAnalysis(
     fun result(): Envelope? {
         val g = grid
         val beats = if (g == null || originUs == UNSET) null else Beats.of(g, originUs)
-        return buildEnvelope(beats)?.let { Envelope(it.startUs, it.blockUs, it.db, it.endUs, it.beats, key) }
+        return buildEnvelope(beats)?.let { Envelope(it.startUs, it.blockUs, it.db, it.endUs, it.beats, key, vocal) }
     }
 
     private fun buildEnvelope(beats: Beats?): Envelope? {
@@ -298,5 +318,9 @@ class SegmentAnalysis(
 
         /** 结尾分析去掉渐弱后至少还要剩这么长，不然整段都用 */
         private const val MIN_BEAT_SPAN_US = 20_000_000L
+
+        /** 人声概率算渐弱开始前多久到之后多久 */
+        private const val VOCAL_BEFORE_US = 16_000_000L
+        private const val VOCAL_AFTER_US = 2_000_000L
     }
 }
