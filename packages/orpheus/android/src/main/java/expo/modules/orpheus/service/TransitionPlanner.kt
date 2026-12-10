@@ -37,6 +37,13 @@ object TransitionPlanner {
      */
     @Volatile
     var allowIntroSkip = false
+
+    /**
+     * 上一首拍子可信、下一首拍子认不出来（前奏没拍子、自由速度）时，上一首也用 [Mode.ECHO_OUT] 收尾：
+     * 回声只需要上一首的拍子。没打开时这种情况退回普通交叉
+     */
+    @Volatile
+    var echoWhenHeadUnclear = false
     /**
      * [ECHO_OUT]：速度差太大或拍号对不上、没法对拍时，上一首在小节第一拍停下，最后一拍的回声按它的速度
      * 一下下衰减，下一首在停下的那一刻进来。回声替两首之间的节奏差“过桥”，比平淡的音量交叉有设计感
@@ -208,10 +215,16 @@ object TransitionPlanner {
         headKey: KeyDetector.Key? = null,
     ): Plan {
         if (plan.source != "analyzed") return plan
-        if (tailBeats == null || nextBeats == null) return plan.copy(beatSkip = "no_beats")
-        if (tailBeats.confidence < MIN_BEAT_CONFIDENCE || nextBeats.confidence < MIN_BEAT_CONFIDENCE) {
-            return plan.copy(beatSkip = "low_confidence")
+        val tailClear = tailBeats != null && tailBeats.confidence >= MIN_BEAT_CONFIDENCE
+        val headClear = nextBeats != null && nextBeats.confidence >= MIN_BEAT_CONFIDENCE
+        if (tailClear && !headClear && echoWhenHeadUnclear) {
+            val reason = if (nextBeats == null) "no_beats" else "low_confidence"
+            val tail = if (suspectDoubled(tailBeats!!)) tailBeats.halved() else tailBeats
+            val bar = tail.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats ?: BeatTracker.BAR
+            return echoOut(plan, tail, bar, reason)
         }
+        if (tailBeats == null || nextBeats == null) return plan.copy(beatSkip = "no_beats")
+        if (!tailClear || !headClear) return plan.copy(beatSkip = "low_confidence")
         // 没有鼓的慢歌（钢琴弹唱、清唱）拍子常被认成两倍快。只有认出来的速度偏快、鼓又不明显时，
         // 按一半速度对拍（小节信息不可信，只对到拍子上）
         val tailHalved = suspectDoubled(tailBeats)
@@ -409,7 +422,15 @@ object TransitionPlanner {
         val inFade = ((midB - h) / 1000).roundToLong()
         val lead = if (speed == 1.0) CROSSFADE_ENTRY_LEAD_MS else TEMPO_RAMP_LEAD_MS
         val cut = entryMs - lead
-        if (cut <= 0 || inFade < MIN_MIX_FADE_IN_MS) return null
+        if (cut <= 0) {
+            skips += "too_early"
+            return null
+        }
+        // 快歌的拍子短，8 拍交接的前一半不到 1.5 秒；按下一首的拍子算也够 4 拍就行
+        if (inFade < minOf(MIN_MIX_FADE_IN_MS.toDouble(), MIN_MIX_FADE_IN_BEATS * next.periodUs / 1000)) {
+            skips += "short_in_fade"
+            return null
+        }
         val outFade = (half * pA / speed / 1000).roundToLong()
         val headLabel = headUnit?.label ?: "beat"
         val cost = gridCost(tailLabel) + gridCost(headLabel) +
@@ -707,8 +728,9 @@ object TransitionPlanner {
     private fun barMultiple(target: Int, bar: Int) = (Math.round(target.toDouble() / bar).toInt() * bar).coerceAtLeast(bar)
 
 
-    /** DJ 式交接里下一首推上来至少要这么久 */
+    /** DJ 式交接里下一首推上来至少要这么久，或者至少下一首的这么多拍（快歌按拍数，取短的） */
     private const val MIN_MIX_FADE_IN_MS = 1500L
+    private const val MIN_MIX_FADE_IN_BEATS = 4
 
     /** 对拍的交叉淡化里，下一首至少比切点晚这么久进来 */
     private const val CROSSFADE_ENTRY_LEAD_MS = 800L

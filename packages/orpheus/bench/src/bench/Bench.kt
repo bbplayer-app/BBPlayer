@@ -42,6 +42,9 @@ private const val TEMPO_RAMP_MS = 2500L
 private const val PRE_SEC = 8.0
 private const val POST_SEC = 6.0
 
+/** 交接鼓包的短时响度窗：太短时粉红噪声这种低频多的信号自己就会起伏 1–2 dB */
+private const val BUMP_WINDOW_SEC = 1.0
+
 private const val TAIL_WINDOW_US = 45_000_000L
 private const val TAIL_END_MARGIN_US = 100_000L
 private const val TAIL_BLOCK_US = 50_000L
@@ -93,6 +96,10 @@ private class Case(
     val bpmTolPct: Double,
     val variants: List<List<String>>,
     val note: String?,
+    /** 不让规划器选、强制用这个模式（目前只支持 CROSSFADE，配 [crossfadeMs]），用来压测混音本身 */
+    val forceMode: String?,
+    val crossfadeMs: Long?,
+    val maxBumpDb: Double?,
 )
 
 private fun loadManifest(path: File): List<Case> {
@@ -112,6 +119,7 @@ for c in m['cases']:
         'forbid_skips': lst(e.get('forbid_skip_reasons')),
         'max_peak': e.get('max_peak_dbfs', -0.3), 'bpm_tol': e.get('bpm_tolerance_pct', 4),
         'variants': e.get('variants') or [], 'note': e.get('note') or c.get('acceptance'),
+        'force': e.get('force_mode') or '', 'xfade': e.get('crossfade_ms') or '', 'bump': e.get('max_loudness_bump_db'),
     })
 for o in out:
     print('\t'.join([o['id'], o['suite'], '|'.join(o['tracks']),
@@ -119,7 +127,8 @@ for o in out:
         '|'.join('' if k is None else k for k in o['key']),
         '|'.join(o['allowed']), '|'.join(o['forbid_modes']), '|'.join(o['forbid_skips']),
         str(o['max_peak']), str(o['bpm_tol']), ';'.join('|'.join(v) for v in o['variants']),
-        (o['note'] or '').replace('\t', ' ').replace('\n', ' ')]))
+        (o['note'] or '').replace('\t', ' ').replace('\n', ' '),
+        o['force'], str(o['xfade']), '' if o['bump'] is None else str(o['bump'])]))
 """
     val text = run("python3", "-c", script, path.path)
     fun parts(s: String) = if (s.isEmpty()) emptyList() else s.split("|")
@@ -132,6 +141,9 @@ for o in out:
             maxPeakDb = f[8].toDouble(), bpmTolPct = f[9].toDouble(),
             variants = if (f[10].isEmpty()) emptyList() else f[10].split(";").map { it.split("|") },
             note = f.getOrNull(11)?.ifEmpty { null },
+            forceMode = f.getOrNull(12)?.ifEmpty { null },
+            crossfadeMs = f.getOrNull(13)?.toLongOrNull(),
+            maxBumpDb = f.getOrNull(14)?.toDoubleOrNull(),
         )
     }
 }
@@ -266,6 +278,8 @@ private class Render(
     /** 切点在输出里的帧号 */
     val cutFrame: Int,
     val stats: Map<String, Any?>,
+    /** 每个 [BLOCK] 一组能量：混音输出、上一首原音量、下一首原音量（没在放时为 0），从切点算起 */
+    val blockEnergy: List<DoubleArray>,
 )
 
 /** 上一首接上后第 k 个输出帧对应的输入帧（相对切点）：倍率在 ramp 个输出帧里从 1 线性变到 target */
@@ -338,6 +352,7 @@ private fun render(a: Audio, b: Audio, plan: TransitionPlanner.Plan, gainA: Floa
     var clipped = 0L
     var dipFrames = 0L
     var maxDip = 0f
+    val energy = ArrayList<DoubleArray>()
     var aDone = false
     var k = 0L
     while (k < total) {
@@ -348,6 +363,8 @@ private fun render(a: Audio, b: Audio, plan: TransitionPlanner.Plan, gainA: Floa
         var pow0 = 0f
         var pow1 = 0f
         var decks = 0
+        var eA = 0.0
+        var eB = 0.0
         if (!aDone && k < outEnd) {
             val take: Int
             if (stretcher != null) {
@@ -359,6 +376,7 @@ private fun render(a: Audio, b: Audio, plan: TransitionPlanner.Plan, gainA: Floa
             }
             if (take < n) srcA.fill(0f, take * CHANNELS, n * CHANNELS)
             if (take == 0 && ring.size == 0) aDone = true
+            eA = blockPower(srcA, n)
             val g0 = shape.outgoingGain(k)
             val g1 = shape.outgoingGain(k + n)
             echo?.process(srcA, n, shape.echoSend(k), shape.echoSend(k + n), shape.echoWet(k), shape.echoWet(k + n), mix)
@@ -380,6 +398,7 @@ private fun render(a: Audio, b: Audio, plan: TransitionPlanner.Plan, gainA: Floa
                     srcB[i * CHANNELS + c] = if (src in 0 until b.frames) b.pcm[src * CHANNELS + c] * gainB else 0f
                 }
             }
+            eB = blockPower(srcB, n)
             val r0 = k - shape.inOffsetFrames
             val g0 = if (r0 < 0) 0f else fadeInGain(r0, shape.inFadeFrames)
             val g1 = fadeInGain(r0 + n, shape.inFadeFrames)
@@ -401,6 +420,7 @@ private fun render(a: Audio, b: Audio, plan: TransitionPlanner.Plan, gainA: Floa
         clipped += bus.lastClippedSamples
         if (bus.lastDipDb > 0.05f) dipFrames += n
         maxDip = max(maxDip, bus.lastDipDb)
+        energy += doubleArrayOf(blockPower(mix, n), if (outGain > 0f) eA else 0.0, if (inGain > 0f) eB else 0.0)
         System.arraycopy(mix, 0, out, ((pre + k) * CHANNELS).toInt(), n * CHANNELS)
         k += n
     }
@@ -421,10 +441,41 @@ private fun render(a: Audio, b: Audio, plan: TransitionPlanner.Plan, gainA: Floa
             "hold_frames" to shape.holdFrames,
             "in_offset_frames" to shape.inOffsetFrames,
         ),
+        energy,
     )
 }
 
 // ---------- 指标 ----------
+
+private fun blockPower(buf: FloatArray, frames: Int): Double {
+    var s = 0.0
+    for (i in 0 until frames * CHANNELS) s += buf[i].toDouble() * buf[i]
+    return s
+}
+
+/**
+ * 交接时比两首各自原音量里响的那首高出多少（[BUMP_WINDOW_SEC] 窗，两首都在放的地方取最大）。
+ * 等功率交叉两首一样响时是 0，两首都满音量叠在一起约 +3 dB；下一首本身前奏忽大忽小不算
+ */
+private fun overlapBump(r: Render): Double? {
+    val win = max(1, (BUMP_WINDOW_SEC * r.rate / BLOCK).toInt())
+    val e = r.blockEnergy
+    var best: Double? = null
+    for (i in 0..e.size - win) {
+        var m = 0.0
+        var a = 0.0
+        var b = 0.0
+        var both = 0
+        for (j in i until i + win) {
+            m += e[j][0]; a += e[j][1]; b += e[j][2]
+            if (e[j][1] > 0 && e[j][2] > 0) both++
+        }
+        if (both < win / 2 || max(a, b) <= 0) continue
+        val v = 10 * log10(max(m, 1e-12) / max(a, b))
+        if (best == null || v > best) best = v
+    }
+    return best
+}
 
 /** 每 [hop] 帧一个 [win] 帧窗的均方根（dBFS） */
 private fun rmsTrack(pcm: FloatArray, rate: Int, from: Int, to: Int, winSec: Double, hopSec: Double): DoubleArray {
@@ -454,7 +505,7 @@ private fun transitionMetrics(r: Render, plan: TransitionPlanner.Plan, a: Audio,
     val inOff = (r.stats["in_offset_frames"] as Long).toInt()
     val overlapStart = r.cutFrame + min(inOff, hold)
     val overlapEnd = r.cutFrame + (plan.outTotalMs * rate / 1000).toInt().coerceAtLeast(inOff + 1)
-    // 响度鼓包：交接段短时响度（400ms）的最大值，比两边单独放时的高分位高出多少
+    // 响度上升（旧的“鼓包”）：交接段短时响度的最大值比两边单独放时的高分位高出多少，下一首本身前奏忽大忽小也算进来
     val before = rmsTrack(r.pcm, rate, 0, r.cutFrame, 0.4, 0.1)
     val after = rmsTrack(r.pcm, rate, min(frames, overlapEnd + rate), frames, 0.4, 0.1)
     val during = rmsTrack(r.pcm, rate, max(0, overlapStart - rate / 2), min(frames, overlapEnd + rate / 2), 0.4, 0.1)
@@ -474,7 +525,8 @@ private fun transitionMetrics(r: Render, plan: TransitionPlanner.Plan, a: Audio,
     val gap = longestGap(r.cutFrame, min(frames, overlapEnd + 2 * rate))
     val nativeGap = longestGap(max(0, r.cutFrame - 4 * rate), r.cutFrame)
     val m = linkedMapOf<String, Any?>(
-        "loudness_bump_db" to bump,
+        "loudness_bump_db" to overlapBump(r),
+        "loudness_rise_db" to bump,
         "longest_gap_ms" to gap * 50.0,
         "native_gap_ms" to nativeGap * 50.0,
     )
@@ -588,6 +640,7 @@ fun main(args: Array<String>) {
             "--no-model" -> model = File("")
             "--no-audio" -> renderAudio = false
             "--intro-skip" -> TransitionPlanner.allowIntroSkip = true
+            "--echo-unclear-head" -> TransitionPlanner.echoWhenHeadUnclear = true
             "--case" -> only.addAll(args[++i].split(","))
             else -> error("unknown arg ${args[i]}")
         }
@@ -625,9 +678,13 @@ fun main(args: Array<String>) {
                 val headEnv = analyses.head(b)
                 val durationMs = a.durationUs / 1000
                 val head = TransitionPlanner.head(headEnv)
-                val plan = tailEnv?.let { TransitionPlanner.plan(it, durationMs, MAX_FADE_MS, head) }
-                    ?.let { TransitionPlanner.alignBeats(it, tailEnv.beats, headEnv?.beats, tailEnv.key, headEnv?.key) }
-                    ?: TransitionPlanner.fixed(durationMs, MAX_FADE_MS)
+                val plan = when (c.forceMode) {
+                    null -> tailEnv?.let { TransitionPlanner.plan(it, durationMs, MAX_FADE_MS, head) }
+                        ?.let { TransitionPlanner.alignBeats(it, tailEnv.beats, headEnv?.beats, tailEnv.key, headEnv?.key) }
+                        ?: TransitionPlanner.fixed(durationMs, MAX_FADE_MS)
+                    "CROSSFADE" -> TransitionPlanner.fixed(durationMs, c.crossfadeMs ?: MAX_FADE_MS).copy(source = "forced")
+                    else -> error("不支持的 force_mode ${c.forceMode}")
+                }
                 val r = render(a, b, plan, gainA, gainB)
                 val metrics = transitionMetrics(r, plan, a, b, tailEnv, headEnv)
                 val mode = modeName(plan)
@@ -643,8 +700,13 @@ fun main(args: Array<String>) {
                 if (outPeak > c.maxPeakDb + 0.05) fails.add("peak ${fmt(outPeak, 2)}")
                 metrics["longest_gap_ms"]?.let { if ((it as Double) - (metrics["native_gap_ms"] as Double) > 300 && mode != "HARD_CUT" && mode != "FADE_THEN_CUT") fails.add("gap ${it.toInt()}ms") }
                 metrics["beat_err_median_ms"]?.let { if ((it as Double) > 25) fails.add("beat_err ${fmt(it)}ms") }
+                c.maxBumpDb?.let { max -> (metrics["loudness_bump_db"] as Double?)?.let { if (it > max) fails.add("bump ${fmt(it)}dB") } }
                 val tailBpm = tailEnv?.beats?.bpm
                 val headBpm = headEnv?.beats?.bpm
+                // 规划时按半速对待的一侧：表里显示规划用的速度，后面标 ½
+                val tailHalved = plan.halved == "tail" || plan.halved == "both"
+                val headHalved = plan.halved == "head" || plan.halved == "both"
+                fun planBpm(bpm: Double?, halved: Boolean) = if (bpm == null) "-" else if (halved) "${fmt(bpm / 2)}½" else fmt(bpm)
                 val pairIndex = if (pid.contains('#')) pid.substringAfter('#').toInt() - 1 else 0
                 val refA = if (pid.contains('~')) null else c.refBpm.getOrNull(pairIndex)
                 val refB = if (pid.contains('~')) null else c.refBpm.getOrNull(pairIndex + 1)
@@ -656,7 +718,7 @@ fun main(args: Array<String>) {
                 val refKeyB = keyIndex(if (pid.contains('~')) null else c.refKey.getOrNull(pairIndex + 1))
                 val keyA = tailEnv?.key?.let { Pair(it.tonic, it.minor) }
                 val keyB = headEnv?.key?.let { Pair(it.tonic, it.minor) }
-                val judgedCase = c.allowed.isNotEmpty() || c.forbidModes.isNotEmpty() || c.forbidSkips.isNotEmpty()
+                val judgedCase = c.allowed.isNotEmpty() || c.forbidModes.isNotEmpty() || c.forbidSkips.isNotEmpty() || c.maxBumpDb != null
                 if (judgedCase) {
                     judged++
                     if (fails.isEmpty()) passed++
@@ -678,6 +740,7 @@ fun main(args: Array<String>) {
                         "source" to plan.source, "aux_speed" to plan.auxSpeed, "bass_swap_ms" to plan.bassSwapMs,
                         "tail_grid" to plan.tailGrid, "head_grid" to plan.headGrid, "halved" to plan.halved,
                         "tempo_diff_pct" to plan.beats?.tempoDiffPct,
+                        "plan_bpm" to listOf(tailBpm?.let { if (tailHalved) it / 2 else it }, headBpm?.let { if (headHalved) it / 2 else it }),
                         "tail_density_db" to plan.tailDensityDb, "head_density_db" to plan.headDensityDb,
                     ),
                     "tail" to beatsInfo(tailEnv),
@@ -694,7 +757,7 @@ fun main(args: Array<String>) {
                 results.add(result)
                 println(
                     "%-34s %-12s %-14s bpm %s/%s conf %s/%s peak %s bump %s err %s %s".format(
-                        pid, mode, plan.beatSkip ?: "", fmt(tailBpm), fmt(headBpm),
+                        pid, mode, plan.beatSkip ?: "", planBpm(tailBpm, tailHalved), planBpm(headBpm, headHalved),
                         fmt(tailEnv?.beats?.confidence, 2), fmt(headEnv?.beats?.confidence, 2),
                         fmt(outPeak, 2), fmt(metrics["loudness_bump_db"] as Double?),
                         fmt(metrics["beat_err_median_ms"] as Double?),
@@ -702,7 +765,7 @@ fun main(args: Array<String>) {
                     ),
                 )
                 rows.add(
-                    "| $pid | $mode | ${plan.beatSkip ?: ""} | ${fmt(tailBpm)} / ${fmt(headBpm)} | ${refA?.let { fmt(it) } ?: "-"} / ${refB?.let { fmt(it) } ?: "-"} " +
+                    "| $pid | $mode | ${plan.beatSkip ?: ""} | ${planBpm(tailBpm, tailHalved)} / ${planBpm(headBpm, headHalved)} | ${refA?.let { fmt(it) } ?: "-"} / ${refB?.let { fmt(it) } ?: "-"} " +
                         "| ${fmt(tailEnv?.beats?.confidence, 2)} / ${fmt(headEnv?.beats?.confidence, 2)} " +
                         "| ${tailEnv?.key?.name ?: "-"} / ${headEnv?.key?.name ?: "-"} | ${fmt(plan.auxSpeed, 3)} " +
                         "| ${fmt(outPeak, 2)} | ${fmt(metrics["loudness_bump_db"] as Double?)} | ${fmt(metrics["beat_err_median_ms"] as Double?)} " +
@@ -726,7 +789,7 @@ fun main(args: Array<String>) {
     md.appendLine("模式分布：" + modeCounts.entries.sortedByDescending { it.value }.joinToString("，") { "${it.key} ${it.value}" })
     md.appendLine().appendLine("没对拍的原因：" + skipCounts.entries.sortedByDescending { it.value }.joinToString("，") { "${it.key} ${it.value}" })
     md.appendLine()
-    md.appendLine("| 用例 | 模式 | 没对拍原因 | BPM 尾/头 | 参考 | 置信度 | 调性 | 变速 | 峰值 dB | 鼓包 dB | 拍误差 ms | 判定 |")
+    md.appendLine("| 用例 | 模式 | 没对拍原因 | 规划用 BPM 尾/头（½ = 按认出的一半） | 参考 | 置信度 | 调性 | 变速 | 峰值 dB | 鼓包 dB | 拍误差 ms | 判定 |")
     md.appendLine("|---|---|---|---|---|---|---|---|---|---|---|---|")
     rows.forEach { md.appendLine(it) }
     File(out, "summary.md").writeText(md.toString())
