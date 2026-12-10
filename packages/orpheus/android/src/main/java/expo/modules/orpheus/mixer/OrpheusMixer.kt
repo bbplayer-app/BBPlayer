@@ -530,6 +530,8 @@ class OrpheusMixer(context: Context) {
             mapOf(
                 "mixer.reason" to reason,
                 "mixer.peak_db" to "%.1f".format(20 * log10(maxOf(t.peak, 1e-6f).toDouble())),
+                "mixer.mid_dip_ms" to t.midDipFrames * 1000 / t.sampleRate,
+                "mixer.mid_dip_max_db" to "%.1f".format(t.midDipMaxDb),
                 "mixer.limited_ms" to t.limitedFrames * 1000 / t.sampleRate,
                 "mixer.clipped_samples" to t.clippedSamples,
                 "mixer.in_gap_ms" to t.inGapFrames * 1000 / t.sampleRate,
@@ -930,7 +932,12 @@ class OrpheusMixer(context: Context) {
                     DeckMode.ARMED, DeckMode.DONE -> Unit
                 }
             }
-            midDip.process(mix, frames, MID_DIP_DB * minOf(1f, minOf(outGain, inGain) / EQUAL_POWER_GAIN))
+            val dipDb = MID_DIP_DB * minOf(1f, minOf(outGain, inGain) / EQUAL_POWER_GAIN)
+            midDip.process(mix, frames, dipDb)
+            if (t != null && dipDb > 0f) {
+                t.midDipFrames += frames
+                t.midDipMaxDb = maxOf(t.midDipMaxDb, dipDb)
+            }
             if (mixedDecks > 1 || limiterGain < 1f) {
                 if (mixedDecks > 1) {
                     val n0 = 1f / sqrt(maxOf(1f, pow0))
@@ -1099,6 +1106,10 @@ class OrpheusMixer(context: Context) {
         /** 限幅前的最大峰值、限幅压了多少帧、兜底硬限了多少个采样（诊断用） */
         var peak = 0f
         var limitedFrames = 0L
+
+        /** 压中频（[MidDip]）的帧数和最深压了多少 dB */
+        var midDipFrames = 0L
+        var midDipMaxDb = 0f
         var clippedSamples = 0L
 
         /** 接上那一刻辅助 deck 的帧号，[TransitionRequest.scheduleByMedia] 换算用 */
