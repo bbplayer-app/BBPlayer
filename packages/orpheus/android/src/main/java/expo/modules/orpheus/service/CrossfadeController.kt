@@ -2,6 +2,7 @@ package expo.modules.orpheus.service
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -42,7 +43,7 @@ class CrossfadeController(
     private val analyzer: TransitionAnalyzer,
     /** 定时停止的时间（System.currentTimeMillis），没开时为 null */
     private val sleepTimerStopAt: () -> Long?,
-    /** 发给界面的事件（onTransitionChanged、onBeatGridChanged），在主线程上调用 */
+    /** 发给界面的事件（onTransitionChanged），在主线程上调用 */
     private val onEvent: (name: String, body: Map<String, Any?>) -> Unit = { _, _ -> },
 ) {
     /**
@@ -86,16 +87,18 @@ class CrossfadeController(
     var transitionInfo: Map<String, Any?> = mapOf("phase" to "idle")
         private set
 
-    /** 界面要不要当前这首的节拍网格（背景跟拍） */
-    private var beatGridActive = false
-    private var beatGridSignature: String? = null
-
-    var beatGridInfo: Map<String, Any?>? = null
-        private set
-
     /** 主播放器正在因为过渡切到下一首：这次切歌算自然切歌，不算用户操作 */
     var isSeekingForCrossfade = false
         private set
+
+    /**
+     * 过渡自己切歌时 seek 到的下标和时间。
+     *
+     * Media3 的 onPositionDiscontinuity 在 seekTo 返回之后才派发，[isSeekingForCrossfade] 只覆盖得到
+     * 同步回调，所以再用目标下标 + 时间窗识别一次，免得把自然切歌当成用户跳转去打断过渡。
+     */
+    private var ownSeekIndex = C.INDEX_UNSET
+    private var ownSeekAtMs = 0L
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -124,6 +127,7 @@ class CrossfadeController(
             reason: Int,
         ) {
             if (isSeekingForCrossfade) return
+            if (isOwnSwitchSeek(newPosition.mediaItemIndex)) return
             if (reason == Player.DISCONTINUITY_REASON_SEEK ||
                 reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT ||
                 reason == Player.DISCONTINUITY_REASON_REMOVE ||
@@ -131,9 +135,9 @@ class CrossfadeController(
             ) {
                 decidedFor = null
                 userChoice = null
+                ownSeekIndex = C.INDEX_UNSET
                 interrupt("seek")
                 if (state == State.IDLE) publish("idle")
-                refreshBeatGrid()
             }
         }
 
@@ -180,10 +184,7 @@ class CrossfadeController(
     }
 
     init {
-        analyzer.onResult = { _, _ ->
-            refreshBeatGrid()
-            poll()
-        }
+        analyzer.onResult = { _, _ -> poll() }
         mainPlayer.addListener(mainListener)
         if (mainPlayer.isPlaying) handler.post(pollRunnable)
     }
@@ -203,7 +204,6 @@ class CrossfadeController(
     }
 
     private fun poll() {
-        refreshBeatGrid()
         if (state != State.IDLE) return
         if (!GeneralStorage.isCrossfadeEnabled()) {
             publish("idle")
@@ -446,6 +446,8 @@ class CrossfadeController(
                     ?: 0
                 // 起点由混音器精确裁剪（精确到帧，对拍要靠它）；主播放器 seek 到前面一点，免得 seek 落点偏后
                 mixer.setIncomingStart(nextStartMs * 1000)
+                ownSeekIndex = next
+                ownSeekAtMs = SystemClock.elapsedRealtime()
                 p.seekTo(next, (nextStartMs - INCOMING_PREROLL_MS).coerceAtLeast(0))
                 completedSwitch = true
             } else {
@@ -493,10 +495,21 @@ class CrossfadeController(
     private fun finish() {
         generation++
         state = State.IDLE
+        ownSeekIndex = C.INDEX_UNSET
         auxPlayer?.let {
             it.stop()
             it.clearMediaItems()
         }
+    }
+
+    /**
+     * 这次 discontinuity 是不是过渡自己切到下一首造成的 seek。
+     *
+     * 时间窗是为了让同一目标下标之后可能再来的 SEEK_ADJUSTMENT 也一起忽略；超出窗口就当作普通跳转。
+     */
+    private fun isOwnSwitchSeek(index: Int): Boolean {
+        if (ownSeekIndex == C.INDEX_UNSET || index != ownSeekIndex) return false
+        return SystemClock.elapsedRealtime() - ownSeekAtMs <= OWN_SEEK_WINDOW_MS
     }
 
     /**
@@ -518,36 +531,6 @@ class CrossfadeController(
         publishedSignature = null
         poll()
         return true
-    }
-
-    /** 界面打开时要当前这首的节拍网格（会分析这首的开头和结尾），关掉后不再为它额外分析 */
-    fun setBeatGridActive(active: Boolean) {
-        beatGridActive = active
-        beatGridSignature = null
-        refreshBeatGrid()
-    }
-
-    private fun refreshBeatGrid() {
-        if (!beatGridActive) return
-        val p = mainPlayer
-        val item = p.currentMediaItem ?: return
-        val durationMs = p.duration
-        if (durationMs == C.TIME_UNSET || durationMs <= 0) return
-        analyzer.request(item, TransitionAnalyzer.Kind.HEAD)
-        analyzer.request(item, TransitionAnalyzer.Kind.TAIL, durationMs)
-        val headStatus = analyzer.status(item.mediaId, TransitionAnalyzer.Kind.HEAD)
-        val tailStatus = analyzer.status(item.mediaId, TransitionAnalyzer.Kind.TAIL)
-        val signature = "${item.mediaId}|$headStatus|$tailStatus"
-        if (signature == beatGridSignature) return
-        beatGridSignature = signature
-        val info = TransitionReport.beatGrid(
-            item.mediaId,
-            analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.HEAD),
-            analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.TAIL),
-            durationMs,
-        )
-        beatGridInfo = info
-        onEvent("onBeatGridChanged", info)
     }
 
     /** 把过渡信息发给界面；内容没变时不发 */
@@ -635,6 +618,9 @@ class CrossfadeController(
 
         /** 下一首比起点提前多少开始解码，多出来的由混音器丢掉 */
         const val INCOMING_PREROLL_MS = 200L
+
+        /** 切到下一首后，这段时间内的 discontinuity 都算这次 seek 的余波 */
+        const val OWN_SEEK_WINDOW_MS = 2000L
 
         const val INTERRUPT_FADE_MS = 100
 

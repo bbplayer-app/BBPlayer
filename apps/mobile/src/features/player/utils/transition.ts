@@ -1,8 +1,5 @@
-import type {
-	TransitionInfo,
-	TransitionMode,
-	TransitionPlan,
-} from '@bbplayer/orpheus'
+import type { TransitionMode, TransitionPlan } from '@bbplayer/orpheus'
+import type { TransitionInfo } from '@bbplayer/orpheus'
 
 export const TRANSITION_MODE_LABELS: Record<TransitionMode, string> = {
 	beat_mix: '对拍混音',
@@ -10,7 +7,33 @@ export const TRANSITION_MODE_LABELS: Record<TransitionMode, string> = {
 	fade_then_cut: '淡出后切换',
 	hard_cut: '直接切换',
 	fade_in: '淡入',
+	echo_out: '回声收尾',
 }
+
+/** 每种过渡方式一句话说明 */
+const MODE_SUMMARIES: Record<TransitionMode, string> = {
+	beat_mix: '两首按拍子交接，节奏不断',
+	crossfade: '两首等功率交叉，音量平滑换手',
+	fade_then_cut: '上一首自然淡出，下一首满音量接上',
+	hard_cut: '上一首结束后直接接上',
+	fade_in: '下一首在上一首结尾下面淡入',
+	echo_out: '下一首拍子不清，用回声把上一首收掉',
+}
+
+/** 没有做成对拍混音的原因 */
+const BEAT_SKIP_LABELS = new Map<string, string>([
+	['user', '已改用普通淡化'],
+	['no_beats', '没分析出节拍'],
+	['low_confidence', '节拍不够清楚'],
+	['no_drums', '没找到鼓点'],
+	['tempo_diff', '两首速度差太大'],
+	['mode', '这种过渡方式不对拍'],
+	['key_clash', '两首调性不搭'],
+	['drift', '交接太长会错拍'],
+	['dense', '两段都太满，叠起来会糊'],
+	['late', '来不及准备'],
+	['queue_changed', '下一首变了'],
+])
 
 /** 整个过渡没做的原因 */
 const SKIP_REASON_LABELS = new Map<string, string>([
@@ -23,51 +46,21 @@ const SKIP_REASON_LABELS = new Map<string, string>([
 	['sleep_timer', '定时关闭'],
 ])
 
-/** 没做成对拍混音的原因 */
-const BEAT_SKIP_LABELS = new Map<string, string>([
-	['no_beats', '节拍还没分析出来'],
-	['low_confidence', '节拍不够稳定'],
-	['no_drums', '鼓点不明显'],
-	['tempo_diff', '两首速度差太多'],
-	['mode', '下一首开头不适合'],
-	['mix_drift', '拍子对不齐'],
-	['mix_dense', '交接处太满'],
-	['user', '已改用普通淡化'],
-])
-
 export function skipReasonLabel(reason: string | null | undefined) {
 	if (!reason) return '不过渡'
 
 	return SKIP_REASON_LABELS.get(reason) ?? reason
 }
 
-export function beatSkipLabel(plan: TransitionPlan) {
-	if (!plan.beatSkip) return null
-	const label = BEAT_SKIP_LABELS.get(plan.beatSkip) ?? plan.beatSkip
+export function beatSkipLabel(reason: string | null | undefined) {
+	if (!reason) return null
 
-	if (plan.beatSkip === 'tempo_diff' && plan.tempoDiffPct !== null) {
-		return `${label}（${plan.tempoDiffPct.toFixed(1)}%）`
-	}
-
-	return label
+	return BEAT_SKIP_LABELS.get(reason) ?? reason
 }
 
 /** 过渡结束的时间（上一首的媒体时间） */
 export function transitionEndMs(plan: TransitionPlan) {
 	return plan.cutMs + plan.outHoldMs + plan.outFadeMs
-}
-
-/** 当前这首结尾的过渡是否该在界面上显示 */
-export function isTransitionVisible(
-	info: TransitionInfo,
-	currentTrackId: string | undefined,
-) {
-	if (info.phase === 'idle' || !info.plan) return false
-
-	// 过渡进行中和刚结束时主播放器可能已经换到下一首
-	if (info.phase === 'mixing' || info.phase === 'done') return true
-
-	return info.fromId === currentTrackId
 }
 
 export function formatCountdown(ms: number) {
@@ -76,4 +69,54 @@ export function formatCountdown(ms: number) {
 	const s = seconds % 60
 
 	return `${m}:${s.toString().padStart(2, '0')}`
+}
+
+/** 调试用的媒体时间：3:52.4 */
+export function formatMediaTime(ms: number) {
+	const seconds = Math.max(0, ms) / 1000
+	const m = Math.floor(seconds / 60)
+	const s = (seconds % 60).toFixed(1).padStart(4, '0')
+
+	return `${m}:${s}`
+}
+
+/** 概览里显示的一两句话，第一条最重要 */
+export function transitionSummary(info: TransitionInfo) {
+	const plan = info.plan
+
+	if (!plan) return []
+	const lines: string[] = []
+
+	if (plan.mode === 'beat_mix') {
+		const beats = plan.mixBeats ?? 0
+
+		const swap =
+			plan.bassSwapMs !== null && beats > 0
+				? `，LR4 三段隔离，第 ${Math.round(beats / 2)} 拍换低音`
+				: ''
+
+		lines.push(beats > 0 ? `${beats} 拍交接${swap}` : MODE_SUMMARIES[plan.mode])
+
+		if (plan.auxSpeed !== null && Math.abs(plan.auxSpeed - 1) > 0.0005) {
+			const pct = ((plan.auxSpeed - 1) * 100).toFixed(1)
+
+			lines.push(`上一首微调速度 ${plan.auxSpeed > 1 ? '+' : ''}${pct}%`)
+		}
+	} else {
+		lines.push(MODE_SUMMARIES[plan.mode])
+
+		const skip = beatSkipLabel(plan.beatSkip)
+
+		if (skip) lines.push(skip)
+	}
+
+	if (plan.inStartMs >= 1000) {
+		lines.push(`下一首从 ${formatCountdown(plan.inStartMs)} 进入`)
+	}
+
+	if (plan.source !== 'analyzed') {
+		lines.push('分析未完成，按默认时长过渡')
+	}
+
+	return lines
 }

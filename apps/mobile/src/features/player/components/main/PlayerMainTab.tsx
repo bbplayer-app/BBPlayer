@@ -1,3 +1,4 @@
+import type { ExtractedPalette } from '@bbplayer/image-theme-colors'
 import { Show, useValue } from '@legendapp/state/react'
 import type { ImageRef } from 'expo-image'
 import { useRouter } from 'expo-router'
@@ -26,6 +27,7 @@ import { storage } from '@/utils/mmkv'
 
 import { PlayerSlider } from './PlayerSlider'
 import { TrackInfo } from './PlayerTrackInfo'
+import { TransitionIndicator } from './TransitionIndicator'
 
 interface PlayerMainTabProps {
 	jumpTo: (key: string) => void
@@ -33,6 +35,8 @@ interface PlayerMainTabProps {
 	/** 宽屏双栏播放器：歌词常驻右栏，评论以侧边面板展示。 */
 	embedded?: boolean
 	onPresent: () => void
+	/** 播放页已从封面提取的配色，过渡面板沿用同一套色 */
+	palette?: ExtractedPalette | null
 }
 
 const SUBTITLES_HINT_DELAY = 600
@@ -87,6 +91,7 @@ const PlayerMainTab = memo(function PlayerMainTab({
 	imageRef,
 	onPresent,
 	embedded = false,
+	palette,
 }: PlayerMainTabProps) {
 	const router = useRouter()
 	const insets = useSafeAreaInsets()
@@ -161,6 +166,9 @@ const PlayerMainTab = memo(function PlayerMainTab({
 							</Text>
 						</Animated.View>
 					)}
+					<View style={styles.transitionSlot}>
+						<TransitionIndicator palette={palette} />
+					</View>
 					<PlayerSlider />
 					<PlayerControls
 						commentsPane={embedded}
@@ -189,6 +197,12 @@ const styles = StyleSheet.create({
 		flexShrink: 0,
 		paddingTop: 8,
 		paddingHorizontal: 24,
+	},
+	// 给过渡指示器留固定位置：出现/消失都不挤动标题和滑块
+	transitionSlot: {
+		height: 30,
+		alignItems: 'center',
+		justifyContent: 'center',
 	},
 	// 悬浮在控件区上方，出现和消失都不挤动布局。
 	subtitlesHint: {

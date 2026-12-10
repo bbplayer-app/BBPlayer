@@ -149,6 +149,7 @@ export type TransitionMode =
 	| 'hard_cut'
 	| 'fade_in'
 	| 'beat_mix'
+	| 'echo_out'
 
 export type TransitionPhase =
 	| 'idle'
@@ -216,29 +217,6 @@ export interface TransitionInfo {
 	headBeats?: TransitionBeats | null
 }
 
-export interface BeatGridSegment {
-	/** 这段网格覆盖的范围（媒体时间，毫秒） */
-	fromMs: number
-	toMs: number
-	firstBeatMs: number
-	periodMs: number
-	downbeatMs: number | null
-	confidence: number
-	percussion: number
-	/** 每拍的编曲密度（dB，0 是最满），第 i 个对应 firstBeatMs + i * periodMs */
-	density: number[]
-	/** 头尾连成整首时：结尾那段的密度从第几拍开始 */
-	tailDensityFromBeat?: number
-	tailDensity?: number[]
-}
-
-export interface BeatGrid {
-	trackId: string
-	/** 开头和结尾的网格对得上，认为整首速度恒定 */
-	linked: boolean
-	segments: BeatGridSegment[]
-}
-
 export type OrpheusEvents = {
 	onPlaybackStateChanged(event: { state: PlaybackState }): void
 	onTrackStarted(event: { trackId: string; reason: number }): void
@@ -280,8 +258,6 @@ export type OrpheusEvents = {
 	onControllerConnectFailed(event: { message: string }): void
 	/** 仅 Android：当前这首结尾的过渡计划或进度变化 */
 	onTransitionChanged(event: TransitionInfo): void
-	/** 仅 Android：打开 setBeatGridActive 后，当前这首的节拍网格变化 */
-	onBeatGridChanged(event: BeatGrid): void
 }
 
 export interface OrpheusHeadlessTrackStartedEvent {
@@ -380,12 +356,6 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 
 	/** 仅 Android：用户对这次过渡的选择；过渡已经开始时返回 false */
 	setTransitionChoice(choice: TransitionChoice): Promise<boolean>
-
-	/** 仅 Android：需要当前这首的节拍网格时打开，结果通过 onBeatGridChanged 推送 */
-	setBeatGridActive(active: boolean): Promise<void>
-
-	/** 仅 Android：当前这首的节拍网格，还没分析完时为 null */
-	getBeatGrid(): Promise<BeatGrid | null>
 	/** 返回原生播放器当前是否正在播放。 */
 	getIsPlaying(): Promise<boolean>
 	/** 返回当前 Media3 物理队列索引。 */

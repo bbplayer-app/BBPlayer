@@ -15,5 +15,3 @@ export * from './useSpectrumVisualizerEnabled'
 export * from './useEqualizerEnabled'
 
 export * from './useTransitionInfo'
-
-export * from './useBeatGrid'

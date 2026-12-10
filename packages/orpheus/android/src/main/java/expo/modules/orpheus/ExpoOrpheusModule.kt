@@ -326,8 +326,7 @@ class ExpoOrpheusModule : Module() {
             "onAudioQualityChanged",
             "onEqualizerChanged",
             "onControllerConnectFailed",
-            "onTransitionChanged",
-            "onBeatGridChanged"
+            "onTransitionChanged"
         )
 
         RegisterActivityContracts {
@@ -493,15 +492,6 @@ class ExpoOrpheusModule : Module() {
         // 用户对这次过渡的选择：skip 这次不过渡，plain 普通淡化，auto 恢复默认。过渡已经开始时返回 false
         AsyncFunction("setTransitionChoice") Coroutine { choice: String ->
             withServiceAndPlayerOnMainThread { service, _ -> service.setTransitionChoice(choice) }
-        }
-
-        // 界面需要当前这首的节拍网格时打开（会额外分析这首的开头和结尾），结果通过 onBeatGridChanged 推送
-        AsyncFunction("setBeatGridActive") Coroutine { active: Boolean ->
-            withServiceAndPlayerOnMainThread { service, _ -> service.setBeatGridActive(active) }
-        }
-
-        AsyncFunction("getBeatGrid") Coroutine { ->
-            withServiceAndPlayerOnMainThread { service, _ -> service.beatGridInfo }
         }
 
         Property("crossfadeDurationMs")
