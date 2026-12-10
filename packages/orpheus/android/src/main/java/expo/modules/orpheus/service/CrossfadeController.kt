@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -45,6 +46,8 @@ class CrossfadeController(
     private val sleepTimerStopAt: () -> Long?,
     /** 发给界面的事件（onTransitionChanged），在主线程上调用 */
     private val onEvent: (name: String, body: Map<String, Any?>) -> Unit = { _, _ -> },
+    /** 过渡历史（调试页用），为 null 时不记 */
+    private val history: TransitionHistory? = null,
 ) {
     /**
      * ARMED：辅助播放器在预载，等切点。SPLICED：上一首已经交给辅助 deck，主播放器还静音放着上一首，等下一首该进来。
@@ -76,6 +79,11 @@ class CrossfadeController(
     private var shownFromId: String? = null
     private var shownToId: String? = null
     private var publishedSignature: String? = null
+
+    /** 当前这次过渡的计划和两首歌，记过渡历史用 */
+    private var armedPlan: TransitionPlanner.Plan? = null
+    private var armedFrom: MediaItem? = null
+    private var armedTo: MediaItem? = null
 
     /** 当前这次过渡已经切到下一首、没有被打断：上一首淡完就算完成 */
     private var completedSwitch = false
@@ -262,11 +270,20 @@ class CrossfadeController(
             TransitionAnalyzer.Status.FAILED -> fixed
         }
         val cutMs = plan.cutMs
+        // 下一首的开头还在分析：先不发计划，免得界面先画上一首、几秒后再补下一首（还会多一次重排）。
+        // 到了该准备的时候就不等了
+        val headPending = nextItem?.let {
+            analyzer.status(it.mediaId, TransitionAnalyzer.Kind.HEAD).let { st ->
+                st == TransitionAnalyzer.Status.PENDING || st == TransitionAnalyzer.Status.NONE
+            }
+        } == true
+        if (headPending && positionMs < cutMs - PREPARE_LEAD_MS) return
         if (positionMs < cutMs - PREPARE_LEAD_MS) {
             when {
                 choice == Choice.SKIP -> {
                     decidedFor = key
                     logSkipped("user", item.mediaId)
+                    record("skipped", "user", plan, item, nextItem)
                     publish("skipped", plan, item.mediaId, nextItem?.mediaId, "user")
                 }
                 // 节拍网格要了这首的结尾时很早就能定下计划，界面仍然到快放完时才显示
@@ -294,6 +311,7 @@ class CrossfadeController(
             if (nextItem == null || skipReason == "repeat_one") {
                 publish("idle")
             } else {
+                record("skipped", skipReason, plan, item, nextItem)
                 publish("skipped", plan, item.mediaId, nextItem.mediaId, skipReason)
             }
             return
@@ -314,15 +332,18 @@ class CrossfadeController(
                 handler.post {
                     if (gen != generation) return@post
                     logSkipped(reason, item.mediaId)
+                    record("aborted", reason, plan, item, nextItem)
                     finish()
                     publish("skipped", plan, item.mediaId, nextItem?.mediaId, reason)
                 }
             }
 
-            override fun onOutgoingFinished() {
+            override fun onOutgoingFinished(stats: Map<String, Any?>) {
                 handler.post {
                     if (gen != generation) return@post
                     val done = completedSwitch
+                    // 被打断的在打断时已经记过
+                    if (done) record("done", null, plan, item, armedTo ?: nextItem, stats)
                     finish()
                     if (done) publish("done", shownPlan, shownFromId, shownToId) else publish("idle")
                 }
@@ -343,14 +364,19 @@ class CrossfadeController(
             washBeforeUs = if (plan.wash) TransitionPlanner.WASH_BEFORE_MS * 1000 else 0,
             washAfterUs = if (plan.wash) TransitionPlanner.WASH_AFTER_MS * 1000 else 0,
             outRateRampUs = TEMPO_RAMP_MS * 1000,
+            sourceEndUs = mainPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { it * 1000 } ?: C.TIME_UNSET,
         )
         mixer.startTransition(request, listener)?.let { reason ->
             logSkipped(reason, item.mediaId)
+            record("aborted", reason, plan, item, nextItem)
             publish("skipped", plan, item.mediaId, nextItem?.mediaId, reason)
             return
         }
         state = State.ARMED
         completedSwitch = false
+        armedPlan = plan
+        armedFrom = item
+        armedTo = nextItem
         publish("armed", plan, item.mediaId, nextItem?.mediaId)
         armedNextId = nextItem?.mediaId
         // 按分析结果定的起点（对拍时必须用这个）；没分析出开头时交接那一刻再取
@@ -457,6 +483,7 @@ class CrossfadeController(
         try {
             if (next != C.INDEX_UNSET) {
                 val nextId = p.getMediaItemAt(next).mediaId
+                armedTo = p.getMediaItemAt(next)
                 nextStartMs = plannedNextStartMs.takeIf { nextId == armedNextId }
                     ?: TransitionPlanner.head(analyzer.envelope(nextId, TransitionAnalyzer.Kind.HEAD))?.startMs
                     ?: 0
@@ -491,6 +518,7 @@ class CrossfadeController(
             State.ARMED -> {
                 mixer.cancelTransition(0)
                 NativeLog.info(LogTags.AUDIO, "crossfade.cancelled", mapOf("crossfade.reason" to reason))
+                record("cancelled", reason, armedPlan, armedFrom, armedTo)
                 finish()
                 publish("idle")
             }
@@ -502,6 +530,7 @@ class CrossfadeController(
                 completedSwitch = false
                 mixer.cancelTransition(INTERRUPT_FADE_MS)
                 NativeLog.info(LogTags.AUDIO, "crossfade.interrupted", mapOf("crossfade.reason" to reason))
+                record("interrupted", reason, armedPlan, armedFrom, armedTo)
                 publish("idle")
             }
         }
@@ -540,6 +569,7 @@ class CrossfadeController(
         if (state == State.ARMED) {
             mixer.cancelTransition(0)
             NativeLog.info(LogTags.AUDIO, "crossfade.cancelled", mapOf("crossfade.reason" to "user_$choice"))
+            record("cancelled", "user_$choice", armedPlan, armedFrom, armedTo)
             finish()
         }
         if (decidedFor == key) decidedFor = null
@@ -547,6 +577,50 @@ class CrossfadeController(
         publishedSignature = null
         poll()
         return true
+    }
+
+    /** 记一条过渡历史：[outcome] 是 done、skipped、aborted、cancelled、interrupted */
+    private fun record(
+        outcome: String,
+        reason: String?,
+        plan: TransitionPlanner.Plan?,
+        from: MediaItem?,
+        to: MediaItem?,
+        mixerStats: Map<String, Any?>? = null,
+    ) {
+        val h = history ?: return
+        runCatching {
+            val tail = from?.let { analyzer.envelope(it.mediaId, TransitionAnalyzer.Kind.TAIL) }
+            val head = to?.let { analyzer.envelope(it.mediaId, TransitionAnalyzer.Kind.HEAD) }
+            fun track(item: MediaItem?) = item?.let {
+                mapOf(
+                    "id" to it.mediaId,
+                    "title" to it.mediaMetadata.title?.toString(),
+                    "artist" to it.mediaMetadata.artist?.toString(),
+                )
+            }
+            fun key(env: Envelope?) = env?.key?.let {
+                mapOf("name" to it.name, "camelot" to it.camelot, "confidence" to it.confidence)
+            }
+            h.add(
+                mapOf(
+                    "at" to System.currentTimeMillis(),
+                    "outcome" to outcome,
+                    "reason" to reason,
+                    "from" to track(from),
+                    "to" to track(to),
+                    "tailStatus" to from?.let { analyzer.status(it.mediaId, TransitionAnalyzer.Kind.TAIL).name.lowercase() },
+                    "headStatus" to to?.let { analyzer.status(it.mediaId, TransitionAnalyzer.Kind.HEAD).name.lowercase() },
+                    "plan" to plan?.let { TransitionReport.plan(it) },
+                    "tailBeats" to TransitionReport.beats(tail?.beats, plan?.halved == "tail" || plan?.halved == "both"),
+                    "headBeats" to TransitionReport.beats(head?.beats, plan?.halved == "head" || plan?.halved == "both"),
+                    "tailKey" to key(tail),
+                    "headKey" to key(head),
+                    "mixer" to mixerStats,
+                    "userChoice" to userChoice?.second,
+                ),
+            )
+        }.onFailure { NativeLog.warning(LogTags.AUDIO, "crossfade.history_failed", error = it) }
     }
 
     /** 把过渡信息发给界面；内容没变时不发 */

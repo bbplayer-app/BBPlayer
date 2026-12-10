@@ -360,6 +360,11 @@ function RootLayout() {
 							/>
 
 							<Stack.Screen
+								name='transition-debug'
+								options={{ headerShown: false }}
+							/>
+
+							<Stack.Screen
 								name='playback-status'
 								options={{ headerShown: false }}
 							/>

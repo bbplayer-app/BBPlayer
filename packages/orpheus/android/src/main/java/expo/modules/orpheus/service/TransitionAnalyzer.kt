@@ -41,6 +41,12 @@ class TransitionAnalyzer(
         /** 包络只要这么长；再往后只喂给节拍检测 */
         val envelopeEndUs = if (kind == Kind.HEAD) HEAD_WINDOW_US else Long.MAX_VALUE
         val key = Key(item.mediaId, kind)
+
+        /** 已经交给 finisher 算节拍、等它收尾 */
+        var finishing = false
+
+        /** [Collector.begin] 给的编号 */
+        var generation = 0
     }
 
     private data class Key(val mediaId: String, val kind: Kind)
@@ -50,6 +56,7 @@ class TransitionAnalyzer(
     /** 解码停在标称时长之前时，用已收到的部分把节拍算完（重活，不放主线程） */
     private val finisher = Executors.newSingleThreadExecutor { Thread(it, "OrpheusAnalysisFinish") }
     private var lastDecodedUs = -1L
+    private var lastBufferedMs = -1L
     private var stalledChecks = 0
     private val collector = Collector(modelLoader, vocalLoader)
     private var player: ExoPlayer? = null
@@ -89,7 +96,16 @@ class TransitionAnalyzer(
             val job = running ?: return
             val decoded = collector.decodedToUs()
             if (decoded >= 0 && decoded == lastDecodedUs) stalledChecks++ else stalledChecks = 0
+            // 还在下载或解码就继续等：高码率音源（如 96kHz FLAC）在慢网络上下载只比实时快一点，
+            // 固定时限会在它快下完时判失败。超时只在连续 JOB_TIMEOUT_MS 毫无进展时触发，总时长不超过 JOB_MAX_MS
+            val buffered = player?.bufferedPosition ?: -1L
+            val progressed = decoded > lastDecodedUs || buffered > lastBufferedMs
             lastDecodedUs = decoded
+            lastBufferedMs = buffered
+            if (progressed && (System.nanoTime() - runningStartedAt) / 1_000_000 < JOB_MAX_MS - JOB_TIMEOUT_MS) {
+                handler.removeCallbacks(timeoutRunnable)
+                handler.postDelayed(timeoutRunnable, JOB_TIMEOUT_MS)
+            }
             if (stalledChecks >= STALL_CHECKS && decoded >= job.endUs - STALL_TOLERANCE_US) {
                 NativeLog.info(
                     LogTags.AUDIO,
@@ -101,10 +117,7 @@ class TransitionAnalyzer(
                         "crossfade.end_ms" to job.endUs / 1000,
                     ),
                 )
-                finisher.execute {
-                    collector.finishNow()
-                    handler.post { if (running === job) complete(job, ok = true) }
-                }
+                finishThenComplete(job)
                 return
             }
             handler.postDelayed(this, STALL_CHECK_MS)
@@ -113,7 +126,8 @@ class TransitionAnalyzer(
 
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_ENDED) running?.let { complete(it, ok = true) }
+            // 解码到头了：节拍要是还没算（实际音频比窗口短），在 finisher 上算完再收尾
+            if (playbackState == Player.STATE_ENDED) running?.let { finishThenComplete(it) }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -157,12 +171,13 @@ class TransitionAnalyzer(
 
     fun release() {
         handler.removeCallbacksAndMessages(null)
-        finisher.shutdown()
         queue.clear()
         pending.clear()
         running = null
         collector.end()
-        collector.release()
+        // 模型可能正在 finisher 上推理，排在它后面释放
+        if (!finisher.isShutdown) finisher.execute { collector.release() }
+        finisher.shutdown()
         player?.let {
             it.removeListener(playerListener)
             it.release()
@@ -172,10 +187,16 @@ class TransitionAnalyzer(
 
     private fun startNext() {
         if (running != null) return
-        val job = queue.removeFirstOrNull() ?: return
+        val job = queue.removeFirstOrNull() ?: run {
+            // 队列空了就把模型放掉：节拍模型推理要几百 MB 原生内存，留着的话两次过渡之间一直占着。
+            // 下次分析再加载，只多花几百毫秒。模型只在 finisher 上用，排在它后面放
+            if (!finisher.isShutdown) finisher.execute { collector.release() }
+            return
+        }
         running = job
         runningStartedAt = System.nanoTime()
-        collector.begin(job.startUs, job.endUs, job.envelopeEndUs, job.blockUs) { handler.post { if (running === job) complete(job, ok = true) } }
+        // 在播放线程上回调：推理交给 finisher，不占解码线程也不占主线程
+        job.generation = collector.begin(job.startUs, job.endUs, job.envelopeEndUs, job.blockUs) { handler.post { finishThenComplete(job) } }
         val p = player ?: playerFactory(collector).also {
             it.addListener(playerListener)
             player = it
@@ -185,8 +206,26 @@ class TransitionAnalyzer(
         p.play()
         handler.postDelayed(timeoutRunnable, JOB_TIMEOUT_MS)
         lastDecodedUs = -1L
+        lastBufferedMs = -1L
         stalledChecks = 0
         handler.postDelayed(stallRunnable, STALL_CHECK_MS)
+    }
+
+    /**
+     * 节拍在 finisher 上算完再回主线程收尾。同一个任务可能触发多次（到窗口结尾、ENDED、停住），
+     * 只收尾一次；finisher 是单线程的，后来的那次排在前一次推理之后，只会白跑一个空任务
+     */
+    private fun finishThenComplete(job: Job) {
+        if (running !== job || job.finishing || finisher.isShutdown) return
+        job.finishing = true
+        handler.removeCallbacks(stallRunnable)
+        // 推理本身要几秒；原来的超时可能就快到了，从这里重新给一段
+        handler.removeCallbacks(timeoutRunnable)
+        handler.postDelayed(timeoutRunnable, FINISH_TIMEOUT_MS)
+        finisher.execute {
+            collector.finishBeats(job.generation)
+            handler.post { if (running === job) complete(job, ok = true) }
+        }
     }
 
     private fun complete(job: Job, ok: Boolean, reason: String? = null) {
@@ -266,7 +305,12 @@ class TransitionAnalyzer(
         onResult?.invoke(job.item.mediaId, job.kind)
     }
 
-    /** 在分析播放器的播放线程上收 PCM，交给 [SegmentAnalysis] */
+    /**
+     * 在分析播放器的播放线程上收 PCM，交给 [SegmentAnalysis]。
+     *
+     * 锁只护着收数据这一小段；节拍推理（几百毫秒到几秒）在 [finishBeats] 里放开锁做，
+     * 只在 finisher 线程上调。否则主线程上取进度、收尾时会等这把锁，界面卡住
+     */
     private class Collector(
         private val modelLoader: (() -> BeatModel)?,
         private val vocalLoader: (() -> VocalModel)?,
@@ -275,13 +319,24 @@ class TransitionAnalyzer(
         private var segment: SegmentAnalysis? = null
         private var onReachedEnd: (() -> Unit)? = null
         private var floats = FloatArray(0)
+        private var generation = 0
+
+        // 模型只在 finisher 线程上碰（加载、推理、释放），不用锁
         private var model: BeatModel? = null
         private var modelFailed = false
         private var vocalModel: VocalModel? = null
         private var vocalFailed = false
 
-        fun begin(startUs: Long, endUs: Long, envelopeEndUs: Long, blockUs: Long, onReachedEnd: () -> Unit) {
+        @Volatile private var decodedUs = SegmentAnalysis.UNSET
+
+        @Volatile private var lastBeatNanos = 0L
+
+        @Volatile private var lastVocalNanos = 0L
+
+        /** 开始一个任务，返回它的编号（[finishBeats] 用来认任务） */
+        fun begin(startUs: Long, endUs: Long, envelopeEndUs: Long, blockUs: Long, onReachedEnd: () -> Unit): Int {
             synchronized(lock) {
+                generation++
                 segment = SegmentAnalysis(
                     windowStartUs = startUs,
                     windowEndUs = endUs,
@@ -290,12 +345,14 @@ class TransitionAnalyzer(
                     tail = envelopeEndUs == Long.MAX_VALUE,
                 )
                 this.onReachedEnd = onReachedEnd
+                decodedUs = SegmentAnalysis.UNSET
+                return generation
             }
         }
 
-        fun beatElapsedMs(): Long = synchronized(lock) { (segment?.beatNanos ?: lastBeatNanos) / 1_000_000 }
+        fun beatElapsedMs(): Long = lastBeatNanos / 1_000_000
 
-        private var lastBeatNanos = 0L
+        fun vocalElapsedMs(): Long = lastVocalNanos / 1_000_000
 
         /** 第一次用到时加载模型；失败一次就不再试 */
         private fun beatModel(): BeatModel? {
@@ -325,23 +382,16 @@ class TransitionAnalyzer(
                 .getOrNull()
         }
 
-        fun vocalElapsedMs(): Long = synchronized(lock) { (segment?.vocalNanos ?: lastVocalNanos) / 1_000_000 }
-
-        private var lastVocalNanos = 0L
-
+        /** 放掉模型；只在 finisher 线程上调 */
         fun release() {
-            synchronized(lock) {
-                model?.close()
-                model = null
-                vocalModel?.close()
-                vocalModel = null
-            }
+            model?.close()
+            model = null
+            vocalModel?.close()
+            vocalModel = null
         }
 
-        fun decodedToUs(): Long = synchronized(lock) {
-            val end = segment?.decodedToUs ?: SegmentAnalysis.UNSET
-            if (end == SegmentAnalysis.UNSET) -1 else end
-        }
+        /** 解码到了哪里（媒体时间），还没数据时 -1。不拿锁，主线程每秒看一次 */
+        fun decodedToUs(): Long = decodedUs.let { if (it == SegmentAnalysis.UNSET) -1 else it }
 
         /** 结束当前任务，返回结果（一块数据都没有时返回 null）。没算完的节拍直接放弃，不在主线程上跑重活 */
         fun end(): Envelope? {
@@ -357,6 +407,7 @@ class TransitionAnalyzer(
         }
 
         override fun onPcm(mediaTimeUs: Long, sampleRate: Int, channels: Int, encoding: Int, buffer: ByteBuffer) {
+            val reached: (() -> Unit)?
             synchronized(lock) {
                 val s = segment ?: return
                 val isFloat = encoding == C.ENCODING_PCM_FLOAT
@@ -373,35 +424,37 @@ class TransitionAnalyzer(
                     for (i in 0 until samples) floats[i] = data.getShort(base + i * 2) / 32768f
                 }
                 s.push(mediaTimeUs, sampleRate, channels, floats, frames)
-                if (s.reachedEnd && !s.beatsDone) {
-                    // 在分析播放器的线程上算，避免占主线程
-                    finish(s)
-                    onReachedEnd?.invoke()
-                    onReachedEnd = null
-                }
+                decodedUs = s.decodedToUs
+                reached = if (s.reachedEnd) onReachedEnd else null
+                if (reached != null) onReachedEnd = null
             }
+            reached?.invoke()
         }
 
-        private fun finish(s: SegmentAnalysis) {
-            runCatching {
-                s.finishBeats(
+        /**
+         * 按已收到的部分把节拍算完（重活，只在 finisher 线程上调）。推理时不拿锁；
+         * 算完时任务已经被换掉或收尾了就丢掉结果
+         */
+        fun finishBeats(gen: Int) {
+            val s: SegmentAnalysis
+            val input = synchronized(lock) {
+                if (gen != generation) return
+                s = segment ?: return
+                onReachedEnd = null
+                s.takeBeatInput()
+            } ?: return
+            val result = runCatching {
+                input.compute(
                     net = beatModel(),
                     onModelError = { NativeLog.warning(LogTags.AUDIO, "crossfade.beat_model_failed", error = it) },
                     vocalNet = vocalModel(),
                     onVocalError = { NativeLog.warning(LogTags.AUDIO, "crossfade.vocal_model_failed", error = it) },
                 )
             }.onFailure {
-                s.abandonBeats()
                 NativeLog.warning(LogTags.AUDIO, "crossfade.beat_analysis_failed", error = it)
-            }
-        }
-
-        /** 解码停在窗口结尾之前：按已收到的部分把节拍算完，之后不再等 [onReachedEnd] */
-        fun finishNow() {
+            }.getOrNull() ?: return
             synchronized(lock) {
-                val s = segment ?: return
-                if (!s.beatsDone) finish(s)
-                onReachedEnd = null
+                if (segment === s) s.applyBeats(result)
             }
         }
 
@@ -427,7 +480,14 @@ class TransitionAnalyzer(
         /** 开头分析实际解码多长：节拍检测要更长一段才稳 */
         private const val HEAD_BEAT_WINDOW_US = 30_000_000L
 
+        /** 连续这么久下载、解码都没进展才判超时 */
         private const val JOB_TIMEOUT_MS = 20_000L
+
+        /** 一次分析最多等这么久（一直有进展也不例外） */
+        private const val JOB_MAX_MS = 90_000L
+
+        /** 开始算节拍后最多再等多久 */
+        private const val FINISH_TIMEOUT_MS = 15_000L
         private const val STALL_CHECK_MS = 1000L
         private const val STALL_CHECKS = 2
 

@@ -19,6 +19,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
@@ -142,6 +143,9 @@ class OrpheusMusicService : MediaLibraryService() {
     companion object {
         private const val RESUME_SAVE_INTERVAL_MS = 5000L
         private const val STREAM_MISMATCH_RECOVERY_COOLDOWN_MS = 60_000L
+
+        /** 分析播放器缓冲比分析窗口多留的余量 */
+        private const val ANALYSIS_BUFFER_MARGIN_MS = 15_000
 
         /** 关掉后每个 sink 各自用一个 AudioTrack，和接入混音器之前完全一样，出问题时用来对比 */
         private const val USE_MIXER = true
@@ -426,6 +430,7 @@ class OrpheusMusicService : MediaLibraryService() {
                 ),
                 sleepTimerStopAt = { sleepTimerManager?.getStopTimeMs() },
                 onEvent = { name, body -> transitionEventListeners.forEach { it(name, body) } },
+                history = transitionHistory,
             )
         }
     }
@@ -440,6 +445,9 @@ class OrpheusMusicService : MediaLibraryService() {
     fun removeTransitionEventListener(listener: (String, Map<String, Any?>) -> Unit) {
         transitionEventListeners.remove(listener)
     }
+
+    /** 过渡历史（调试页用） */
+    val transitionHistory by lazy { TransitionHistory(applicationContext) }
 
     val transitionInfo: Map<String, Any?>
         get() = crossfadeController?.transitionInfo ?: mapOf("phase" to "idle")
@@ -486,8 +494,17 @@ class OrpheusMusicService : MediaLibraryService() {
             testForceMediaCodec,
             captureSpectrum = false,
         )
+        // 分析播放器一直停在缓冲状态、播放位置不动，解码过的样本也就一直留在缓冲里不释放。默认的缓冲按字节封顶
+        // （音频约 13MB），Hi-Res FLAC 这种 2Mbps 以上的流装不下整段结尾窗口，加载停下后只能等超时。
+        // 改成按时长保证缓冲，覆盖整段分析窗口
+        val windowMs = (TransitionAnalyzer.TAIL_WINDOW_US / 1000).toInt() + ANALYSIS_BUFFER_MARGIN_MS
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(windowMs, windowMs, 2_500, 2_500)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
         return ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(dataSourceFactory))
+            .setLoadControl(loadControl)
             .setAudioAttributes(MUSIC_AUDIO_ATTRIBUTES, false)
             .setHandleAudioBecomingNoisy(false)
             .build()

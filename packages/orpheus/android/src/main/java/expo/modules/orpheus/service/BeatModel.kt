@@ -9,7 +9,10 @@ import java.nio.ByteOrder
  * 节拍模型：beat_this 的 small0（CPJKU，MIT 许可），转成 LiteRT 并把权重量化成 int8，放在 assets 里（beat_this_small0.int8.tflite）。
  *
  * 输入 [FRAMES] 帧 × 128 维的对数梅尔谱（[AudioFrontend.Spectra.mel]，不够长的补 0），
- * 输出每帧“是拍点”“是小节第一拍”的概率。一次只能跑 30 秒（模型固定了输入长度），更长的由 [BeatChunks] 切块。
+ * 输出每帧“是拍点”“是小节第一拍”的概率。一次只能跑 15 秒（模型固定了输入长度），更长的由 [BeatChunks] 切块。
+ *
+ * 导出时输入长度定为 750 帧（原版 1500），并把时间方向的注意力改成按 batch×head 一片一片算（数学上不变）。
+ * 注意力分数矩阵随帧数平方增长：原版 1500 帧一次推理要七八百 MB，现在约 200 MB；评测集上 BPM 与置信度基本不变。
  *
  * 不是线程安全的，只在分析线程上用。
  */
@@ -46,7 +49,7 @@ class BeatModel private constructor(private val interpreter: Interpreter) : Beat
     fun close() = interpreter.close()
 
     companion object {
-        const val FRAMES = 1500
+        const val FRAMES = 750
         private const val MEL = AudioFrontend.MEL_BANDS
         private const val ASSET = "beat_this_small0.int8.tflite"
         private const val THREADS = 2

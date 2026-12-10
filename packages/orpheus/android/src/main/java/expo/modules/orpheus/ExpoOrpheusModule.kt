@@ -485,6 +485,16 @@ class ExpoOrpheusModule : Module() {
             .set { enabled: Boolean -> GeneralStorage.setCrossfadeEnabled(enabled) }
 
         // 当前这首结尾的过渡：{ phase: idle|planned|armed|mixing|done|skipped, plan?, 包络, 节拍 }
+        AsyncFunction("getTransitionHistory") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.transitionHistory }
+                .let { history -> withContext(Dispatchers.IO) { history.json() } }
+        }
+
+        AsyncFunction("clearTransitionHistory") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.transitionHistory }
+                .let { history -> withContext(Dispatchers.IO) { history.clear() } }
+        }
+
         AsyncFunction("getTransitionInfo") Coroutine { ->
             withServiceAndPlayerOnMainThread { service, _ -> service.transitionInfo }
         }

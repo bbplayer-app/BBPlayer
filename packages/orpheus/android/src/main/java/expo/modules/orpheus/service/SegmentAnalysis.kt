@@ -205,7 +205,8 @@ class SegmentAnalysis(
                 sum += v
                 power += v * v
             }
-            if (feedBeats) {
+            // 窗口以外的不喂节拍：到窗口结尾后要等一会儿才轮到推理，这期间解出来的不算进去
+            if (feedBeats && t < windowEndUs) {
                 if (monoStart < 0) monoStart = f
                 mono[monoCount++] = (sum / channels).toFloat()
             }
@@ -241,7 +242,7 @@ class SegmentAnalysis(
     }
 
     /**
-     * 算频谱、跑模型、找拍子、判调性（只做一次）。
+     * 算频谱、跑模型、找拍子、判调性（只做一次）。等于 [takeBeatInput] + [BeatInput.compute] + [applyBeats]
      *
      * @param net 节拍模型，null 或失败时退回谱通量
      * @param onModelError 模型出错时回调（记日志用），之后仍按谱通量继续
@@ -253,44 +254,92 @@ class SegmentAnalysis(
         vocalNet: VocalNetwork? = null,
         onVocalError: (Throwable) -> Unit = {},
     ) {
-        if (done) return
+        val input = takeBeatInput() ?: return
+        applyBeats(input.compute(net, onModelError, vocalNet, onVocalError))
+    }
+
+    /**
+     * 把节拍要用的数据取走，之后 [push] 不再喂节拍（包络照收）。返回的 [BeatInput] 不再引用这个对象，
+     * 可以放开锁在别的线程上算。已经取过、放弃过或没数据时返回 null
+     */
+    fun takeBeatInput(): BeatInput? {
+        if (done) return null
         done = true
-        val fe = frontend ?: return
+        val fe = frontend ?: return null
         frontend = null
-        if (trackerFailed) return
-        val start = System.nanoTime()
-        val spectra = fe.finish()
-        if (spectra != null) {
-            val activations = net?.let { m ->
-                runCatching { BeatChunks.run(spectra, m) }.onFailure(onModelError).getOrNull()
+        if (trackerFailed) return null
+        val shapeFadeUs = if (tail) buildEnvelope(null)?.let { TransitionPlanner.tailShape(it) }?.fadeStartUs else null
+        return BeatInput(fe, originUs, tail, shapeFadeUs)
+    }
+
+    /** 收下 [BeatInput.compute] 的结果 */
+    fun applyBeats(r: BeatResult) {
+        grid = r.grid
+        key = r.key
+        vocal = r.vocal
+        beatNanos += r.beatNanos
+        vocalNanos = r.vocalNanos
+    }
+
+    class BeatResult(
+        val grid: BeatTracker.Grid?,
+        val key: KeyDetector.Key?,
+        val vocal: VocalCurve?,
+        val beatNanos: Long,
+        val vocalNanos: Long,
+    )
+
+    /** 取走的频谱前端和算节拍要的上下文；[compute] 是重活（模型推理几百毫秒到几秒） */
+    class BeatInput internal constructor(
+        private val fe: AudioFrontend,
+        private val originUs: Long,
+        private val tail: Boolean,
+        /** 结尾包络判出来的渐弱开始（媒体时间），开头分析时是 null */
+        private val shapeFadeUs: Long?,
+    ) {
+        fun compute(
+            net: BeatNetwork?,
+            onModelError: (Throwable) -> Unit = {},
+            vocalNet: VocalNetwork? = null,
+            onVocalError: (Throwable) -> Unit = {},
+        ): BeatResult {
+            val start = System.nanoTime()
+            var grid: BeatTracker.Grid? = null
+            var key: KeyDetector.Key? = null
+            var vocal: VocalCurve? = null
+            var vocalNanos = 0L
+            val spectra = fe.finish()
+            if (spectra != null) {
+                val activations = net?.let { m ->
+                    runCatching { BeatChunks.run(spectra, m) }.onFailure(onModelError).getOrNull()
+                }
+                // 结尾只用渐弱开始之前的部分：渐弱里的拍子越来越弱，会把置信度拉低。
+                // 剩下的太短说明“渐弱”是误判（比如稀疏的点击声、安静的段落），整段都用
+                val fadeStartUs = shapeFadeUs?.takeIf { it - originUs >= MIN_BEAT_SPAN_US }
+                grid = BeatTracker().analyze(
+                    spectra,
+                    activations,
+                    fadeStartUs?.let { (it - originUs).toDouble() } ?: Double.MAX_VALUE,
+                )
+                key = KeyDetector.detect(spectra)
+                if (tail && vocalNet != null) {
+                    // 回声点在渐弱前最后一个小节、最多往前挪十几秒，只算这一段
+                    val endUs = (spectra.sampleCount * 1_000_000L / AudioFrontend.SAMPLE_RATE)
+                    val refUs = shapeFadeUs?.let { (it - originUs).coerceIn(0, endUs) } ?: endUs
+                    val vocalStart = System.nanoTime()
+                    vocal = runCatching {
+                        VocalDetector.curve(spectra, originUs, refUs - VOCAL_BEFORE_US, refUs + VOCAL_AFTER_US, vocalNet)
+                    }.onFailure(onVocalError).getOrNull()
+                    vocalNanos = System.nanoTime() - vocalStart
+                } else if (vocalNet != null) {
+                    val endUs = (spectra.sampleCount * 1_000_000L / AudioFrontend.SAMPLE_RATE)
+                    val vocalStart = System.nanoTime()
+                    vocal = runCatching { VocalDetector.curve(spectra, originUs, 0, endUs, vocalNet) }.onFailure(onVocalError).getOrNull()
+                    vocalNanos = System.nanoTime() - vocalStart
+                }
             }
-            // 结尾只用渐弱开始之前的部分：渐弱里的拍子越来越弱，会把置信度拉低。
-            // 剩下的太短说明“渐弱”是误判（比如稀疏的点击声、安静的段落），整段都用
-            val shapeFadeUs = if (tail) buildEnvelope(null)?.let { TransitionPlanner.tailShape(it) }?.fadeStartUs else null
-            val fadeStartUs = shapeFadeUs?.takeIf { it - originUs >= MIN_BEAT_SPAN_US }
-            grid = BeatTracker().analyze(
-                spectra,
-                activations,
-                fadeStartUs?.let { (it - originUs).toDouble() } ?: Double.MAX_VALUE,
-            )
-            key = KeyDetector.detect(spectra)
-            if (tail && vocalNet != null) {
-                // 回声点在渐弱前最后一个小节、最多往前挪十几秒，只算这一段
-                val endUs = (spectra.sampleCount * 1_000_000L / AudioFrontend.SAMPLE_RATE)
-                val refUs = shapeFadeUs?.let { (it - originUs).coerceIn(0, endUs) } ?: endUs
-                val vocalStart = System.nanoTime()
-                vocal = runCatching {
-                    VocalDetector.curve(spectra, originUs, refUs - VOCAL_BEFORE_US, refUs + VOCAL_AFTER_US, vocalNet)
-                }.onFailure(onVocalError).getOrNull()
-                vocalNanos = System.nanoTime() - vocalStart
-            } else if (vocalNet != null) {
-                val endUs = (spectra.sampleCount * 1_000_000L / AudioFrontend.SAMPLE_RATE)
-                val vocalStart = System.nanoTime()
-                vocal = runCatching { VocalDetector.curve(spectra, originUs, 0, endUs, vocalNet) }.onFailure(onVocalError).getOrNull()
-                vocalNanos = System.nanoTime() - vocalStart
-            }
+            return BeatResult(grid, key, vocal, System.nanoTime() - start, vocalNanos)
         }
-        beatNanos += System.nanoTime() - start
     }
 
     /** 放弃没算的节拍（比如超时收尾时不想在当前线程上跑重活） */

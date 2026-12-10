@@ -5,8 +5,8 @@ import type {
 	TransitionPlan,
 } from '@bbplayer/orpheus'
 import { Canvas, Line, Path, Skia, vec } from '@shopify/react-native-skia'
-import { useMemo } from 'react'
-import { View } from 'react-native'
+import { useEffect, useMemo, useState } from 'react'
+import { AppState, View } from 'react-native'
 import { Text } from 'react-native-paper'
 
 import type { TransitionDeckColors } from '@/features/player/components/main/transitionDeckTheme'
@@ -14,6 +14,30 @@ import {
 	outgoingWallMs,
 	transitionTimes,
 } from '@/features/player/utils/transition'
+
+/**
+ * 应用每回到前台一次就加一。
+ *
+ * Android 上应用退到后台时，系统会回收 TextureView 的画布；回来后 Skia 的静态画布（内容不变、不会再次触发绘制）
+ * 不一定重画，图线就成了空白。拿这个值当 Canvas 的 key，回到前台时重新挂载画布，强制画一遍。
+ */
+function useForegroundEpoch() {
+	const [epoch, setEpoch] = useState(0)
+
+	useEffect(() => {
+		let last = AppState.currentState
+
+		const subscription = AppState.addEventListener('change', (state) => {
+			if (state === 'active' && last !== 'active')
+				setEpoch((value) => value + 1)
+			last = state
+		})
+
+		return () => subscription.remove()
+	}, [])
+
+	return epoch
+}
 
 /**
  * 混音波形的三档密度：卡片矮的时候换更简洁的表达，而不是把图表裁掉。
@@ -410,6 +434,7 @@ export function TransitionMixWave({
 	/** 卡片矮时换更简洁的一档，而不是把图表裁掉 */
 	density?: MixDensity
 }) {
+	const epoch = useForegroundEpoch()
 	const range = useMemo(() => mixRange(plan), [plan])
 	const layout = useMemo(() => mixLayout(plan, density), [plan, density])
 	const { height, plotLeft } = layout
@@ -532,6 +557,7 @@ export function TransitionMixWave({
 				</>
 			)}
 			<Canvas
+				key={`wave-${epoch}`}
 				style={{
 					position: 'absolute',
 					left: plotLeft,
@@ -640,6 +666,7 @@ export function TransitionMixWave({
 						</Text>
 					</View>
 					<Canvas
+						key={`bass-${epoch}`}
 						style={{
 							position: 'absolute',
 							left: plotLeft,
@@ -815,6 +842,7 @@ export function TransitionEnvelopeChart({
 	width: number
 	deck: TransitionDeckColors
 }) {
+	const epoch = useForegroundEpoch()
 	const height = ENVELOPE_CHART_HEIGHT
 	const range = useMemo(() => chartRange(plan), [plan])
 
@@ -872,7 +900,10 @@ export function TransitionEnvelopeChart({
 					backgroundColor: deck.lane,
 				}}
 			/>
-			<Canvas style={{ width, height }}>
+			<Canvas
+				key={`envelope-${epoch}`}
+				style={{ width, height }}
+			>
 				{drawing.lanes.map((lane) => {
 					const color = lane.name === 'out' ? deck.outgoing : deck.incoming
 

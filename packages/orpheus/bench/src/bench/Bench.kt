@@ -211,7 +211,7 @@ private class Decoder(private val golden: File, private val cache: File) {
 // ---------- 节拍模型（Python 子进程跑同一个 tflite） ----------
 
 private class PyNet(model: File, script: File) : BeatNetwork, AutoCloseable {
-    override val frames = 1500
+    override val frames = System.getenv("BEAT_FRAMES")?.toInt() ?: 750
     private val proc = ProcessBuilder(
         "uv", "run", "--quiet", "--no-project", "--with", "ai-edge-litert", "--with", "numpy",
         "python", script.path, model.path,

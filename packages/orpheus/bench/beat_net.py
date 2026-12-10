@@ -1,13 +1,14 @@
 """评测台的节拍模型：和手机同一个 beat_this tflite 文件，从标准输入读梅尔谱、往标准输出写概率。
 
-协议（小端）：int32 有效帧数 + 1500×128 float32；回 1500 float32 拍点概率 + 1500 float32 小节第一拍概率。
+协议（小端）：int32 有效帧数 + N×128 float32；回 N float32 拍点概率 + N float32 小节第一拍概率。
 """
 import sys
 
 import numpy as np
 from ai_edge_litert.interpreter import Interpreter
 
-FRAMES, MEL = 1500, 128
+import os
+FRAMES, MEL = int(os.environ.get("BEAT_FRAMES", "750")), 128
 
 it = Interpreter(model_path=sys.argv[1], num_threads=4)
 it.allocate_tensors()

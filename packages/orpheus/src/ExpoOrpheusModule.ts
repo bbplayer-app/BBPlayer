@@ -248,6 +248,64 @@ export interface TransitionInfo {
 	headBeats?: TransitionBeats | null
 }
 
+/** 过渡结果：done 完成；skipped 没做（reason 见 skipReason）；aborted 没接上；cancelled 接上前取消；interrupted 接上后被打断 */
+export type TransitionOutcome =
+	| 'done'
+	| 'skipped'
+	| 'aborted'
+	| 'cancelled'
+	| 'interrupted'
+
+/** 过渡时混音器的诊断数据 */
+export interface TransitionMixerStats {
+	reason?: string
+	alignError?: number | null
+	alignOffsetMs?: number | null
+	lateMs?: number | null
+	peakDb?: number
+	limitedMs?: number
+	clippedSamples?: number
+	inGapMs?: number
+	inGaps?: number
+	inJumps?: number
+	outJumps?: number
+	maxJumpMs?: number
+	outRate?: number | null
+	sampleRate?: number
+}
+
+export interface TransitionHistoryTrack {
+	id: string
+	title?: string | null
+	artist?: string | null
+}
+
+export interface TransitionKey {
+	name: string
+	camelot: string
+	confidence: number
+}
+
+/** 一条过渡历史 */
+export interface TransitionHistoryRecord {
+	/** 时间戳（毫秒） */
+	at: number
+	outcome: TransitionOutcome
+	reason?: string | null
+	from?: TransitionHistoryTrack | null
+	to?: TransitionHistoryTrack | null
+	/** 分析状态：none、pending、ready、failed */
+	tailStatus?: string | null
+	headStatus?: string | null
+	plan?: TransitionPlan | null
+	tailBeats?: TransitionBeats | null
+	headBeats?: TransitionBeats | null
+	tailKey?: TransitionKey | null
+	headKey?: TransitionKey | null
+	mixer?: TransitionMixerStats | null
+	userChoice?: TransitionChoice | null
+}
+
 export type OrpheusEvents = {
 	onPlaybackStateChanged(event: { state: PlaybackState }): void
 	onTrackStarted(event: { trackId: string; reason: number }): void
@@ -384,6 +442,10 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 
 	/** 仅 Android：当前这首结尾的过渡 */
 	getTransitionInfo(): Promise<TransitionInfo>
+	/** 仅 Android：过渡历史（调试页用），JSON 数组文本，从旧到新，元素见 TransitionHistoryRecord */
+	getTransitionHistory(): Promise<string>
+	/** 仅 Android：清空过渡历史 */
+	clearTransitionHistory(): Promise<void>
 
 	/** 仅 Android：用户对这次过渡的选择；过渡已经开始时返回 false */
 	setTransitionChoice(choice: TransitionChoice): Promise<boolean>
