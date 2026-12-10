@@ -286,6 +286,22 @@ export interface TransitionKey {
 	confidence: number
 }
 
+/** 分析结果磁盘缓存的统计 */
+export interface AnalysisStats {
+	/** 有记录的歌数 */
+	tracks: number
+	/** 按段（TAIL、HEAD、FULL）：条数、明细字节、当前算法版本的条数 */
+	segments: Record<string, { count: number; bytes: number; current: number }>
+	/** 摘要行数 */
+	features: number
+	detailBytes: number
+	detailCapBytes: number
+	/** 数据库文件（含 WAL）大小 */
+	fileBytes: number
+	analyzerVersion: number
+	schemaVersion: number
+}
+
 /** 一条过渡历史 */
 export interface TransitionHistoryRecord {
 	/** 时间戳（毫秒） */
@@ -446,6 +462,10 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	getTransitionHistory(): Promise<string>
 	/** 仅 Android：清空过渡历史 */
 	clearTransitionHistory(): Promise<void>
+	/** 仅 Android：分析结果磁盘缓存的统计 */
+	getAnalysisStats(): Promise<AnalysisStats>
+	/** 仅 Android：清空分析结果（内存和磁盘），之后的歌重新分析 */
+	clearAnalysisCache(): Promise<void>
 
 	/** 仅 Android：用户对这次过渡的选择；过渡已经开始时返回 false */
 	setTransitionChoice(choice: TransitionChoice): Promise<boolean>

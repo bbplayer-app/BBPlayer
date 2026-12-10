@@ -1,5 +1,6 @@
 import {
 	Orpheus,
+	type AnalysisStats,
 	type TransitionHistoryRecord,
 	type TransitionOutcome,
 } from '@bbplayer/orpheus'
@@ -190,6 +191,73 @@ function CountTable({
 			theme={theme}
 		/>
 	))
+}
+
+const formatBytes = (n: number) =>
+	n >= 1024 * 1024
+		? `${(n / 1024 / 1024).toFixed(1)} MB`
+		: `${(n / 1024).toFixed(1)} KB`
+
+const SEGMENT_LABELS = new Map<string, string>([
+	['TAIL', '结尾'],
+	['HEAD', '开头'],
+	['FULL', '全曲'],
+])
+
+function AnalysisCache({
+	stats,
+	theme,
+	onClear,
+}: {
+	stats: AnalysisStats | null
+	theme: MD3Theme
+	onClear: () => void
+}) {
+	if (!stats) return null
+
+	return (
+		<Section
+			title='分析缓存'
+			theme={theme}
+		>
+			<Row
+				label='歌数'
+				value={String(stats.tracks)}
+				theme={theme}
+			/>
+			{Object.entries(stats.segments).map(([kind, seg]) => (
+				<Row
+					key={kind}
+					label={SEGMENT_LABELS.get(kind) ?? kind}
+					value={`${seg.count} 条（当前版本 ${seg.current}）· ${formatBytes(seg.bytes)}`}
+					theme={theme}
+				/>
+			))}
+			<Row
+				label='明细'
+				value={`${formatBytes(stats.detailBytes)} / 上限 ${formatBytes(stats.detailCapBytes)}`}
+				theme={theme}
+			/>
+			<Row
+				label='文件'
+				value={formatBytes(stats.fileBytes)}
+				theme={theme}
+			/>
+			<Row
+				label='版本'
+				value={`算法 ${stats.analyzerVersion} · 表结构 ${stats.schemaVersion}`}
+				theme={theme}
+			/>
+			<Pressable onPress={onClear}>
+				<Text
+					variant='labelLarge'
+					style={{ color: theme.colors.error, paddingVertical: 8 }}
+				>
+					清空分析缓存
+				</Text>
+			</Pressable>
+		</Section>
+	)
 }
 
 const statText = (v: ReturnType<typeof stat>, digits = 1, unit = '') =>
@@ -609,9 +677,16 @@ export default function TransitionDebugScreen() {
 	const [records, setRecords] = useState<TransitionHistoryRecord[]>([])
 	const [filter, setFilter] = useState<Filter>('all')
 	const [showStats, setShowStats] = useState(true)
+	const [cache, setCache] = useState<AnalysisStats | null>(null)
 
 	const load = useCallback(async () => {
 		if (Platform.OS !== 'android') return
+
+		try {
+			setCache(await Orpheus.getAnalysisStats())
+		} catch (error) {
+			toast.error('读取分析缓存失败', { description: String(error) })
+		}
 
 		try {
 			const json = await Orpheus.getTransitionHistory()
@@ -633,6 +708,12 @@ export default function TransitionDebugScreen() {
 		await Orpheus.clearTransitionHistory()
 		setRecords([])
 		toast.success('已清空')
+	}
+
+	const clearCache = async () => {
+		await Orpheus.clearAnalysisCache()
+		setCache(await Orpheus.getAnalysisStats())
+		toast.success('已清空分析缓存')
 	}
 
 	const copyAll = () => {
@@ -693,10 +774,17 @@ export default function TransitionDebugScreen() {
 							</Text>
 						</Pressable>
 						{showStats ? (
-							<Stats
-								records={records}
-								theme={theme}
-							/>
+							<>
+								<AnalysisCache
+									stats={cache}
+									theme={theme}
+									onClear={() => void clearCache()}
+								/>
+								<Stats
+									records={records}
+									theme={theme}
+								/>
+							</>
 						) : null}
 						<View style={styles.filters}>
 							{filters.map((f) => (

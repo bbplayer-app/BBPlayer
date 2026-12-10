@@ -30,12 +30,14 @@ class TransitionAnalyzer(
     modelLoader: (() -> BeatModel)? = null,
     /** 人声模型（回声收尾躲人声用）；为 null 或加载失败时不做回声收尾 */
     vocalLoader: (() -> VocalModel)? = null,
+    /** 磁盘缓存；为 null 时只在内存里缓存 */
+    private val store: AnalysisStore? = null,
 ) {
     enum class Kind { TAIL, HEAD }
 
     enum class Status { NONE, PENDING, READY, FAILED }
 
-    private class Job(val item: MediaItem, val kind: Kind, val startUs: Long, val endUs: Long) {
+    private class Job(val item: MediaItem, val kind: Kind, val startUs: Long, val endUs: Long, val durationMs: Long) {
         val blockUs = if (kind == Kind.HEAD) HEAD_BLOCK_US else TAIL_BLOCK_US
 
         /** 包络只要这么长；再往后只喂给节拍检测 */
@@ -64,6 +66,10 @@ class TransitionAnalyzer(
     private var running: Job? = null
     private var runningStartedAt = 0L
     private val pending = HashSet<Key>()
+    private var released = false
+
+    /** 每次 [clearResults] 加一；之前发出的磁盘读取回来时作废 */
+    private var epoch = 0
 
     /** 每个任务结束（成功或失败）后在主线程上调用 */
     var onResult: ((mediaId: String, kind: Kind) -> Unit)? = null
@@ -153,23 +159,63 @@ class TransitionAnalyzer(
      */
     fun request(item: MediaItem, kind: Kind, durationMs: Long = C.TIME_UNSET) {
         val key = Key(item.mediaId, kind)
-        if (results.containsKey(key) || key in pending) return
+        if (released || results.containsKey(key) || key in pending) return
+        if (kind == Kind.TAIL && (durationMs == C.TIME_UNSET || durationMs <= 0)) return
+        pending.add(key)
+        val s = store
+        if (s == null) {
+            enqueue(item, kind, durationMs)
+            return
+        }
+        // 先查磁盘；读的时候状态是 PENDING
+        val e = epoch
+        s.load(item.mediaId, kind, durationMs) { envelope ->
+            if (released || e != epoch || key !in pending) return@load
+            if (envelope == null) {
+                enqueue(item, kind, durationMs)
+                return@load
+            }
+            pending.remove(key)
+            results[key] = envelope
+            NativeLog.info(
+                LogTags.AUDIO,
+                "crossfade.analysis_cached",
+                mapOf(
+                    "track.id" to item.mediaId,
+                    "track.title" to (item.mediaMetadata.title?.toString() ?: ""),
+                    "crossfade.kind" to kind.name.lowercase(),
+                    "crossfade.bpm" to (envelope.beats?.let { "%.2f".format(it.bpm) } ?: "none"),
+                ),
+            )
+            onResult?.invoke(item.mediaId, kind)
+        }
+    }
+
+    /** 清掉内存里的结果（磁盘那份由 [AnalysisStore.clear] 清）；正在跑的任务照常跑完 */
+    fun clearResults() {
+        epoch++
+        results.clear()
+        // 还在等磁盘的那些不会再回来了，让下次 request 重新发
+        val waiting = pending.filter { k -> running?.key != k && queue.none { it.key == k } }
+        pending.removeAll(waiting.toSet())
+    }
+
+    private fun enqueue(item: MediaItem, kind: Kind, durationMs: Long) {
         val job = when (kind) {
             Kind.TAIL -> {
-                if (durationMs == C.TIME_UNSET || durationMs <= 0) return
                 // 解码到标称时长前一点就算完成，不必等播放器进入 ENDED（实际更长的部分也会继续收，直到 ENDED）
                 val durationUs = durationMs * 1000
-                Job(item, kind, (durationUs - TAIL_WINDOW_US).coerceAtLeast(0), durationUs - TAIL_END_MARGIN_US)
+                Job(item, kind, (durationUs - TAIL_WINDOW_US).coerceAtLeast(0), durationUs - TAIL_END_MARGIN_US, durationMs)
             }
 
-            Kind.HEAD -> Job(item, kind, 0, HEAD_BEAT_WINDOW_US)
+            Kind.HEAD -> Job(item, kind, 0, HEAD_BEAT_WINDOW_US, durationMs)
         }
-        pending.add(key)
         queue.addLast(job)
         startNext()
     }
 
     fun release() {
+        released = true
         handler.removeCallbacksAndMessages(null)
         queue.clear()
         pending.clear()
@@ -242,6 +288,7 @@ class TransitionAnalyzer(
         results[job.key] = envelope
         val elapsedMs = (System.nanoTime() - runningStartedAt) / 1_000_000
         if (envelope != null) {
+            store?.save(job.item.mediaId, job.kind, job.durationMs, envelope)
             val attrs = mutableMapOf<String, Any>(
                 "track.id" to job.item.mediaId,
                 "track.title" to (job.item.mediaMetadata.title?.toString() ?: ""),
@@ -464,6 +511,11 @@ class TransitionAnalyzer(
     }
 
     companion object {
+        /**
+         * 分析算法的版本，存进 [AnalysisStore]。模型、块长、节拍或调性算法变了就加一，旧结果自动作废
+         */
+        const val ANALYZER_VERSION = 1
+
         /** 结尾包络一块的长度 */
         const val TAIL_BLOCK_US = 50_000L
 

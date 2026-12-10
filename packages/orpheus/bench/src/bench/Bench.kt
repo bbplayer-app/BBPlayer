@@ -9,6 +9,7 @@ import expo.modules.orpheus.mixer.TimeStretch
 import expo.modules.orpheus.mixer.TransitionShape
 import expo.modules.orpheus.mixer.addFrames
 import expo.modules.orpheus.mixer.fadeInGain
+import expo.modules.orpheus.service.AnalysisCodec
 import expo.modules.orpheus.service.AudioFrontend
 import expo.modules.orpheus.service.BeatNetwork
 import expo.modules.orpheus.service.Envelope
@@ -296,7 +297,13 @@ private class Analyses(private val net: BeatNetwork?, private val vocalNet: Voca
             if (s.reachedEnd && s.windowEndUs < a.durationUs - TAIL_END_MARGIN_US) break
         }
         if (!s.beatsDone) finish(s)
-        return s.result()
+        // 走一遍磁盘缓存的编码：后面的规划全用解码出来的，结果不变才说明编码无损
+        return s.result()?.let { e ->
+            val bytes = AnalysisCodec.encode(e)
+            val decoded = AnalysisCodec.decode(bytes)
+            check(AnalysisCodec.encode(decoded).contentEquals(bytes)) { "codec round-trip mismatch" }
+            decoded
+        }
     }
 
     private fun finish(s: SegmentAnalysis) = s.finishBeats(

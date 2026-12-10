@@ -495,6 +495,20 @@ class ExpoOrpheusModule : Module() {
                 .let { history -> withContext(Dispatchers.IO) { history.clear() } }
         }
 
+        // 分析结果磁盘缓存的统计（调试页用）
+        AsyncFunction("getAnalysisStats") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.analysisStore }
+                .let { store -> withContext(Dispatchers.IO) { store.stats() } }
+        }
+
+        // 清空分析结果（内存和磁盘），之后的歌重新分析
+        AsyncFunction("clearAnalysisCache") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ ->
+                service.clearAnalysisResults()
+                service.analysisStore
+            }.let { store -> withContext(Dispatchers.IO) { store.clear() } }
+        }
+
         AsyncFunction("getTransitionInfo") Coroutine { ->
             withServiceAndPlayerOnMainThread { service, _ -> service.transitionInfo }
         }

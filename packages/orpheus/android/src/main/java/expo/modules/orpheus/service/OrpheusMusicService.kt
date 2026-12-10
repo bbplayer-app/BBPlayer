@@ -427,7 +427,8 @@ class OrpheusMusicService : MediaLibraryService() {
                     playerFactory = { consumer -> buildAnalysisPlayer(consumer, dataSourceFactory, testForceMediaCodec) },
                     modelLoader = { BeatModel.load(this) },
                     vocalLoader = { VocalModel.load(this) },
-                ),
+                    store = analysisStore,
+                ).also { transitionAnalyzer = it },
                 sleepTimerStopAt = { sleepTimerManager?.getStopTimeMs() },
                 onEvent = { name, body -> transitionEventListeners.forEach { it(name, body) } },
                 history = transitionHistory,
@@ -448,6 +449,19 @@ class OrpheusMusicService : MediaLibraryService() {
 
     /** 过渡历史（调试页用） */
     val transitionHistory by lazy { TransitionHistory(applicationContext) }
+
+    private var analysisStoreInstance: AnalysisStore? = null
+
+    /** 分析结果的磁盘缓存 */
+    val analysisStore: AnalysisStore
+        get() = analysisStoreInstance ?: AnalysisStore(applicationContext).also { analysisStoreInstance = it }
+
+    private var transitionAnalyzer: TransitionAnalyzer? = null
+
+    /** 清掉内存里的分析结果（主线程）；磁盘那份另外调 [AnalysisStore.clear] */
+    fun clearAnalysisResults() {
+        transitionAnalyzer?.clearResults()
+    }
 
     val transitionInfo: Map<String, Any?>
         get() = crossfadeController?.transitionInfo ?: mapOf("phase" to "idle")
@@ -831,6 +845,9 @@ class OrpheusMusicService : MediaLibraryService() {
 
         crossfadeController?.release()
         crossfadeController = null
+        transitionAnalyzer = null
+        analysisStoreInstance?.close()
+        analysisStoreInstance = null
         mediaSession?.run {
             player.release()
             release()
