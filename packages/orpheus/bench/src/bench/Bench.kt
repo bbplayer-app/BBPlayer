@@ -461,16 +461,22 @@ private fun transitionMetrics(r: Render, plan: TransitionPlanner.Plan, a: Audio,
     val ref = max(percentile(before, 0.9).takeIf { it.isFinite() } ?: -200.0, percentile(after, 0.9).takeIf { it.isFinite() } ?: -200.0)
     val bump = if (during.isEmpty()) null else during.max() - ref
     // 断档：切点之后最长的一段静音（50ms 窗低于 -45 dBFS）
-    val gapWin = rmsTrack(r.pcm, rate, r.cutFrame, min(frames, overlapEnd + 2 * rate), 0.05, 0.05)
-    var gap = 0
-    var run = 0
-    for (v in gapWin) {
-        run = if (v < -45) run + 1 else 0
-        gap = max(gap, run)
+    fun longestGap(from: Int, to: Int): Int {
+        var gap = 0
+        var run = 0
+        for (v in rmsTrack(r.pcm, rate, from, to, 0.05, 0.05)) {
+            run = if (v < -45) run + 1 else 0
+            gap = max(gap, run)
+        }
+        return gap
     }
+    // 歌里本来就有的停顿（稀疏的点击、断奏）不算断档：减去切点前同样长的一段里最长的静音
+    val gap = longestGap(r.cutFrame, min(frames, overlapEnd + 2 * rate))
+    val nativeGap = longestGap(max(0, r.cutFrame - 4 * rate), r.cutFrame)
     val m = linkedMapOf<String, Any?>(
         "loudness_bump_db" to bump,
         "longest_gap_ms" to gap * 50.0,
+        "native_gap_ms" to nativeGap * 50.0,
     )
     // 对拍误差：两首模型各自找到的拍点（互相独立）换到输出时间，重叠段里每拍到另一首最近拍点的距离
     if (plan.mode == TransitionPlanner.Mode.BEAT_MIX) {
@@ -634,7 +640,7 @@ fun main(args: Array<String>) {
                 plan.beatSkip?.let { s -> c.forbidSkips.firstOrNull { s.contains(it) }?.let { fails.add("skip $s") } }
                 val outPeak = r.stats["out_peak_db"] as Double
                 if (outPeak > c.maxPeakDb + 0.05) fails.add("peak ${fmt(outPeak, 2)}")
-                metrics["longest_gap_ms"]?.let { if ((it as Double) > 300 && mode != "HARD_CUT" && mode != "FADE_THEN_CUT") fails.add("gap ${it.toInt()}ms") }
+                metrics["longest_gap_ms"]?.let { if ((it as Double) - (metrics["native_gap_ms"] as Double) > 300 && mode != "HARD_CUT" && mode != "FADE_THEN_CUT") fails.add("gap ${it.toInt()}ms") }
                 metrics["beat_err_median_ms"]?.let { if ((it as Double) > 25) fails.add("beat_err ${fmt(it)}ms") }
                 val tailBpm = tailEnv?.beats?.bpm
                 val headBpm = headEnv?.beats?.bpm

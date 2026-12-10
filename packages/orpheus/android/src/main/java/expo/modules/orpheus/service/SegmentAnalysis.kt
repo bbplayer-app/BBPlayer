@@ -250,8 +250,14 @@ class SegmentAnalysis(
             val activations = net?.let { m ->
                 runCatching { BeatChunks.run(spectra, m) }.onFailure(onModelError).getOrNull()
             }
-            // 结尾只用渐弱开始之前的部分：渐弱里的拍子越来越弱，会把置信度拉低
-            val fadeStartUs = if (tail) buildEnvelope(null)?.let { TransitionPlanner.tailShape(it) }?.fadeStartUs else null
+            // 结尾只用渐弱开始之前的部分：渐弱里的拍子越来越弱，会把置信度拉低。
+            // 剩下的太短说明“渐弱”是误判（比如稀疏的点击声、安静的段落），整段都用
+            val fadeStartUs = if (tail) {
+                buildEnvelope(null)?.let { TransitionPlanner.tailShape(it) }?.fadeStartUs
+                    ?.takeIf { it - originUs >= MIN_BEAT_SPAN_US }
+            } else {
+                null
+            }
             grid = BeatTracker().analyze(
                 spectra,
                 activations,
@@ -289,5 +295,8 @@ class SegmentAnalysis(
         /** 和 androidx.media3.common.C.TIME_UNSET 相同 */
         const val UNSET = Long.MIN_VALUE + 1
         private const val SLACK_US = 5_000_000L
+
+        /** 结尾分析去掉渐弱后至少还要剩这么长，不然整段都用 */
+        private const val MIN_BEAT_SPAN_US = 20_000_000L
     }
 }

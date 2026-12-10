@@ -137,8 +137,11 @@ object TransitionPlanner {
         // 用一秒左右的滑动平均看趋势，找最后一次还在正常响度附近的位置，之后就是自然淡出
         val radius = (TAIL_SMOOTH_US / tail.blockUs).toInt()
         val smoothed = smooth(db, radius)
+        // 趋势要和平滑过的正常水平比：稀疏的打击声（点击、单个鼓点）平滑后整体都低于原始的高分位，会被当成整段在淡出
+        val smoothLoud = smoothed.copyOfRange(0, lastSound + 1).filter { it > FLOOR_DB }.sorted()
+        val smoothReference = smoothLoud.getOrNull(((smoothLoud.size - 1) * LOUD_PERCENTILE).toInt()) ?: reference
         var fadeStart = lastSound
-        while (fadeStart > 0 && !(smoothed[fadeStart] >= reference - FADE_DROP_DB)) fadeStart--
+        while (fadeStart > 0 && !(smoothed[fadeStart] >= smoothReference - FADE_DROP_DB)) fadeStart--
         val fadeStartUs = minOf(tail.blockStartUs(fadeStart) + tail.blockUs / 2, endUs)
         return TailShape(endUs, fadeStartUs)
     }
@@ -251,9 +254,17 @@ object TransitionPlanner {
             val fast = minOf(tail.bpm, next.bpm * ratio) >= FAST_BPM
             val lengths = if (clash || fast) listOf(shortBeats) else listOf(longBeats, shortBeats)
             val speeds = if (diff > MIN_STRETCH) listOf(1.0, matched) else listOf(1.0)
-            for (beats in lengths) for (speed in speeds) for (backBars in 0..MAX_BACK_BARS) {
-                val p = beatMix(plan, tail, next, ratio, beats, speed, backBars * bar, longBeats, skips) ?: continue
-                if (best == null || p.cost!! < best.cost!!) best = p
+            // 下一首前奏没拍子（清唱、铺底）时，也试试从拍子可信处开始放，跳过前奏（代价里扣分）
+            val introSkipMs = next.validFromUs / 1000 - plan.inStartMs
+            val starts = if (introSkipMs > next.periodUs / 1000 && introSkipMs <= MAX_INTRO_SKIP_MS) {
+                listOf(plan, plan.copy(inStartMs = next.validFromUs / 1000))
+            } else {
+                listOf(plan)
+            }
+            for (start in starts) for (beats in lengths) for (speed in speeds) for (backBars in 0..MAX_BACK_BARS) {
+                val p = beatMix(start, tail, next, ratio, beats, speed, backBars * bar, longBeats, skips) ?: continue
+                val cost = p.cost!! + if (start === plan) 0.0 else INTRO_SKIP_COST
+                if (best == null || cost < best.cost!!) best = p.copy(cost = cost)
             }
         }
         best?.let { return it }
@@ -530,8 +541,19 @@ object TransitionPlanner {
         }
         val firstSecondDb = (10 * log10(power / maxOf(n, 1) + 1e-12)).toFloat() - reference
 
+        // 前奏比正文安静但一下子就起来（清音吉他、镲片数拍、拨弦）也算猛起：淡入会把这一下吃掉。
+        // 按开头几秒自己的水平量起音，真正的渐起（铺底慢慢推上来）在这里也是慢的
+        val introEnd = minOf(smoothed.size, first + (HEAD_INTRO_US / head.blockUs).toInt())
+        val intro = (first until introEnd).map { smoothed[it] }.sorted()
+        val introReference = intro[((intro.size - 1) * LOUD_PERCENTILE).toInt()]
+        val introReached = (first until introEnd).firstOrNull { smoothed[it] >= introReference - ATTACK_DROP_DB }
+        val introAttackMs = ((introReached ?: introEnd) - first) * blockMs
+        val introFirstSecondDb = firstSecondDb + reference - introReference
+        val sharpIntro = introAttackMs <= SHARP_ATTACK_MS && introFirstSecondDb >= SHARP_FIRST_SECOND_DB
+
         val shape = when {
             attackMs <= SHARP_ATTACK_MS && firstSecondDb >= SHARP_FIRST_SECOND_DB -> HeadShape.SHARP
+            sharpIntro -> HeadShape.SHARP
             attackMs >= SLOW_ATTACK_MS || firstSecondDb < SLOW_FIRST_SECOND_DB -> HeadShape.SLOW
             else -> HeadShape.NORMAL
         }
@@ -606,6 +628,10 @@ object TransitionPlanner {
     private const val STRETCH_COST = 0.4
     private const val DRIFT_COST = 0.3
     private const val BACK_COST = 0.3
+
+    /** 跳过下一首没拍子的前奏：最多跳这么长，代价 */
+    private const val MAX_INTRO_SKIP_MS = 16_000L
+    private const val INTRO_SKIP_COST = 0.5
     private const val DENSITY_COST = 0.5
 
     /** 密度从 -[DENSITY_SPAN_DB] dB（空）到 0 dB（满）线性扣分 */
@@ -698,6 +724,9 @@ object TransitionPlanner {
     private const val ATTACK_DROP_DB = 6f
 
     private const val SHARP_ATTACK_MS = 150.0
+
+    /** 按前奏自己的水平量起音时看开头多长 */
+    private const val HEAD_INTRO_US = 3_000_000L
     private const val SHARP_FIRST_SECOND_DB = -8f
     private const val SLOW_ATTACK_MS = 1000.0
     private const val SLOW_FIRST_SECOND_DB = -15f
