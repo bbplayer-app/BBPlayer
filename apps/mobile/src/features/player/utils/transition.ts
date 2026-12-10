@@ -1,5 +1,4 @@
 import type { TransitionMode, TransitionPlan } from '@bbplayer/orpheus'
-import type { TransitionInfo } from '@bbplayer/orpheus'
 
 export const TRANSITION_MODE_LABELS: Record<TransitionMode, string> = {
 	beat_mix: '对拍混音',
@@ -8,16 +7,6 @@ export const TRANSITION_MODE_LABELS: Record<TransitionMode, string> = {
 	hard_cut: '直接切换',
 	fade_in: '淡入',
 	echo_out: '回声收尾',
-}
-
-/** 每种过渡方式一句话说明 */
-const MODE_SUMMARIES: Record<TransitionMode, string> = {
-	beat_mix: '两首按拍子交接，节奏不断',
-	crossfade: '两首等功率交叉，音量平滑换手',
-	fade_then_cut: '上一首自然淡出，下一首满音量接上',
-	hard_cut: '上一首结束后直接接上',
-	fade_in: '下一首在上一首结尾下面淡入',
-	echo_out: '下一首拍子不清，用回声把上一首收掉',
 }
 
 /** 没有做成对拍混音的原因 */
@@ -89,6 +78,42 @@ export function transitionEndMs(plan: TransitionPlan) {
 	return plan.cutMs + plan.outHoldMs + plan.outFadeMs
 }
 
+/**
+ * 卡片标题下面那一行：这次到底怎么混的。
+ * 图表里不再放说明胶囊，这段文字就是全部解释。
+ */
+export function transitionDetail(
+	plan: TransitionPlan,
+	tailPeriodMs?: number | null,
+) {
+	if (plan.mode === 'echo_out' && plan.echoDelayMs) {
+		const back = plan.echoBackMs
+			? ` · 退 ${(plan.echoBackMs / 1000).toFixed(1)}s 避开人声`
+			: ''
+
+		return `回声 ${(plan.echoDelayMs / 1000).toFixed(2)}s${back}`
+	}
+
+	if (plan.mixBeats && plan.mixBeats > 0) {
+		const swap =
+			plan.bassSwapMs !== null && tailPeriodMs && tailPeriodMs > 0
+				? ` · 第 ${Math.max(
+						1,
+						Math.round(plan.bassSwapMs / tailPeriodMs) + 1,
+					)} 拍换低音`
+				: ''
+
+		return `${plan.mixBeats} 拍交接${swap} · LR4 三段`
+	}
+
+	const overlap = Math.max(
+		0,
+		plan.outHoldMs + plan.outFadeMs - Math.max(0, plan.inOffsetMs),
+	)
+
+	return overlap > 0 ? `重叠 ${(overlap / 1000).toFixed(1)}s` : '首尾相接'
+}
+
 export function formatCountdown(ms: number) {
 	const seconds = Math.max(0, Math.ceil(ms / 1000))
 	const m = Math.floor(seconds / 60)
@@ -104,53 +129,4 @@ export function formatMediaTime(ms: number) {
 	const s = (seconds % 60).toFixed(1).padStart(4, '0')
 
 	return `${m}:${s}`
-}
-
-/** 概览里显示的一两句话，第一条最重要 */
-export function transitionSummary(info: TransitionInfo) {
-	const plan = info.plan
-
-	if (!plan) return []
-	const lines: string[] = []
-
-	if (plan.mode === 'beat_mix') {
-		const beats = plan.mixBeats ?? 0
-
-		const swap =
-			plan.bassSwapMs !== null && beats > 0
-				? `，LR4 三段隔离，第 ${Math.round(beats / 2)} 拍换低音`
-				: ''
-
-		lines.push(beats > 0 ? `${beats} 拍交接${swap}` : MODE_SUMMARIES[plan.mode])
-
-		if (plan.auxSpeed !== null && Math.abs(plan.auxSpeed - 1) > 0.0005) {
-			const pct = ((plan.auxSpeed - 1) * 100).toFixed(1)
-
-			lines.push(`上一首微调速度 ${plan.auxSpeed > 1 ? '+' : ''}${pct}%`)
-		}
-	} else {
-		lines.push(MODE_SUMMARIES[plan.mode])
-
-		const skip = beatSkipLabel(plan.beatSkip)
-
-		if (skip) lines.push(skip)
-
-		if (plan.mode === 'echo_out' && plan.echoDelayMs) {
-			const back = plan.echoBackMs
-				? `，往前退了 ${(plan.echoBackMs / 1000).toFixed(1)}s 避开人声`
-				: ''
-
-			lines.push(`回声间隔 ${(plan.echoDelayMs / 1000).toFixed(2)}s${back}`)
-		}
-	}
-
-	if (plan.inStartMs >= 1000) {
-		lines.push(`下一首从 ${formatCountdown(plan.inStartMs)} 进入`)
-	}
-
-	if (plan.source !== 'analyzed') {
-		lines.push('分析未完成，按默认时长过渡')
-	}
-
-	return lines
 }

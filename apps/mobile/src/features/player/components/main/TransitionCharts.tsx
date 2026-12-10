@@ -4,37 +4,88 @@ import type {
 	TransitionInfo,
 	TransitionPlan,
 } from '@bbplayer/orpheus'
-import { useIsPlaying } from '@bbplayer/orpheus'
 import { Canvas, Line, Path, Skia, vec } from '@shopify/react-native-skia'
 import { useMemo } from 'react'
 import { View } from 'react-native'
-import { Icon, Text } from 'react-native-paper'
+import { Text } from 'react-native-paper'
 
 import type { TransitionDeckColors } from '@/features/player/components/main/transitionDeckTheme'
 import { transitionEndMs } from '@/features/player/utils/transition'
 
-/** Spotify 风格混音波形的高度 */
-export const MIX_WAVE_HEIGHT = 168
-const MIX_LANE_HEIGHT = 62
-const MIX_LANE_GAP = 10
+/**
+ * 混音波形的三档密度：卡片矮的时候换更简洁的表达，而不是把图表裁掉。
+ * 有换低音时下面多一条低音交接带，中高频的交接交给文字说明。
+ */
+export type MixDensity = 'full' | 'compact' | 'minimal'
+
+interface MixDensityConfig {
+	laneHeight: number
+	laneGap: number
+	/** 低音交接带的高度 */
+	stripeHeight: number
+}
+
+const MIX_DENSITY: Record<MixDensity, MixDensityConfig> = {
+	full: { laneHeight: 62, laneGap: 10, stripeHeight: 22 },
+	compact: { laneHeight: 46, laneGap: 8, stripeHeight: 20 },
+	minimal: { laneHeight: 0, laneGap: 0, stripeHeight: 22 },
+}
+
 const MIX_TOP = 4
-const MIX_LANE_TOP_CENTER = MIX_TOP + MIX_LANE_HEIGHT / 2
 
-const MIX_LANE_BOTTOM_CENTER =
-	MIX_TOP + MIX_LANE_HEIGHT + MIX_LANE_GAP + MIX_LANE_HEIGHT / 2
+/** 低音交接带左边留一条给标签 */
+const BAND_GUTTER = 34
 
-const MIX_CENTER = (MIX_LANE_TOP_CENTER + MIX_LANE_BOTTOM_CENTER) / 2
-const PLAYHEAD_SIZE = 34
+interface MixLayout {
+	height: number
+	plotLeft: number
+	laneHeight: number
+	laneGap: number
+	laneTopCenter: number
+	laneBottomCenter: number
+	stripTop: number
+	stripHeight: number
+	showLanes: boolean
+	showBands: boolean
+}
 
-/** 三段隔离条：左边留一条给「低 / 中 / 高」标签 */
-const BAND_GUTTER = 22
-const BAND_ROW_HEIGHT = 18
-const BAND_ROW_GAP = 4
-const BAND_BLOCK_TOP = MIX_TOP + MIX_LANE_HEIGHT * 2 + MIX_LANE_GAP + 10
-const BAND_BLOCK_HEIGHT = BAND_ROW_HEIGHT * 3 + BAND_ROW_GAP * 2
-const BAND_NAMES = ['低', '中', '高'] as const
-const BAND_CAPTION_TOP = BAND_BLOCK_TOP + BAND_BLOCK_HEIGHT + 6
-const MIX_BANDS_WAVE_HEIGHT = BAND_CAPTION_TOP + 24
+/** 按密度和计划算图表各块的位置，卡片高度只和这些数字有关 */
+function mixLayout(plan: TransitionPlan, density: MixDensity): MixLayout {
+	const config = MIX_DENSITY[density]
+	const showBands = bandsIsolated(plan)
+	// 没有低音交接时两条轨道就是全部信息，任何密度下都留着
+	const showLanes = showBands ? config.laneHeight > 0 : true
+	const laneHeight = showLanes ? Math.max(config.laneHeight, 44) : 0
+	const laneGap = showLanes ? config.laneGap : 0
+	const laneTopCenter = MIX_TOP + laneHeight / 2
+	const laneBottomCenter = MIX_TOP + laneHeight + laneGap + laneHeight / 2
+
+	const lanesBottom = showLanes
+		? MIX_TOP + laneHeight * 2 + laneGap
+		: MIX_TOP - 6
+
+	const stripTop = showBands ? lanesBottom + (showLanes ? 12 : 0) : 0
+	const stripHeight = showBands ? config.stripeHeight : 0
+	const bottom = showBands ? stripTop + stripHeight : lanesBottom
+
+	return {
+		height: bottom + 4,
+		plotLeft: showBands ? BAND_GUTTER : 0,
+		laneHeight,
+		laneGap,
+		laneTopCenter,
+		laneBottomCenter,
+		stripTop,
+		stripHeight,
+		showLanes,
+		showBands,
+	}
+}
+
+/** 这个计划在某个密度下要多高，用来挑档位 */
+export function mixWaveHeight(plan: TransitionPlan, density: MixDensity) {
+	return mixLayout(plan, density).height
+}
 
 /** 换低音交叉时长，和原生 BASS_SWAP_RAMP_US 一致 */
 const BASS_SWAP_RAMP_MS = 60
@@ -167,7 +218,8 @@ function smoothRamp(t: number, from: number, to: number) {
 /** 上一首的低音增益：换低音那拍前后各 30ms 从 1 降到 0 */
 function outgoingLow(plan: TransitionPlan, t: number) {
 	if (plan.bassSwapMs === null) return 1
-	const start = outgoingChartTime(plan, plan.bassSwapMs) - BASS_SWAP_RAMP_MS / 2
+	// 原生给的换低音时间是相对切点的偏移，就是图上的时间
+	const start = plan.bassSwapMs - BASS_SWAP_RAMP_MS / 2
 
 	if (t <= start) return 1
 
@@ -188,8 +240,7 @@ function bandLevels(plan: TransitionPlan, side: 'out' | 'in') {
 			? (t: number) => outgoingGain(plan, t)
 			: (t: number) => incomingGain(plan, t)
 
-	const swap =
-		plan.bassSwapMs === null ? 0 : outgoingChartTime(plan, plan.bassSwapMs)
+	const swap = plan.bassSwapMs ?? 0
 
 	const swapStart = swap - BASS_SWAP_RAMP_MS / 2
 	const swapEnd = swap + BASS_SWAP_RAMP_MS / 2
@@ -219,6 +270,9 @@ function diamond(cx: number, cy: number, r: number) {
 		.build()
 }
 
+/** 波形竖条之间的最小间距（dp），再密就糊成一块 */
+const MIN_BAR_GAP = 2.2
+
 /**
  * 响度包络画成一排竖条。步长比像素还密时按像素抽点，
  * 否则几千个点会堆成一块实心矩形，也白白拖慢绘制。
@@ -229,6 +283,9 @@ function mixBars(
 	centerY: number,
 	width: number,
 	range: [number, number],
+	laneHeight: number,
+	/** 只画这一段里的响度，坐标仍按 range 映射 */
+	visible: [number, number] = range,
 ) {
 	const builder = Skia.PathBuilder.Make()
 
@@ -236,20 +293,20 @@ function mixBars(
 
 	const span = range[1] - range[0]
 	const toX = (t: number) => ((t - range[0]) / span) * width
-	let lastX = Number.NEGATIVE_INFINITY
+	// 固定步长抽点：按采样间距算，不按“离上一根多远”增量判断，
+	// 否则时间轴轻微伸缩就能让阈值在相邻采样之间来回跨，疏密会突变。
+	const stepPx = Math.abs((envelope.stepMs / span) * width)
+	const stride = Math.max(1, Math.ceil(MIN_BAR_GAP / Math.max(stepPx, 0.001)))
 
-	for (let i = 0; i < envelope.db.length; i++) {
+	for (let i = 0; i < envelope.db.length; i += stride) {
 		const t = toChart(envelope.startMs + i * envelope.stepMs)
 
-		if (t < range[0] || t > range[1]) continue
+		if (t < visible[0] || t > visible[1]) continue
 		const x = toX(t)
-
-		if (x - lastX < 2.2) continue
-		lastX = x
 
 		const db = Math.max(FLOOR_DB, envelope.db[i])
 		const amp = Math.max(0, Math.min(1, (db - FLOOR_DB) / -FLOOR_DB))
-		const h = Math.max(1.5, amp ** 0.75 * MIX_LANE_HEIGHT * 0.88)
+		const h = Math.max(1.5, amp ** 0.75 * laneHeight * 0.88)
 
 		builder.moveTo(x, centerY - h / 2)
 		builder.lineTo(x, centerY + h / 2)
@@ -291,35 +348,6 @@ function mixCurvePath(
 	return builder.build()
 }
 
-function mixCaption(plan: TransitionPlan, beatPeriodMs: number | undefined) {
-	if (plan.mode === 'echo_out' && plan.echoDelayMs) {
-		const back = plan.echoBackMs
-			? ` · 退 ${(plan.echoBackMs / 1000).toFixed(1)}s 避开人声`
-			: ''
-
-		return `回声 ${(plan.echoDelayMs / 1000).toFixed(2)}s${back}`
-	}
-
-	if (plan.mixBeats && plan.mixBeats > 0) {
-		const swap =
-			plan.bassSwapMs !== null && beatPeriodMs && beatPeriodMs > 0
-				? ` · 第 ${Math.max(
-						1,
-						Math.round((plan.bassSwapMs - plan.cutMs) / beatPeriodMs) + 1,
-					)} 拍换低音`
-				: ''
-
-		return `${plan.mixBeats} 拍交接${swap}`
-	}
-
-	const overlap = Math.max(
-		0,
-		plan.outHoldMs + plan.outFadeMs - Math.max(0, plan.inOffsetMs),
-	)
-
-	return overlap > 0 ? `重叠 ${(overlap / 1000).toFixed(1)}s` : '首尾相接'
-}
-
 /**
  * 播放页的混音波形：上下两条响度轨道、两条交叉增益曲线、切点和换低音标记，
  * 中间的圆钮跟随播放进度，和 Spotify 的 DJ 混音台一致。
@@ -330,6 +358,7 @@ export function TransitionMixWave({
 	playheadMs,
 	width,
 	deck,
+	density = 'full',
 }: {
 	info: TransitionInfo
 	plan: TransitionPlan
@@ -337,41 +366,59 @@ export function TransitionMixWave({
 	playheadMs: number | null
 	width: number
 	deck: TransitionDeckColors
+	/** 卡片矮时换更简洁的一档，而不是把图表裁掉 */
+	density?: MixDensity
 }) {
-	const isPlaying = useIsPlaying()
 	const range = useMemo(() => mixRange(plan), [plan])
-	const isolated = bandsIsolated(plan)
-	const height = isolated ? MIX_BANDS_WAVE_HEIGHT : MIX_WAVE_HEIGHT
-	const plotLeft = isolated ? BAND_GUTTER : 0
+	const layout = useMemo(() => mixLayout(plan, density), [plan, density])
+	const { height, plotLeft } = layout
 	const plotWidth = width - plotLeft
+	const isolated = layout.showBands
+	const { laneHeight, laneGap, laneTopCenter, laneBottomCenter } = layout
+	const { stripTop, stripHeight } = layout
 
 	const drawing = useMemo(() => {
 		const span = range[1] - range[0]
 		const toX = (t: number) => plotLeft + ((t - range[0]) / span) * plotWidth
+		const laneSpan = laneBottomCenter - laneTopCenter
+		const outBands = bandLevels(plan, 'out')
+		const inBands = bandLevels(plan, 'in')
+		const stripY = (g: number) => stripHeight - 1.5 - g * (stripHeight - 3)
+
+		// 上一首淡出结束后就没声音了，波形不再往右画
+		const tailRange: [number, number] = [
+			range[0],
+			Math.min(range[1], transitionEndMs(plan) - plan.cutMs),
+		]
 
 		return {
 			toX,
-			topBars: mixBars(
-				info.tail,
-				(ms) => outgoingChartTime(plan, ms),
-				MIX_LANE_TOP_CENTER,
-				plotWidth,
-				range,
-			),
-			bottomBars: mixBars(
-				info.head,
-				(ms) => plan.inOffsetMs + (ms - plan.inStartMs),
-				MIX_LANE_BOTTOM_CENTER,
-				plotWidth,
-				range,
-			),
+			topBars: layout.showLanes
+				? mixBars(
+						info.tail,
+						(ms) => outgoingChartTime(plan, ms),
+						laneTopCenter,
+						plotWidth,
+						range,
+						laneHeight,
+						tailRange,
+					)
+				: null,
+			bottomBars: layout.showLanes
+				? mixBars(
+						info.head,
+						(ms) => plan.inOffsetMs + (ms - plan.inStartMs),
+						laneBottomCenter,
+						plotWidth,
+						range,
+						laneHeight,
+					)
+				: null,
 			outgoingCurve: mixCurvePath(
 				plotWidth,
 				range,
 				(t) => outgoingDryGain(plan, t),
-				(g) =>
-					MIX_LANE_TOP_CENTER +
-					(1 - g) * (MIX_LANE_BOTTOM_CENTER - MIX_LANE_TOP_CENTER),
+				(g) => laneTopCenter + (1 - g) * laneSpan,
 			),
 			echoCurve:
 				plan.mode === 'echo_out'
@@ -379,53 +426,34 @@ export function TransitionMixWave({
 							plotWidth,
 							range,
 							(t) => (echoWetGain(plan, t) ?? 0) * ECHO_WET,
-							(g) =>
-								MIX_LANE_TOP_CENTER +
-								(1 - g) * (MIX_LANE_BOTTOM_CENTER - MIX_LANE_TOP_CENTER),
+							(g) => laneTopCenter + (1 - g) * laneSpan,
 						)
 					: null,
 			incomingCurve: mixCurvePath(
 				plotWidth,
 				range,
 				(t) => incomingGain(plan, t),
-				(g) =>
-					MIX_LANE_BOTTOM_CENTER -
-					g * (MIX_LANE_BOTTOM_CENTER - MIX_LANE_TOP_CENTER),
+				(g) => laneBottomCenter - g * laneSpan,
 			),
+			// 只画低音这一条交接带：中频和高频的交接交给文字说明
+			lowOut: mixCurvePath(plotWidth, range, (t) => outBands(t)[0], stripY),
+			lowIn: mixCurvePath(plotWidth, range, (t) => inBands(t)[0], stripY),
 			cutX: toX(0),
-			bassSwapX:
-				plan.bassSwapMs !== null
-					? toX(outgoingChartTime(plan, plan.bassSwapMs))
-					: null,
-			bands: isolated
-				? ([0, 1, 2] as const).map((band) => {
-						const top = band * (BAND_ROW_HEIGHT + BAND_ROW_GAP)
-						const outLevels = bandLevels(plan, 'out')
-						const inLevels = bandLevels(plan, 'in')
-
-						const toY = (g: number) =>
-							top + BAND_ROW_HEIGHT - 1.5 - g * (BAND_ROW_HEIGHT - 3)
-
-						return {
-							index: band,
-							top,
-							outgoing: mixCurvePath(
-								plotWidth,
-								range,
-								(t) => outLevels(t)[band],
-								toY,
-							),
-							incoming: mixCurvePath(
-								plotWidth,
-								range,
-								(t) => inLevels(t)[band],
-								toY,
-							),
-						}
-					})
-				: [],
+			bassSwapX: plan.bassSwapMs !== null ? toX(plan.bassSwapMs) : null,
 		}
-	}, [info.head, info.tail, isolated, plan, plotLeft, plotWidth, range])
+	}, [
+		info.head,
+		info.tail,
+		laneBottomCenter,
+		laneHeight,
+		laneTopCenter,
+		layout.showLanes,
+		plan,
+		plotLeft,
+		plotWidth,
+		range,
+		stripHeight,
+	])
 
 	const playheadX = playheadMs !== null ? drawing.toX(playheadMs) : null
 
@@ -434,46 +462,46 @@ export function TransitionMixWave({
 
 	return (
 		<View style={{ width, height }}>
-			<View
-				style={{
-					position: 'absolute',
-					left: 0,
-					right: 0,
-					top: MIX_TOP,
-					height: MIX_LANE_HEIGHT,
-					borderRadius: 14,
-					backgroundColor: deck.lane,
-					borderWidth: 1,
-					borderColor: deck.laneBorder,
-				}}
-			/>
-			<View
-				style={{
-					position: 'absolute',
-					left: 0,
-					right: 0,
-					top: MIX_TOP + MIX_LANE_HEIGHT + MIX_LANE_GAP,
-					height: MIX_LANE_HEIGHT,
-					borderRadius: 14,
-					backgroundColor: deck.lane,
-					borderWidth: 1,
-					borderColor: deck.laneBorder,
-				}}
-			/>
+			{layout.showLanes && (
+				<>
+					<View
+						style={{
+							position: 'absolute',
+							left: 0,
+							right: 0,
+							top: MIX_TOP,
+							height: laneHeight,
+							borderRadius: 10,
+							backgroundColor: deck.lane,
+						}}
+					/>
+					<View
+						style={{
+							position: 'absolute',
+							left: 0,
+							right: 0,
+							top: MIX_TOP + laneHeight + laneGap,
+							height: laneHeight,
+							borderRadius: 10,
+							backgroundColor: deck.lane,
+						}}
+					/>
+				</>
+			)}
 			<Canvas
 				style={{
 					position: 'absolute',
 					left: plotLeft,
 					top: 0,
 					width: plotWidth,
-					height: MIX_WAVE_HEIGHT,
+					height,
 				}}
 			>
 				{drawing.topBars && (
 					<Path
 						path={drawing.topBars}
-						color={deck.wave}
-						opacity={0.5}
+						color={deck.outgoing}
+						opacity={0.32}
 						strokeWidth={2}
 						strokeCap='round'
 						style='stroke'
@@ -482,251 +510,142 @@ export function TransitionMixWave({
 				{drawing.bottomBars && (
 					<Path
 						path={drawing.bottomBars}
-						color={deck.wave}
-						opacity={0.5}
+						color={deck.incoming}
+						opacity={0.32}
 						strokeWidth={2}
 						strokeCap='round'
 						style='stroke'
 					/>
 				)}
-				<Line
-					p1={vec(drawing.cutX - plotLeft, MIX_TOP)}
-					p2={vec(
-						drawing.cutX - plotLeft,
-						MIX_TOP + MIX_LANE_HEIGHT * 2 + MIX_LANE_GAP,
-					)}
-					color='#FFFFFF'
-					opacity={0.18}
-					strokeWidth={1}
-				/>
-				<Path
-					path={drawing.outgoingCurve}
-					color={deck.outgoing}
-					opacity={0.2}
-					strokeWidth={6}
-					strokeCap='round'
-					style='stroke'
-				/>
-				<Path
-					path={drawing.incomingCurve}
-					color={deck.incoming}
-					opacity={0.2}
-					strokeWidth={6}
-					strokeCap='round'
-					style='stroke'
-				/>
-				<Path
-					path={drawing.outgoingCurve}
-					color={deck.outgoing}
-					strokeWidth={1.8}
-					strokeCap='round'
-					strokeJoin='round'
-					style='stroke'
-				/>
-				{drawing.echoCurve && (
+				{layout.showLanes && (
+					<Line
+						p1={vec(drawing.cutX - plotLeft, MIX_TOP)}
+						p2={vec(
+							drawing.cutX - plotLeft,
+							MIX_TOP + laneHeight * 2 + laneGap,
+						)}
+						color='#FFFFFF'
+						opacity={0.18}
+						strokeWidth={1}
+					/>
+				)}
+				{layout.showLanes && (
 					<Path
-						path={drawing.echoCurve}
+						path={drawing.outgoingCurve}
 						color={deck.outgoing}
-						opacity={0.45}
-						strokeWidth={1.2}
+						strokeWidth={1.5}
 						strokeCap='round'
 						strokeJoin='round'
 						style='stroke'
 					/>
 				)}
-				<Path
-					path={drawing.incomingCurve}
-					color={deck.incoming}
-					strokeWidth={1.8}
-					strokeCap='round'
-					strokeJoin='round'
-					style='stroke'
-				/>
-				{drawing.bassSwapX !== null &&
-					drawing.bassSwapX >= plotLeft &&
-					drawing.bassSwapX <= width && (
-						<Path
-							path={diamond(drawing.bassSwapX - plotLeft, MIX_CENTER, 4.5)}
-							color={deck.accent}
-						/>
-					)}
+				{layout.showLanes && drawing.echoCurve && (
+					<Path
+						path={drawing.echoCurve}
+						color={deck.outgoing}
+						opacity={0.35}
+						strokeWidth={1}
+						strokeCap='round'
+						strokeJoin='round'
+						style='stroke'
+					/>
+				)}
+				{layout.showLanes && (
+					<Path
+						path={drawing.incomingCurve}
+						color={deck.incoming}
+						strokeWidth={1.5}
+						strokeCap='round'
+						strokeJoin='round'
+						style='stroke'
+					/>
+				)}
 			</Canvas>
-			{isolated &&
-				drawing.bands.map((row) => (
+			{isolated && (
+				<>
 					<View
-						key={`band-row-${row.index}`}
 						style={{
 							position: 'absolute',
 							left: plotLeft,
 							right: 0,
-							top: BAND_BLOCK_TOP + row.top,
-							height: BAND_ROW_HEIGHT,
+							top: stripTop,
+							height: stripHeight,
 							borderRadius: 6,
 							backgroundColor: deck.lane,
-							borderWidth: 1,
-							borderColor: deck.laneBorder,
 						}}
 					/>
-				))}
-			{isolated &&
-				drawing.bands.map((row) => (
 					<View
-						key={`band-label-${row.index}`}
 						pointerEvents='none'
 						style={{
 							position: 'absolute',
 							left: 0,
-							width: BAND_GUTTER - 6,
-							top: BAND_BLOCK_TOP + row.top,
-							height: BAND_ROW_HEIGHT,
+							width: BAND_GUTTER - 8,
+							top: stripTop,
+							height: stripHeight,
 							justifyContent: 'center',
 						}}
 					>
 						<Text
+							numberOfLines={1}
 							style={{
 								fontSize: 10,
 								color: deck.muted,
 								textAlign: 'right',
 							}}
 						>
-							{BAND_NAMES[row.index]}
+							低音
 						</Text>
 					</View>
-				))}
-			{isolated && (
-				<Canvas
-					style={{
-						position: 'absolute',
-						left: plotLeft,
-						top: BAND_BLOCK_TOP,
-						width: plotWidth,
-						height: BAND_BLOCK_HEIGHT,
-					}}
-				>
-					{drawing.bands.map((row) => (
-						<Line
-							key={`band-base-${row.index}`}
-							p1={vec(0, row.top + BAND_ROW_HEIGHT - 1)}
-							p2={vec(plotWidth, row.top + BAND_ROW_HEIGHT - 1)}
-							color={deck.wave}
-							opacity={0.08}
-							strokeWidth={1}
-						/>
-					))}
-					<Line
-						p1={vec(drawing.cutX - plotLeft, 0)}
-						p2={vec(drawing.cutX - plotLeft, BAND_BLOCK_HEIGHT)}
-						color='#FFFFFF'
-						opacity={0.12}
-						strokeWidth={1}
-					/>
-					{drawing.bassSwapX !== null && drawing.bassSwapX >= plotLeft && (
-						<Line
-							p1={vec(drawing.bassSwapX - plotLeft, 0)}
-							p2={vec(drawing.bassSwapX - plotLeft, BAND_BLOCK_HEIGHT)}
-							color={deck.accent}
-							opacity={0.35}
-							strokeWidth={1}
-						/>
-					)}
-					{drawing.bands.map((row) => (
+					<Canvas
+						style={{
+							position: 'absolute',
+							left: plotLeft,
+							top: stripTop,
+							width: plotWidth,
+							height: stripHeight,
+						}}
+					>
+						{drawing.bassSwapX !== null && drawing.bassSwapX >= plotLeft && (
+							<Line
+								p1={vec(drawing.bassSwapX - plotLeft, 0)}
+								p2={vec(drawing.bassSwapX - plotLeft, stripHeight)}
+								color='#FFFFFF'
+								opacity={0.16}
+								strokeWidth={1}
+							/>
+						)}
 						<Path
-							key={`band-out-${row.index}`}
-							path={row.outgoing}
+							path={drawing.lowOut}
 							color={deck.outgoing}
-							opacity={0.18}
-							strokeWidth={5}
-							strokeCap='round'
-							style='stroke'
-						/>
-					))}
-					{drawing.bands.map((row) => (
-						<Path
-							key={`band-in-${row.index}`}
-							path={row.incoming}
-							color={deck.incoming}
-							opacity={0.18}
-							strokeWidth={5}
-							strokeCap='round'
-							style='stroke'
-						/>
-					))}
-					{drawing.bands.map((row) => (
-						<Path
-							key={`band-out-line-${row.index}`}
-							path={row.outgoing}
-							color={deck.outgoing}
-							strokeWidth={1.6}
+							strokeWidth={1.5}
 							strokeCap='round'
 							strokeJoin='round'
 							style='stroke'
 						/>
-					))}
-					{drawing.bands.map((row) => (
 						<Path
-							key={`band-in-line-${row.index}`}
-							path={row.incoming}
+							path={drawing.lowIn}
 							color={deck.incoming}
-							strokeWidth={1.6}
+							strokeWidth={1.5}
 							strokeCap='round'
 							strokeJoin='round'
 							style='stroke'
 						/>
-					))}
-				</Canvas>
+					</Canvas>
+				</>
 			)}
 			{playheadVisible && (
 				<View
 					pointerEvents='none'
 					style={{
 						position: 'absolute',
-						left: playheadX - PLAYHEAD_SIZE / 2,
-						top: MIX_CENTER - PLAYHEAD_SIZE / 2,
-						width: PLAYHEAD_SIZE,
-						height: PLAYHEAD_SIZE,
-						borderRadius: PLAYHEAD_SIZE / 2,
-						backgroundColor: deck.playhead,
-						borderWidth: 1,
-						borderColor: 'rgba(255, 255, 255, 0.24)',
-						alignItems: 'center',
-						justifyContent: 'center',
+						left: playheadX - 0.75,
+						top: MIX_TOP,
+						width: 1.5,
+						height: height - MIX_TOP,
+						backgroundColor: 'rgba(255, 255, 255, 0.55)',
 					}}
-				>
-					<Icon
-						source={isPlaying ? 'pause' : 'play'}
-						size={16}
-						color='#FFFFFF'
-					/>
-				</View>
+				/>
 			)}
-			<View
-				pointerEvents='none'
-				style={{
-					position: 'absolute',
-					left: plotLeft,
-					right: 0,
-					...(isolated ? { top: BAND_CAPTION_TOP } : { bottom: 1 }),
-					alignItems: 'center',
-				}}
-			>
-				<View
-					style={{
-						paddingHorizontal: 10,
-						paddingVertical: 3,
-						borderRadius: 999,
-						backgroundColor: 'rgba(12, 12, 12, 0.72)',
-						borderWidth: 1,
-						borderColor: deck.divider,
-					}}
-				>
-					<Text
-						variant='labelSmall'
-						style={{ color: deck.text }}
-					>
-						{mixCaption(plan, info.tailBeats?.periodMs)}
-					</Text>
-				</View>
-			</View>
 		</View>
 	)
 }
@@ -877,10 +796,7 @@ export function TransitionEnvelopeChart({
 			},
 		)
 
-		const bassSwap =
-			plan.bassSwapMs !== null
-				? x(outgoingChartTime(plan, plan.bassSwapMs))
-				: null
+		const bassSwap = plan.bassSwapMs !== null ? x(plan.bassSwapMs) : null
 
 		return { x, lanes, bassSwap }
 	}, [width, plan, info, range])
@@ -896,8 +812,6 @@ export function TransitionEnvelopeChart({
 					height: ENVELOPE_LANE_HEIGHT,
 					borderRadius: 12,
 					backgroundColor: deck.lane,
-					borderWidth: 1,
-					borderColor: deck.laneBorder,
 				}}
 			/>
 			<View
@@ -909,8 +823,6 @@ export function TransitionEnvelopeChart({
 					height: ENVELOPE_LANE_HEIGHT,
 					borderRadius: 12,
 					backgroundColor: deck.lane,
-					borderWidth: 1,
-					borderColor: deck.laneBorder,
 				}}
 			/>
 			<Canvas style={{ width, height }}>
@@ -952,7 +864,8 @@ export function TransitionEnvelopeChart({
 							ENVELOPE_LANE_HEIGHT + ENVELOPE_LANE_GAP / 2,
 							5,
 						)}
-						color={deck.accent}
+						color={deck.wave}
+						opacity={0.7}
 					/>
 				)}
 				{playheadMs !== null &&

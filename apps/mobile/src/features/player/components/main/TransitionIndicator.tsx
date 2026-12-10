@@ -27,9 +27,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { scheduleOnRN } from 'react-native-worklets'
 
 import { getTransitionDeckColors } from '@/features/player/components/main/transitionDeckTheme'
-import { TransitionPanel } from '@/features/player/components/main/TransitionPanel'
+import {
+	productBodyHeight,
+	TransitionPanel,
+} from '@/features/player/components/main/TransitionPanel'
 import {
 	formatCountdown,
+	transitionDetail,
 	TRANSITION_MODE_LABELS,
 } from '@/features/player/utils/transition'
 import * as Haptics from '@/utils/haptics'
@@ -41,10 +45,16 @@ const DONE_LINGER_MS = 1200
 const DONE_AUTO_COLLAPSE_MS = 2400
 
 const CARD_MAX_WIDTH = 420
-const CARD_HEIGHT = 418
-const DEBUG_CARD_HEIGHT = 520
+
+/** 产品态卡片高度上限，屏幕更矮时按可用空间走 */
+const PRODUCT_CARD_HEIGHT = 460
+const MIN_CARD_HEIGHT = 300
 const CARD_PADDING = 18
 const CARD_RADIUS = 28
+
+/** 标题栏高度和它到内容区的间距，固定值，不测量 */
+const HEADER_HEIGHT = 46
+const HEADER_GAP = 10
 
 /** 展开后卡片和胶囊之间留出的距离 */
 const CARD_GAP = 10
@@ -187,9 +197,12 @@ function PanelSubtitle({
 	return (
 		<Text
 			variant='labelSmall'
+			numberOfLines={1}
 			style={{ color: mutedColor }}
 		>
-			{phaseSubtitle(info)}
+			{info.plan && info.phase !== 'skipped'
+				? transitionDetail(info.plan, info.tailBeats?.periodMs)
+				: phaseSubtitle(info)}
 		</Text>
 	)
 }
@@ -243,12 +256,8 @@ export function TransitionIndicator({
 	const [doneExpired, setDoneExpired] = useState(false)
 	const [panelInfo, setPanelInfo] = useState<TransitionInfo>(info)
 
-	const [panelContentHeight, setPanelContentHeight] = useState<number | null>(
-		null,
-	)
-
-	const [headerHeight, setHeaderHeight] = useState(46)
 	const progress = useSharedValue(0)
+	const cardHeight = useSharedValue(0)
 
 	useEffect(() => {
 		setDoneExpired(false)
@@ -331,7 +340,6 @@ export function TransitionIndicator({
 			setAnchor({ x, y, width, height })
 			setPanelInfo(info)
 			setDebug(false)
-			setPanelContentHeight(null)
 			setLaidOut(false)
 			setShown(false)
 			setOpen(true)
@@ -356,24 +364,47 @@ export function TransitionIndicator({
 	const chipCenterX = anchor ? anchor.x + anchor.width / 2 : windowWidth / 2
 	const chipTop = anchor ? anchor.y : windowHeight / 2
 
-	// 卡片放在胶囊上方，不盖住胶囊本身
-	const maxCardHeight = Math.max(
-		280,
+	// 卡片放在胶囊上方，高度只由可用空间决定：不测内容，内容反过来适配卡片
+	const availableHeight = Math.max(
+		MIN_CARD_HEIGHT,
 		Math.min(
 			windowHeight - insets.top - insets.bottom - 24,
-			chipTop - CARD_GAP - (insets.top + 8),
+			chipTop - CARD_GAP - (insets.top + 12),
 		),
 	)
 
-	// 面板内容测量出来之前先用估算值，测量后按实际内容收放
-	const preferredCardHeight =
-		panelContentHeight !== null
-			? CARD_PADDING * 2 + headerHeight + 10 + panelContentHeight
-			: debug
-				? DEBUG_CARD_HEIGHT
-				: CARD_HEIGHT
+	/** 标题栏以外最多能留给内容的高度 */
+	const availableBody =
+		availableHeight - CARD_PADDING * 2 - HEADER_HEIGHT - HEADER_GAP
 
-	const cardHeight = Math.min(preferredCardHeight, maxCardHeight)
+	// 产品态按选中的图表档位算内容高度；详细分析铺满，里面整体滚动
+	const bodyHeight =
+		debug || !panelInfo.plan
+			? availableBody
+			: Math.min(
+					PRODUCT_CARD_HEIGHT - CARD_PADDING * 2 - HEADER_HEIGHT - HEADER_GAP,
+					productBodyHeight(panelInfo.plan, availableBody),
+				)
+
+	const targetHeight =
+		CARD_PADDING * 2 + HEADER_HEIGHT + HEADER_GAP + bodyHeight
+
+	// 产品态和详细态之间切换时，卡片从当前高度滑到目标高度；
+	// 打开过程中 progress 还在跑，直接取目标值，避免和展开动画打架。
+	useEffect(() => {
+		if (open && progress.value > 0.9) {
+			cardHeight.set(
+				withTiming(targetHeight, {
+					duration: reduceMotion ? 0 : 220,
+					easing: Easing.out(Easing.cubic),
+				}),
+			)
+
+			return
+		}
+
+		cardHeight.set(targetHeight)
+	}, [targetHeight, open, progress, reduceMotion, cardHeight])
 
 	const left = Math.min(
 		Math.max(16, chipCenterX - cardWidth / 2),
@@ -383,8 +414,8 @@ export function TransitionIndicator({
 	const top = Math.max(
 		insets.top + 8,
 		Math.min(
-			chipTop - cardHeight - CARD_GAP,
-			windowHeight - insets.bottom - cardHeight - 8,
+			chipTop - targetHeight - CARD_GAP,
+			windowHeight - insets.bottom - targetHeight - 8,
 		),
 	)
 
@@ -399,10 +430,10 @@ export function TransitionIndicator({
 						translateX: anchor.x + anchor.width / 2 - (left + cardWidth / 2),
 					},
 					{
-						translateY: anchor.y + anchor.height / 2 - (top + cardHeight / 2),
+						translateY: anchor.y + anchor.height / 2 - (top + targetHeight / 2),
 					},
 					{ scaleX: anchor.width / cardWidth },
-					{ scaleY: anchor.height / cardHeight },
+					{ scaleY: anchor.height / targetHeight },
 				],
 			}
 		: { opacity: 0 }
@@ -422,9 +453,9 @@ export function TransitionIndicator({
 
 		const p = progress.value
 		const startScaleX = Math.max(0.01, anchor.width / cardWidth)
-		const startScaleY = Math.max(0.01, anchor.height / cardHeight)
+		const startScaleY = Math.max(0.01, anchor.height / targetHeight)
 		const dx = anchor.x + anchor.width / 2 - (left + cardWidth / 2)
-		const dy = anchor.y + anchor.height / 2 - (top + cardHeight / 2)
+		const dy = anchor.y + anchor.height / 2 - (top + cardHeight.value / 2)
 
 		return {
 			opacity: interpolate(p, [0, 0.06, 0.2], [0, 1, 1], Extrapolation.CLAMP),
@@ -436,7 +467,21 @@ export function TransitionIndicator({
 				{ scaleY: interpolate(p, [0, 1], [startScaleY, 1]) },
 			],
 		}
-	}, [anchor, cardWidth, cardHeight, left, top])
+	}, [anchor, cardWidth, targetHeight, left, top, cardHeight])
+
+	/** 高度变化时底边贴住胶囊，向上长或缩 */
+	const cardBoxStyle = useAnimatedStyle(() => {
+		const height = cardHeight.value
+		const maxTop = windowHeight - insets.bottom - 8 - height
+
+		return {
+			height,
+			top: Math.max(
+				insets.top + 8,
+				Math.min(chipTop - CARD_GAP - height, maxTop),
+			),
+		}
+	}, [chipTop, insets.top, insets.bottom, windowHeight, cardHeight])
 
 	const contentStyle = useAnimatedStyle(() => ({
 		opacity: interpolate(
@@ -507,54 +552,65 @@ export function TransitionIndicator({
 				onDismiss={() => {
 					progress.set(0)
 					setOpen(false)
-					setPanelContentHeight(null)
 					setLaidOut(false)
 					setShown(false)
 				}}
 			>
 				<View style={styles.overlay}>
+					<Animated.View
+						pointerEvents='none'
+						style={[
+							StyleSheet.absoluteFill,
+							styles.backdrop,
+							styles.hidden,
+							backdropStyle,
+						]}
+					/>
+					{/* 只有卡片外面才吃点击，卡片里的滚动和按钮不会被挡住 */}
 					<Pressable
-						style={StyleSheet.absoluteFill}
+						style={{
+							position: 'absolute',
+							left: 0,
+							right: 0,
+							top: 0,
+							height: top,
+						}}
 						onPress={close}
 						accessibilityRole='button'
 						accessibilityLabel='关闭过渡详情'
-					>
-						<Animated.View
-							style={[
-								StyleSheet.absoluteFill,
-								styles.backdrop,
-								styles.hidden,
-								backdropStyle,
-							]}
-						/>
-					</Pressable>
+					/>
+					<Pressable
+						style={{
+							position: 'absolute',
+							left: 0,
+							right: 0,
+							top: top + targetHeight,
+							bottom: 0,
+						}}
+						onPress={close}
+						accessibilityRole='button'
+						accessibilityLabel='关闭过渡详情'
+					/>
 					<Animated.View
 						testID='player-transition-card'
-						onStartShouldSetResponder={() => true}
 						onLayout={() => setLaidOut(true)}
 						style={[
 							styles.card,
 							{
 								left,
-								top,
 								width: cardWidth,
-								height: cardHeight,
 								backgroundColor: deck.background,
 								borderColor: deck.divider,
 							},
 							initialCardStyle,
 							cardStyle,
+							cardBoxStyle,
 						]}
 					>
 						<Animated.View
 							style={[styles.cardContent, styles.hidden, contentStyle]}
 						>
-							<View
-								style={styles.header}
-								onLayout={(event) =>
-									setHeaderHeight(event.nativeEvent.layout.height)
-								}
-							>
+							<View style={styles.header}>
 								<IndicatorDot
 									active={
 										panelInfo.phase === 'armed' || panelInfo.phase === 'mixing'
@@ -611,8 +667,8 @@ export function TransitionIndicator({
 							<TransitionPanel
 								info={panelInfo}
 								width={contentWidth}
+								height={bodyHeight}
 								debug={debug}
-								onContentHeight={setPanelContentHeight}
 								deck={deck}
 							/>
 						</Animated.View>
@@ -660,6 +716,7 @@ const styles = StyleSheet.create({
 	card: {
 		position: 'absolute',
 		padding: CARD_PADDING,
+		overflow: 'hidden',
 		borderWidth: StyleSheet.hairlineWidth,
 		shadowColor: '#000',
 		shadowOpacity: 0.28,
@@ -675,7 +732,8 @@ const styles = StyleSheet.create({
 		flexDirection: 'row',
 		alignItems: 'center',
 		gap: 8,
-		marginBottom: 10,
+		height: HEADER_HEIGHT,
+		marginBottom: HEADER_GAP,
 	},
 	headerText: {
 		flex: 1,

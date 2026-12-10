@@ -11,6 +11,8 @@ import { Icon, Text } from 'react-native-paper'
 import {
 	bandsIsolated,
 	ENVELOPE_CHART_HEIGHT,
+	mixWaveHeight,
+	type MixDensity,
 	TransitionEnvelopeChart,
 	TransitionMixWave,
 } from '@/features/player/components/main/TransitionCharts'
@@ -21,13 +23,47 @@ import {
 	formatCountdown,
 	formatMediaTime,
 	halvedLabel,
-	transitionSummary,
 } from '@/features/player/utils/transition'
 import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
 import { usePlayerQueue } from '@/hooks/queries/orpheus'
-import usePlayerStore from '@/hooks/stores/usePlayerStore'
 
 const EMPTY_QUEUE: OrpheusTrack[] = []
+
+/** 产品态里图表之外那些固定块的高度：一行曲目、控制条和间距 */
+const PRODUCT_FIXED_HEIGHT = 96
+
+/** 非对拍过渡多一行“没有对拍 · 原因” */
+const PRODUCT_NOTE_HEIGHT = 26
+
+function productFixedHeight(plan: TransitionPlan) {
+	const note =
+		plan.mode !== 'beat_mix' && beatSkipLabel(plan.beatSkip)
+			? PRODUCT_NOTE_HEIGHT
+			: 0
+
+	return PRODUCT_FIXED_HEIGHT + note
+}
+
+/** 卡片矮的时候换更简洁的一档图表，保证整块内容都放得下 */
+function pickMixDensity(plan: TransitionPlan, space: number): MixDensity {
+	for (const density of ['full', 'compact', 'minimal'] as const) {
+		if (mixWaveHeight(plan, density) <= space) return density
+	}
+
+	return 'minimal'
+}
+
+/**
+ * 产品态内容区该多高：挑一档放得下的图表，加上固定块的高度。
+ * 卡片高度由这个数决定，而不是反过来测内容，所以不会有留白或裁掉。
+ */
+export function productBodyHeight(plan: TransitionPlan, available: number) {
+	const fixed = productFixedHeight(plan)
+	const space = available - fixed
+	const density = pickMixDensity(plan, space)
+
+	return Math.min(available, mixWaveHeight(plan, density) + fixed)
+}
 
 function beatBpm(periodMs: number | undefined) {
 	if (!periodMs || periodMs <= 0) return null
@@ -90,7 +126,10 @@ function planStats(info: TransitionInfo, plan: TransitionPlan) {
 		},
 		{
 			label: '换低音',
-			value: plan.bassSwapMs !== null ? formatMediaTime(plan.bassSwapMs) : '无',
+			value:
+				plan.bassSwapMs !== null
+					? `+${(plan.bassSwapMs / 1000).toFixed(2)}s`
+					: '无',
 		},
 		{
 			label: '隔离',
@@ -179,22 +218,29 @@ function LegendDot({ color, label }: { color: string; label: string }) {
 	)
 }
 
-function TrackRow({
+/** 只留下下一首这一行：当前这首在播放页上本来就看得到 */
+function NextTrackRow({
 	track,
-	accent,
 	bpm,
+	durationSeconds,
 	deck,
 }: {
 	track: OrpheusTrack | undefined
-	accent: string
 	bpm: number | null
+	/** 播放器实测时长（秒），切歌后面板里的“下一首”就是当前曲目 */
+	durationSeconds?: number
 	deck: TransitionDeckColors
 }) {
-	const duration = formatTrackDuration(track?.duration)
+	const duration = formatTrackDuration(
+		durationSeconds && durationSeconds > 0 ? durationSeconds : track?.duration,
+	)
+
+	const meta = [bpm !== null ? `${bpm} BPM` : null, duration]
+		.filter(Boolean)
+		.join(' · ')
 
 	return (
 		<View style={styles.trackRow}>
-			<View style={[styles.trackAccent, { backgroundColor: accent }]} />
 			{track?.artwork ? (
 				<Image
 					source={track.artwork}
@@ -212,18 +258,21 @@ function TrackRow({
 				>
 					<Icon
 						source='music-note'
-						size={18}
+						size={16}
 						color={deck.muted}
 					/>
 				</View>
 			)}
 			<View style={styles.trackText}>
-				<Text
-					numberOfLines={1}
-					style={[styles.trackTitle, { color: deck.text }]}
-				>
-					{track?.title ?? '未知曲目'}
-				</Text>
+				<View style={styles.trackTitleLine}>
+					<Text style={[styles.trackLabel, { color: deck.muted }]}>下一首</Text>
+					<Text
+						numberOfLines={1}
+						style={[styles.trackTitle, { color: deck.text }]}
+					>
+						{track?.title ?? '未知曲目'}
+					</Text>
+				</View>
 				<Text
 					numberOfLines={1}
 					style={[styles.trackArtist, { color: deck.muted }]}
@@ -231,18 +280,11 @@ function TrackRow({
 					{track?.artist ?? '未知作者'}
 				</Text>
 			</View>
-			<View style={styles.trackMeta}>
-				{bpm !== null && (
-					<View style={styles.bpmBadge}>
-						<Text style={[styles.bpmText, { color: accent }]}>{bpm} BPM</Text>
-					</View>
-				)}
-				{duration !== null && (
-					<Text style={[styles.trackDuration, { color: deck.muted }]}>
-						{duration}
-					</Text>
-				)}
-			</View>
+			{meta.length > 0 && (
+				<Text style={[styles.trackDuration, { color: deck.muted }]}>
+					{meta}
+				</Text>
+			)}
 		</View>
 	)
 }
@@ -250,19 +292,17 @@ function TrackRow({
 function DeckControl({
 	label,
 	value,
-	accent,
 	deck,
 }: {
 	label: string
 	value: string
-	accent: string
 	deck: TransitionDeckColors
 }) {
 	return (
 		<View style={styles.control}>
 			<Text
 				variant='labelSmall'
-				style={[styles.controlLabel, { color: accent }]}
+				style={[styles.controlLabel, { color: deck.muted }]}
 			>
 				{label}
 			</Text>
@@ -281,21 +321,21 @@ function ProductView({
 	plan,
 	playheadMs,
 	width,
+	height,
+	toTrackDuration,
 	deck,
 }: {
 	info: TransitionInfo
 	plan: TransitionPlan
 	playheadMs: number | null
 	width: number
+	/** 内容区高度，图表按剩下的空间挑档位 */
+	height: number
+	/** 实测时长（秒），没有时回退到队列元数据 */
+	toTrackDuration?: number
 	deck: TransitionDeckColors
 }) {
 	const { data: queue = EMPTY_QUEUE } = usePlayerQueue()
-	const currentTrack = usePlayerStore((state) => state.orpheusTrack)
-
-	const fromTrack =
-		queue.find((track) => track.id === info.fromId) ??
-		(currentTrack && currentTrack.id === info.fromId ? currentTrack : undefined)
-
 	const toTrack = queue.find((track) => track.id === info.toId)
 
 	const overlap = Math.max(
@@ -303,89 +343,70 @@ function ProductView({
 		plan.outHoldMs + plan.outFadeMs - Math.max(0, plan.inOffsetMs),
 	)
 
-	const bassSwapOffset =
-		plan.bassSwapMs !== null ? plan.bassSwapMs - plan.cutMs : null
+	// 原生给的换低音时间是相对切点的偏移，不用再减 cutMs
+	const bassSwapOffset = plan.bassSwapMs
 
 	const skip = plan.mode === 'beat_mix' ? null : beatSkipLabel(plan.beatSkip)
+	const density = pickMixDensity(plan, height - productFixedHeight(plan))
 
 	return (
-		<View style={styles.deck}>
+		<View style={[styles.deck, { height }]}>
 			<TransitionMixWave
 				info={info}
 				plan={plan}
 				playheadMs={playheadMs}
 				width={width}
 				deck={deck}
+				density={density}
 			/>
-			<View style={styles.tracks}>
-				<TrackRow
-					track={fromTrack}
-					accent={deck.outgoing}
-					bpm={beatBpm(info.tailBeats?.periodMs)}
-					deck={deck}
-				/>
-				<TrackRow
+			<View style={styles.deckFooter}>
+				<NextTrackRow
 					track={toTrack}
-					accent={deck.incoming}
 					bpm={beatBpm(info.headBeats?.periodMs)}
+					durationSeconds={toTrackDuration}
 					deck={deck}
 				/>
-			</View>
-			{skip && (
-				<Text
-					numberOfLines={2}
-					style={[styles.deckNote, { color: deck.muted }]}
-				>
-					没有对拍 · {skip}
-				</Text>
-			)}
-			<View
-				style={[
-					styles.controls,
-					{ backgroundColor: deck.control, borderColor: deck.divider },
-				]}
-			>
-				<DeckControl
-					label='切点'
-					accent={deck.outgoing}
-					value={formatCountdown(plan.cutMs)}
-					deck={deck}
-				/>
-				<View
-					style={[styles.controlDivider, { backgroundColor: deck.divider }]}
-				/>
-				<DeckControl
-					label='重叠'
-					accent={deck.accent}
-					value={overlap > 0 ? `${(overlap / 1000).toFixed(1)}s` : '—'}
-					deck={deck}
-				/>
-				<View
-					style={[styles.controlDivider, { backgroundColor: deck.divider }]}
-				/>
-				{plan.mode === 'echo_out' ? (
-					<DeckControl
-						label='回声'
-						accent={deck.incoming}
-						value={
-							plan.echoDelayMs !== null
-								? `${(plan.echoDelayMs / 1000).toFixed(2)}s`
-								: '—'
-						}
-						deck={deck}
-					/>
-				) : (
-					<DeckControl
-						label='换低音'
-						accent={deck.incoming}
-						value={
-							bassSwapOffset !== null
-								? `+${(bassSwapOffset / 1000).toFixed(1)}s`
-								: '不换'
-						}
-						deck={deck}
-					/>
+				{skip && (
+					<Text
+						numberOfLines={1}
+						style={[styles.deckNote, { color: deck.muted }]}
+					>
+						没有对拍 · {skip}
+					</Text>
 				)}
+				<View style={[styles.controls, { borderColor: deck.divider }]}>
+					<DeckControl
+						label='切点'
+						value={formatCountdown(plan.cutMs)}
+						deck={deck}
+					/>
+					<DeckControl
+						label='重叠'
+						value={overlap > 0 ? `${(overlap / 1000).toFixed(1)}s` : '—'}
+						deck={deck}
+					/>
+					{plan.mode === 'echo_out' ? (
+						<DeckControl
+							label='回声'
+							value={
+								plan.echoDelayMs !== null
+									? `${(plan.echoDelayMs / 1000).toFixed(2)}s`
+									: '—'
+							}
+							deck={deck}
+						/>
+					) : (
+						<DeckControl
+							label='换低音'
+							value={
+								bassSwapOffset !== null
+									? `+${(bassSwapOffset / 1000).toFixed(1)}s`
+									: '不换'
+							}
+							deck={deck}
+						/>
+					)}
+				</View>
 			</View>
 		</View>
 	)
@@ -405,40 +426,9 @@ function DebugView({
 	deck: TransitionDeckColors
 }) {
 	const stats = planStats(info, plan)
-	const summary = transitionSummary(info)
 
 	return (
 		<>
-			<Text
-				numberOfLines={1}
-				style={[styles.debugSectionLabel, { color: deck.muted }]}
-			>
-				{summary.join(' · ') || '计划参数'}
-			</Text>
-			<View style={styles.stats}>
-				{stats.map((row) => (
-					<View
-						key={row.label}
-						style={[
-							styles.statCard,
-							{ backgroundColor: deck.control, borderColor: deck.divider },
-						]}
-					>
-						<Text
-							numberOfLines={1}
-							style={[styles.statLabel, { color: deck.muted }]}
-						>
-							{row.label}
-						</Text>
-						<Text
-							numberOfLines={1}
-							style={[styles.statValue, { color: deck.text }]}
-						>
-							{row.value}
-						</Text>
-					</View>
-				))}
-			</View>
 			<View style={[styles.chart, { height: ENVELOPE_CHART_HEIGHT }]}>
 				<TransitionEnvelopeChart
 					info={info}
@@ -465,6 +455,27 @@ function DebugView({
 					浅色原始 · 实色实际听到 · 菱形换低音
 				</Text>
 			</View>
+			<View style={styles.stats}>
+				{stats.map((row) => (
+					<View
+						key={row.label}
+						style={[styles.statRow, { borderColor: deck.divider }]}
+					>
+						<Text
+							numberOfLines={1}
+							style={[styles.statLabel, { color: deck.muted }]}
+						>
+							{row.label}
+						</Text>
+						<Text
+							numberOfLines={1}
+							style={[styles.statValue, { color: deck.text }]}
+						>
+							{row.value}
+						</Text>
+					</View>
+				))}
+			</View>
 		</>
 	)
 }
@@ -472,19 +483,19 @@ function DebugView({
 export function TransitionPanel({
 	info,
 	width,
+	height,
 	debug,
 	deck,
-	onContentHeight,
 }: {
 	info: TransitionInfo
 	/** 卡片内容宽度 */
 	width: number
+	/** 卡片内容区高度（已扣掉标题栏和内边距），产品态按它挑图表档位 */
+	height: number
 	debug: boolean
 	deck: TransitionDeckColors
-	/** 面板内容的实际高度，用于让卡片贴合内容 */
-	onContentHeight?: (height: number) => void
 }) {
-	const { position } = useProgress()
+	const { position, duration } = useProgress()
 	const currentTrackId = useCurrentTrackId()
 	const plan = info.plan
 
@@ -493,35 +504,49 @@ export function TransitionPanel({
 			? chartPlayheadMs(info, plan, position * 1000, currentTrackId)
 			: null
 
-	return (
-		<ScrollView
-			style={styles.scroll}
-			contentContainerStyle={styles.content}
-			showsVerticalScrollIndicator={false}
-			onContentSizeChange={(_width, height) => onContentHeight?.(height)}
-		>
-			{plan ? (
-				debug ? (
-					<DebugView
-						info={info}
-						plan={plan}
-						playheadMs={playheadMs}
-						width={width}
-						deck={deck}
-					/>
-				) : (
-					<ProductView
-						info={info}
-						plan={plan}
-						playheadMs={playheadMs}
-						width={width}
-						deck={deck}
-					/>
-				)
-			) : (
+	// 混音开始后播放器已经切到下一首，实时时长比队列里的元数据可靠
+	const toTrackDuration =
+		currentTrackId && info.toId && currentTrackId === info.toId
+			? duration
+			: undefined
+
+	if (!plan) {
+		return (
+			<View style={[styles.empty, { height }]}>
 				<Text style={{ color: deck.muted }}>这次没有可用的过渡计划。</Text>
-			)}
-		</ScrollView>
+			</View>
+		)
+	}
+
+	// 详细分析内容天然很长，铺满可用高度整体滚动
+	if (debug) {
+		return (
+			<ScrollView
+				style={styles.scroll}
+				contentContainerStyle={styles.content}
+				showsVerticalScrollIndicator={false}
+			>
+				<DebugView
+					info={info}
+					plan={plan}
+					playheadMs={playheadMs}
+					width={width}
+					deck={deck}
+				/>
+			</ScrollView>
+		)
+	}
+
+	return (
+		<ProductView
+			info={info}
+			plan={plan}
+			playheadMs={playheadMs}
+			width={width}
+			height={height}
+			toTrackDuration={toTrackDuration}
+			deck={deck}
+		/>
 	)
 }
 
@@ -531,7 +556,10 @@ const styles = StyleSheet.create({
 	},
 	content: {
 		gap: 10,
-		paddingBottom: 4,
+		paddingBottom: 8,
+	},
+	empty: {
+		justifyContent: 'center',
 	},
 	legend: {
 		flexDirection: 'row',
@@ -557,26 +585,21 @@ const styles = StyleSheet.create({
 	},
 	// Spotify 式混音台
 	deck: {
-		gap: 10,
+		justifyContent: 'flex-start',
 	},
-	tracks: {
-		gap: 6,
+	deckFooter: {
+		marginTop: 'auto',
+		gap: 12,
 	},
 	trackRow: {
 		flexDirection: 'row',
 		alignItems: 'center',
 		gap: 10,
-		minHeight: 44,
-	},
-	trackAccent: {
-		width: 3,
-		height: 30,
-		borderRadius: 2,
 	},
 	cover: {
-		width: 40,
-		height: 40,
-		borderRadius: 8,
+		width: 32,
+		height: 32,
+		borderRadius: 6,
 	},
 	coverFallback: {
 		alignItems: 'center',
@@ -587,27 +610,22 @@ const styles = StyleSheet.create({
 		minWidth: 0,
 		gap: 1,
 	},
+	trackTitleLine: {
+		flexDirection: 'row',
+		alignItems: 'baseline',
+		gap: 6,
+	},
+	trackLabel: {
+		fontSize: 10,
+		fontWeight: '600',
+	},
 	trackTitle: {
-		fontSize: 14,
+		flexShrink: 1,
+		fontSize: 13,
 		fontWeight: '600',
 	},
 	trackArtist: {
-		fontSize: 12,
-	},
-	trackMeta: {
-		alignItems: 'flex-end',
-		gap: 3,
-	},
-	bpmBadge: {
-		paddingHorizontal: 5,
-		paddingVertical: 1,
-		borderRadius: 4,
-		backgroundColor: 'rgba(255, 255, 255, 0.07)',
-	},
-	bpmText: {
-		fontSize: 10,
-		fontWeight: '600',
-		fontVariant: ['tabular-nums'],
+		fontSize: 11,
 	},
 	trackDuration: {
 		fontSize: 11,
@@ -615,60 +633,46 @@ const styles = StyleSheet.create({
 	},
 	deckNote: {
 		fontSize: 11,
-		marginTop: -2,
+		marginTop: -4,
 	},
 	controls: {
 		flexDirection: 'row',
 		alignItems: 'center',
-		borderRadius: 16,
-		borderWidth: 1,
-		paddingVertical: 9,
+		borderTopWidth: StyleSheet.hairlineWidth,
+		paddingTop: 10,
 	},
 	control: {
 		flex: 1,
-		alignItems: 'center',
 		gap: 2,
-		paddingHorizontal: 4,
 	},
 	controlLabel: {
 		fontSize: 10,
-		fontWeight: '600',
 	},
 	controlValue: {
 		fontSize: 13,
 		fontWeight: '600',
 		fontVariant: ['tabular-nums'],
 	},
-	controlDivider: {
-		width: 1,
-		height: 24,
-	},
-	debugSectionLabel: {
-		fontSize: 10,
-		fontWeight: '600',
-		letterSpacing: 0.6,
-		marginTop: -2,
-	},
 	stats: {
-		flexDirection: 'row',
-		flexWrap: 'wrap',
-		gap: 6,
+		gap: 0,
 	},
-	statCard: {
-		width: '32%',
-		gap: 1,
-		paddingHorizontal: 7,
-		paddingVertical: 5,
-		borderRadius: 8,
-		borderWidth: 1,
+	statRow: {
+		flexDirection: 'row',
+		alignItems: 'baseline',
+		justifyContent: 'space-between',
+		gap: 12,
+		paddingVertical: 6,
+		borderTopWidth: StyleSheet.hairlineWidth,
 	},
 	statLabel: {
-		fontSize: 9,
+		fontSize: 11,
 	},
 	statValue: {
+		flexShrink: 1,
 		fontSize: 11,
 		fontWeight: '600',
 		fontVariant: ['tabular-nums'],
+		textAlign: 'right',
 	},
 	chart: {
 		marginTop: 2,
