@@ -587,6 +587,7 @@ fun main(args: Array<String>) {
             "--model" -> model = File(args[++i])
             "--no-model" -> model = File("")
             "--no-audio" -> renderAudio = false
+            "--intro-skip" -> TransitionPlanner.allowIntroSkip = true
             "--case" -> only.addAll(args[++i].split(","))
             else -> error("unknown arg ${args[i]}")
         }

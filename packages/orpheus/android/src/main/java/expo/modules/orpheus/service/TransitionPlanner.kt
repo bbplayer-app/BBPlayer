@@ -32,6 +32,12 @@ import kotlin.math.roundToLong
 @UnstableApi
 object TransitionPlanner {
     /**
+     * 下一首前奏没拍子时，允许跳过前奏、从拍子可信处开始放来对拍。
+     * 会改掉歌的开头，默认关；留给以后更激进的 DJ 模式打开
+     */
+    @Volatile
+    var allowIntroSkip = false
+    /**
      * [ECHO_OUT]：速度差太大或拍号对不上、没法对拍时，上一首在小节第一拍停下，最后一拍的回声按它的速度
      * 一下下衰减，下一首在停下的那一刻进来。回声替两首之间的节奏差“过桥”，比平淡的音量交叉有设计感
      */
@@ -256,7 +262,7 @@ object TransitionPlanner {
             val speeds = if (diff > MIN_STRETCH) listOf(1.0, matched) else listOf(1.0)
             // 下一首前奏没拍子（清唱、铺底）时，也试试从拍子可信处开始放，跳过前奏（代价里扣分）
             val introSkipMs = next.validFromUs / 1000 - plan.inStartMs
-            val starts = if (introSkipMs > next.periodUs / 1000 && introSkipMs <= MAX_INTRO_SKIP_MS) {
+            val starts = if (allowIntroSkip && introSkipMs > next.periodUs / 1000 && introSkipMs <= MAX_INTRO_SKIP_MS) {
                 listOf(plan, plan.copy(inStartMs = next.validFromUs / 1000))
             } else {
                 listOf(plan)
