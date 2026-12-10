@@ -1,5 +1,7 @@
 package expo.modules.orpheus.service
 
+import expo.modules.orpheus.mixer.SincKernel
+
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -138,7 +140,6 @@ class AudioFrontend(private val inputRate: Int) {
      */
     private class Resampler(private val from: Int, private val to: Int) {
         private val step = from.toDouble() / to
-        private val cutoff = min(1.0, to.toDouble() / from) * CUTOFF
         private var buf = FloatArray(1 shl 14)
 
         /** buf[0] 对应的输入采样序号 */
@@ -187,60 +188,25 @@ class AudioFrontend(private val inputRate: Int) {
             bufLen = remain
         }
 
-        /**
-         * 卷积核按小数相位预先算成表（[PHASES] 档，相邻两档线性插值），每档权重和归一为 1。
-         * kernel[p][j] 是相位 p/PHASES 时第 j 个输入采样（从 floor(t) - HALF_TAPS + 1 起）的权重
-         */
-        private val kernel = Array(PHASES + 1) { p ->
-            val frac = p.toDouble() / PHASES
-            val w = DoubleArray(2 * HALF_TAPS) { j ->
-                val x = frac + HALF_TAPS - 1 - j
-                cutoff * sinc(cutoff * x) * kaiser(x / HALF_TAPS)
-            }
-            val sum = w.sum()
-            FloatArray(w.size) { (w[it] / sum).toFloat() }
-        }
+        private val kernel = SincKernel(SincKernel.cutoffFor(from, to, CUTOFF))
+        private val weights = FloatArray(SincKernel.TAPS)
 
         private fun sampleAt(t: Double): Float {
             val center = floor(t).toLong()
-            val ph = (t - center) * PHASES
-            val p = ph.toInt().coerceAtMost(PHASES - 1)
-            val a = (ph - p).toFloat()
-            val k0 = kernel[p]
-            val k1 = kernel[p + 1]
+            kernel.weights(t - center, weights)
             val base = center - HALF_TAPS + 1 - bufStart
             var sum = 0f
-            for (j in 0 until 2 * HALF_TAPS) {
+            for (j in 0 until SincKernel.TAPS) {
                 val idx = base + j
                 if (idx < 0 || idx >= bufLen) continue
-                sum += (k0[j] + (k1[j] - k0[j]) * a) * buf[idx.toInt()]
+                sum += weights[j] * buf[idx.toInt()]
             }
             return sum
         }
 
-        private fun sinc(x: Double) = if (x == 0.0) 1.0 else sin(PI * x) / (PI * x)
-
-        private fun kaiser(x: Double): Double {
-            if (x <= -1 || x >= 1) return 0.0
-            return bessel0(KAISER_BETA * sqrt(1 - x * x)) / BESSEL_BETA
-        }
-
         companion object {
-            const val HALF_TAPS = 32
-            private const val PHASES = 256
+            const val HALF_TAPS = SincKernel.HALF_TAPS
             private const val CUTOFF = 0.98
-            private const val KAISER_BETA = 8.0
-            private val BESSEL_BETA = bessel0(KAISER_BETA)
-
-            private fun bessel0(x: Double): Double {
-                var sum = 1.0
-                var term = 1.0
-                for (k in 1..30) {
-                    term *= (x / (2 * k)).pow(2)
-                    sum += term
-                }
-                return sum
-            }
         }
     }
 

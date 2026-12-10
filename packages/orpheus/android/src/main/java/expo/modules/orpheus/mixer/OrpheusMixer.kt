@@ -343,7 +343,7 @@ class OrpheusMixer(context: Context) {
         val lo = maxOf(expected - window, auxBase + HISTORY_FRAMES)
         val hi = expected + window
         if (hi > auxEnd) {
-            return if (aux.ring.isFull || aux.stopped) {
+            return if (aux.ring.isFull || aux.ended) {
                 AlignResult.Failed("aux_out_of_range", mapOf("mixer.expected" to expected, "mixer.aux_end" to auxEnd))
             } else {
                 AlignResult.NotReady
@@ -443,7 +443,7 @@ class OrpheusMixer(context: Context) {
             t.stretcher = TimeStretch(aux.out.channels, t.sampleRate).also {
                 it.setTarget(t.request.outRate, rampFrames)
                 // 延迟要先用开头一段输入算好；缓冲不够就等混的时候再来
-                if (it.prime(aux.ring, aux.stopped)) aux.recordSegment(aux.out.mixedFrames, it.takeConsumed())
+                if (it.prime(aux.ring, aux.ended)) aux.recordSegment(aux.out.mixedFrames, it.takeConsumed())
             }
         }
         NativeLog.info(
@@ -558,12 +558,16 @@ class OrpheusMixer(context: Context) {
                 logBypass(role, config, formatBypass)
                 return sharedProvider().getAudioOutput(config)
             }
-            // 参数和当前输出组不一样（比如下一首采样率不同），或者当前组已经 stop：另开一组。
-            // 旧组里如果还有上一首在淡出，两组同时出声，下一首照样能淡入
-            val out = current?.takeIf { it.accepts(config) } ?: createOutput(config).also { current = it }
-            val deck = Deck(role, out, MAIN_RING_FRAMES)
             val t = transition
-            if (t != null && t.phase == Phase.SPLICED && !t.incomingClosed) {
+            val joining = t != null && t.phase == Phase.SPLICED && !t.incomingClosed
+            // 过渡里的下一首采样率不同：重采样进上一首所在的组，两首在同一个 AudioTrack 里逐帧对齐、共用限幅。
+            // 其他情况参数和当前输出组不一样，或者当前组已经 stop：另开一组
+            val mixTarget = if (joining) t!!.outgoing?.out ?: current else null
+            val out = current?.takeIf { it.accepts(config) }
+                ?: mixTarget?.takeIf { it.acceptsResampled(config) }?.also { logResampled(role, config, it) }
+                ?: createOutput(config).also { current = it }
+            val deck = Deck(role, out, MAIN_RING_FRAMES, config)
+            if (t != null && joining) {
                 // 接上之后主播放器出来的第一个 deck 就是下一首
                 t.incomingClosed = true
                 t.incoming = deck
@@ -585,23 +589,58 @@ class OrpheusMixer(context: Context) {
         val reason = when {
             formatBypass != null -> formatBypass
             t == null || t.phase != Phase.ARMED || target == null -> "no_transition"
-            !target.accepts(config) -> "config_mismatch"
+            !target.acceptsResampled(config) -> "config_mismatch"
             else -> null
         }
         if (reason == null && target != null) {
-            val deck = Deck(DeckRole.AUX, target, usToFrames(AUX_RING_US, config.sampleRate).toInt())
+            if (!target.accepts(config)) logResampled(DeckRole.AUX, config, target)
+            val deck = Deck(DeckRole.AUX, target, usToFrames(AUX_RING_US, target.rate).toInt(), config)
             deck.mode = DeckMode.ARMED
             target.decks.add(deck)
             return deck
         }
         // 丢弃数据的 deck 不出声，挂在一个不出声的占位组上
         val placeholder = target ?: current ?: createOutput(config).also { current = it }
-        val deck = Deck(DeckRole.AUX, placeholder, 1)
+        val deck = Deck(DeckRole.AUX, placeholder, 1, config)
         deck.mode = DeckMode.DONE
         placeholder.decks.add(deck)
         logBypass(DeckRole.AUX, config, reason ?: "no_output")
         if (t != null && t.phase == Phase.ARMED) abortTransition(t, reason ?: "no_output")
         return deck
+    }
+
+    private fun logResampled(role: DeckRole, config: AudioOutputProvider.OutputConfig, out: Output) {
+        NativeLog.info(
+            LogTags.AUDIO,
+            "mixer.deck_resampled",
+            mapOf(
+                "mixer.role" to role.name,
+                "audio.sample_rate" to config.sampleRate,
+                "mixer.output_rate" to out.rate,
+            ),
+        )
+    }
+
+    /**
+     * 重采样进别的组的 deck 已经一个人在放了，sink 又 flush（seek 等）：换一个按它自己采样率的真实输出，
+     * 回到直通。flush 本来就会清空 AudioTrack，这时换输出听不出区别。
+     */
+    private fun moveToNativeOutput(deck: Deck) {
+        val old = deck.out
+        old.decks.remove(deck)
+        outputs.remove(old)
+        old.release()
+        val fresh = createOutput(deck.config)
+        if (current === old || current == null) current = fresh
+        deck.out = fresh
+        deck.resampler = null
+        fresh.decks.add(deck)
+        fresh.updatePlayState()
+        NativeLog.info(
+            LogTags.AUDIO,
+            "mixer.deck_native",
+            mapOf("mixer.role" to deck.role.name, "audio.sample_rate" to deck.config.sampleRate),
+        )
     }
 
     private fun logBypass(role: DeckRole, config: AudioOutputProvider.OutputConfig, reason: String) {
@@ -696,11 +735,15 @@ class OrpheusMixer(context: Context) {
         var mixedFrames = 0L
         var pendingOut: ByteBuffer = EMPTY_BUFFER
         private val mixScratch = FloatArray(MIX_CHUNK_FRAMES * channels)
+        private val midDip = MidDip(channels, rate)
         var pendingWriteException: AudioOutput.WriteException? = null
 
         fun accepts(config: AudioOutputProvider.OutputConfig): Boolean =
+            this.config.sampleRate == config.sampleRate && acceptsResampled(config)
+
+        /** 除了采样率都一样：可以在 deck 入口重采样后混进来 */
+        fun acceptsResampled(config: AudioOutputProvider.OutputConfig): Boolean =
             !stopped &&
-                this.config.sampleRate == config.sampleRate &&
                 this.config.channelMask == config.channelMask &&
                 this.config.audioSessionId == config.audioSessionId &&
                 this.config.audioAttributes == config.audioAttributes
@@ -747,6 +790,7 @@ class OrpheusMixer(context: Context) {
         }
 
         private fun mixChunk(): Boolean {
+            for (deck in decks) deck.refill()
             var limit = MIX_CHUNK_FRAMES
             val t = transition
             if (t != null) {
@@ -779,7 +823,7 @@ class OrpheusMixer(context: Context) {
                 // 时间拉伸的上一首：缓冲里的帧能出多少输出帧
                 val stretcher = t?.stretcher
                 val available = if (stretcher != null && deck === t.outgoing && deck.mode == DeckMode.OUTGOING) {
-                    stretcher.available(deck.ring, deck.stopped, MIX_CHUNK_FRAMES)
+                    stretcher.available(deck.ring, deck.ended, MIX_CHUNK_FRAMES)
                 } else {
                     deck.ring.size
                 }
@@ -801,6 +845,9 @@ class OrpheusMixer(context: Context) {
             var pow0 = 0f
             var pow1 = 0f
             var mixedDecks = 0
+            // 这一块结束时上一首和下一首的增益，两首都在响时压一点中频
+            var outGain = 0f
+            var inGain = 0f
             for (deck in decks) {
                 val isIncoming = t != null && deck === t.incoming && deck.mode == DeckMode.ACTIVE &&
                     !isWaiting(deck, t) && deck !== trimming && deck.started
@@ -823,6 +870,7 @@ class OrpheusMixer(context: Context) {
                             if (deck.fadeInPos >= deck.fadeInFrames) deck.fadeInFrames = 0
                         }
                         val (l0, l1) = incomingLowGains(deck, t, take)
+                        if (isIncoming) inGain = g1
                         deck.ring.readAdd(mix, take, g0, g1, deck.history, deck.bass, l0, l1)
                         pow0 += g0 * g0
                         pow1 += g1 * g1
@@ -855,13 +903,14 @@ class OrpheusMixer(context: Context) {
                         val stretcher = t.stretcher
                         val take = if (stretcher != null) stretchOutgoing(stretcher, deck, frames) else minOf(frames, deck.ring.size)
                         if (take == 0) {
-                            if (if (stretcher != null) stretcher.drained(deck.ring.size, deck.stopped) else deck.stopped) outgoingDone = true
+                            if (if (stretcher != null) stretcher.drained(deck.ring.size, deck.ended) else deck.ended) outgoingDone = true
                             continue
                         }
                         val k0 = t.outgoingPos
                         val k1 = k0 + take
                         val g0 = deck.gain * t.outgoingGain(k0) * t.spliceInGain(k0)
                         val g1 = deck.gain * t.outgoingGain(k1) * t.spliceInGain(k1)
+                        outGain = g1
                         if (t.bassSwapFrames >= 0 && deck.bass == null) deck.bass = BassFilter(channels, rate)
                         deck.bass?.setCutoff(t.outgoingCutoffHz(k0 + take / 2))
                         if (stretcher != null) {
@@ -874,13 +923,14 @@ class OrpheusMixer(context: Context) {
                         pow1 += g1 * g1
                         mixedDecks++
                         t.outgoingPos = k1
-                        val drained = if (stretcher != null) stretcher.drained(deck.ring.size, deck.stopped) else deck.stopped && deck.ring.size == 0
+                        val drained = if (stretcher != null) stretcher.drained(deck.ring.size, deck.ended) else deck.ended && deck.ring.size == 0
                         if (t.outgoingGain(k1) <= 0f || drained) outgoingDone = true
                     }
 
                     DeckMode.ARMED, DeckMode.DONE -> Unit
                 }
             }
+            midDip.process(mix, frames, MID_DIP_DB * minOf(1f, minOf(outGain, inGain) / EQUAL_POWER_GAIN))
             if (mixedDecks > 1 || limiterGain < 1f) {
                 if (mixedDecks > 1) {
                     val n0 = 1f / sqrt(maxOf(1f, pow0))
@@ -911,7 +961,7 @@ class OrpheusMixer(context: Context) {
          * 最多出 [maxFrames] 帧到 [stretchScratch]，返回实际出了多少帧。消耗掉的输入从缓冲里取走。
          */
         private fun stretchOutgoing(stretcher: TimeStretch, deck: Deck, maxFrames: Int): Int {
-            val n = stretcher.read(deck.ring, deck.stopped, stretchScratch, maxFrames)
+            val n = stretcher.read(deck.ring, deck.ended, stretchScratch, maxFrames)
             val consumed = stretcher.takeConsumed()
             if (consumed > 0) deck.recordSegment(mixedFrames, consumed)
             return n
@@ -1004,7 +1054,7 @@ class OrpheusMixer(context: Context) {
             if (stopped || pendingOut.hasRemaining()) return
             val mixed = decks.filter { it.isMixed }
             if (mixed.isEmpty() || decks.any { it.mode == DeckMode.HELD || it.mode == DeckMode.ARMED }) return
-            if (mixed.any { !it.stopped || it.ring.size > 0 }) return
+            if (mixed.any { !it.ended || it.ring.size > 0 }) return
             stopped = true
             real.stop()
         }
@@ -1182,13 +1232,23 @@ class OrpheusMixer(context: Context) {
     /** 一路 sink 的虚拟输出 */
     private inner class Deck(
         val role: DeckRole,
-        /** 这个 deck 混进哪个输出组，采样率和声道跟它一致 */
-        val out: Output,
+        /** 这个 deck 混进哪个输出组，声道跟它一致；采样率不同时在入口重采样到组的采样率 */
+        var out: Output,
         ringFrames: Int,
+        /** sink 要的输出参数 */
+        val config: AudioOutputProvider.OutputConfig,
     ) : AudioOutput, MediaTimedOutput {
-        val rate = out.rate
+        /** 缓冲、帧号都按输出组的采样率 */
+        val rate: Int get() = out.rate
         private val channels = out.channels
         val ring = FloatRing(ringFrames, channels)
+
+        /** sink 的采样率和输出组不同时，写进来的数据先过它 */
+        var resampler: StreamResampler? =
+            if (config.sampleRate != out.rate) StreamResampler(channels, config.sampleRate, out.rate) else null
+
+        /** sink 已经 stop，而且写进来的数据都已经进了缓冲 */
+        val ended: Boolean get() = stopped && resampler?.hasPending != true
         var mode = DeckMode.ACTIVE
         var playing = false
         var stopped = false
@@ -1319,7 +1379,14 @@ class OrpheusMixer(context: Context) {
         override fun onWriteMediaTime(mediaTimeUs: Long, speed: Float) {
             synchronized(lock) {
                 if (released) return
-                val frame = consumedFrames + ring.size
+                val r = resampler
+                val frame = if (r != null) {
+                    // 同一首歌从哪开始都落在同一组采样点上，两个播放器的 deck 才能逐帧对齐
+                    if (r.inputFrames == 0L) r.alignToMedia(mediaTimeUs)
+                    r.outputFrameOf(r.inputFrames).roundToLong()
+                } else {
+                    consumedFrames + ring.size
+                }
                 val last = timeAnchors.lastOrNull()
                 if (last != null && last.speed == speed) {
                     // 和上一个锚点推算出来的一致（差不到一帧）就不用记，只有不连续或变速时才加新锚点
@@ -1354,6 +1421,11 @@ class OrpheusMixer(context: Context) {
 
         fun forEachListener(action: (AudioOutput.Listener) -> Unit) = listeners.forEach(action)
 
+        /** 重采样器里还有没进缓冲的输出时补进去（缓冲被混掉一部分之后） */
+        fun refill() {
+            resampler?.render(ring)
+        }
+
         fun notifyReleased() = listeners.forEach { it.onReleased() }
 
         override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
@@ -1363,7 +1435,7 @@ class OrpheusMixer(context: Context) {
                     throw it
                 }
                 if (mode == DeckMode.DONE) {
-                    consumedFrames += buffer.remaining() / (channels * BYTES_PER_FLOAT)
+                    consumedFrames += buffer.remaining().toLong() / (channels * BYTES_PER_FLOAT) * rate / config.sampleRate
                     buffer.position(buffer.limit())
                     return true
                 }
@@ -1372,7 +1444,13 @@ class OrpheusMixer(context: Context) {
                 out.pump()
                 while (buffer.hasRemaining()) {
                     val before = buffer.remaining()
-                    ring.write(buffer)
+                    val r = resampler
+                    if (r != null) {
+                        r.write(buffer)
+                        r.render(ring)
+                    } else {
+                        ring.write(buffer)
+                    }
                     out.pump()
                     if (buffer.remaining() == before || ring.isFull) break
                 }
@@ -1400,9 +1478,20 @@ class OrpheusMixer(context: Context) {
                         // 在这一段里，deck 帧和真实输出帧是一一对应的，直接平移真实输出的时间，保留它的平滑
                         realUs - deckFramesToUs(segment.mixStart - segment.deckStart)
                     // 缓冲空了说明后面的帧都已经混掉或者丢弃了，算作放完
-                    else -> deckFramesToUs(if (ring.size == 0) consumedFrames else segment.deckStart + segment.length)
+                    ring.size == 0 -> maxOf(deckFramesToUs(consumedFrames), endedInputUs())
+                    else -> deckFramesToUs(segment.deckStart + segment.length)
                 }
             }
+        }
+
+        /**
+         * 重采样时输出帧数按采样点取整，可能比输入少算一点时间；输入已经全部放完时按输入的时长报，
+         * 否则 sink 会以为还有一帧没播
+         */
+        private fun endedInputUs(): Long {
+            val r = resampler ?: return 0
+            if (!ended) return 0
+            return (r.inputFrames * C.MICROS_PER_SECOND + config.sampleRate - 1) / config.sampleRate
         }
 
         // 向上取整：sink 判断“是否还有没播完的数据”时会把这个时间再换回帧数，向下取整会少一帧，永远播不完
@@ -1433,6 +1522,10 @@ class OrpheusMixer(context: Context) {
             synchronized(lock) {
                 if (released) return
                 stopped = true
+                resampler?.let {
+                    it.end()
+                    it.render(ring)
+                }
                 out.pump()
             }
         }
@@ -1446,7 +1539,11 @@ class OrpheusMixer(context: Context) {
                 consumedFrames = 0
                 stopped = false
                 started = false
-                if (out.decks.size == 1) out.flush()
+                resampler?.reset()
+                if (out.decks.size == 1) {
+                    // 一个人放的时候 seek 是天然的断点：重采样进来的 deck 借这个机会回到原采样率直通
+                    if (resampler != null && transition == null) moveToNativeOutput(this) else out.flush()
+                }
             }
         }
 
@@ -1475,10 +1572,10 @@ class OrpheusMixer(context: Context) {
             out.real.audioSessionId
         }
 
-        override fun getSampleRate() = rate
+        override fun getSampleRate() = config.sampleRate
 
         override fun getBufferSizeInFrames(): Long = synchronized(lock) {
-            out.real.bufferSizeInFrames + MAIN_RING_FRAMES
+            (out.real.bufferSizeInFrames + MAIN_RING_FRAMES) * config.sampleRate / rate
         }
 
         override fun getPlaybackParameters(): PlaybackParameters = PlaybackParameters.DEFAULT
@@ -1657,6 +1754,15 @@ class OrpheusMixer(context: Context) {
         /** 主 deck 越过切点多久辅助 deck 还没准备好就放弃 */
         const val SPLICE_DEADLINE_US = 800_000L
 
+        /**
+         * 两首叠在一起时中频最多压多少 dB（两首一样响时压满，叠得越少压得越少）。
+         * 两首的人声、主旋律都挤在中频，压一点能少打架；和低音互换一起用
+         */
+        const val MID_DIP_DB = 3f
+
+        /** 等功率交叉的中点，两首增益都是 √½ */
+        const val EQUAL_POWER_GAIN = 0.70710677f
+
         /** 切点处交叉的长度（48 kHz 下 10 ms） */
         const val SPLICE_RAMP_FRAMES = 480
 
@@ -1712,6 +1818,9 @@ internal class FloatRing(private val capacityFrames: Int, private val channels: 
 
     val isFull: Boolean get() = size >= capacityFrames
 
+    /** 还能写进多少帧 */
+    val space: Int get() = capacityFrames - size
+
     fun clear() {
         readFrame = 0
         size = 0
@@ -1733,6 +1842,19 @@ internal class FloatRing(private val capacityFrames: Int, private val channels: 
         }
         size += frames
         buffer.position(buffer.position() + frames * frameBytes)
+    }
+
+    /** 收下 [src] 开头 [frames] 帧（交错），调用方保证放得下 */
+    fun writeFrames(src: FloatArray, frames: Int) {
+        var writeFrame = (readFrame + size) % capacityFrames
+        var done = 0
+        while (done < frames) {
+            val run = minOf(frames - done, capacityFrames - writeFrame)
+            System.arraycopy(src, done * channels, data, writeFrame * channels, run * channels)
+            writeFrame = (writeFrame + run) % capacityFrames
+            done += run
+        }
+        size += frames
     }
 
     /** 读指针之后第 [offset] 帧第 [channel] 声道的值 */
@@ -1866,6 +1988,63 @@ internal fun addFrames(
  * 直接型按块跳系数会在状态里留下不连续，听起来是一串细碎的毛刺；SVF 的状态就是积分器里的电压/电流，
  * 换系数不会突变。截止频率也不按块跳，而是逐采样平滑地追到 [setCutoff] 设的目标。
  */
+/**
+ * 混好的一块上的中频峰值 EQ（RBJ peaking，[CENTER_HZ]，Q [Q]），压的深度每块更新一次。
+ * 深度为 0 时直接跳过；从 0 开始压时清掉状态，避免带进上次的残留。
+ */
+internal class MidDip(private val channels: Int, private val sampleRate: Int) {
+    private val z1 = DoubleArray(channels)
+    private val z2 = DoubleArray(channels)
+    private var active = false
+    private var b0 = 1.0
+    private var b1 = 0.0
+    private var b2 = 0.0
+    private var a1 = 0.0
+    private var a2 = 0.0
+
+    /** 把 [buf] 开头 [frames] 帧（交错）按 [depthDb] dB 的凹陷滤一遍 */
+    fun process(buf: FloatArray, frames: Int, depthDb: Float) {
+        if (depthDb <= 0f) {
+            if (!active) return
+            // 深度回到 0 的这一块还要滤：峰值 EQ 增益为 0 时传递函数是 1，状态自然衰减掉，不会有台阶
+            active = false
+        } else if (!active) {
+            active = true
+            z1.fill(0.0)
+            z2.fill(0.0)
+        }
+        coefficients(maxOf(0f, depthDb).toDouble())
+        var i = 0
+        for (f in 0 until frames) {
+            for (c in 0 until channels) {
+                val x = buf[i].toDouble()
+                val y = b0 * x + z1[c]
+                z1[c] = b1 * x - a1 * y + z2[c]
+                z2[c] = b2 * x - a2 * y
+                buf[i++] = y.toFloat()
+            }
+        }
+    }
+
+    private fun coefficients(depthDb: Double) {
+        val a = Math.pow(10.0, -depthDb / 40)
+        val w0 = 2 * PI * CENTER_HZ / sampleRate
+        val alpha = sin(w0) / (2 * Q)
+        val cosW = cos(w0)
+        val a0 = 1 + alpha / a
+        b0 = (1 + alpha * a) / a0
+        b1 = -2 * cosW / a0
+        b2 = (1 - alpha * a) / a0
+        a1 = b1
+        a2 = (1 - alpha / a) / a0
+    }
+
+    private companion object {
+        const val CENTER_HZ = 1200.0
+        const val Q = 0.6
+    }
+}
+
 internal class BassFilter(channels: Int, private val sampleRate: Int) {
     private val ic1 = FloatArray(channels)
     private val ic2 = FloatArray(channels)
