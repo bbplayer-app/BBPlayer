@@ -165,22 +165,30 @@ export interface TransitionPlan {
 	mode: TransitionMode
 	/** analyzed：按分析结果安排；fallback：分析没完成，按默认时长 */
 	source: string
-	/** 没做成对拍混音的原因（tempo_diff、low_confidence、no_drums、user 等），做成了为 null */
+	/** 没做成对拍混音的原因（tempo_diff、low_confidence、mix_meter_clash、user 等），做成了为 null */
 	beatSkip: string | null
 	/** 上一首开始淡出/切换的时间（上一首的媒体时间，毫秒） */
 	cutMs: number
+	/**
+	 * 切点之后上一首保持多久再淡出。对拍混音（beat_mix）时是上一首的媒体时间，
+	 * 上一首变速时实际听到的时长要按 auxSpeed 换算；其他模式就是实际时长
+	 */
 	outHoldMs: number
+	/** 淡出时长（实际听到的时长） */
 	outFadeMs: number
-	/** 下一首在 cutMs 之后多久开始淡入 */
+	/** 下一首在 cutMs 之后多久开始淡入，时间基准同 outHoldMs */
 	inOffsetMs: number
+	/** 淡入时长（实际听到的时长） */
 	inFadeMs: number
 	/** 下一首从哪里开始放（下一首的媒体时间） */
 	inStartMs: number
-	/** 对拍混音时换低音的时间（上一首的媒体时间） */
+	/** 对拍混音时换低音的时间（切点之后多久，时间基准同 outHoldMs） */
 	bassSwapMs: number | null
 	mixBeats: number | null
 	/** 对拍混音时上一首的变速倍率 */
 	auxSpeed: number | null
+	/** 上一首变速时倍率从 1 线性变到 auxSpeed 用的时长（实际时长），不变速时为 null */
+	auxRampMs: number | null
 	tempoDiffPct: number | null
 	tailGrid: string | null
 	headGrid: string | null
@@ -188,6 +196,8 @@ export interface TransitionPlan {
 	halved: string | null
 	/** 对拍方案的代价，各候选里选最小 */
 	cost: number | null
+	/** 对拍交接里两首人声叠在一起的程度（0–1），没有人声数据时为 null */
+	vocalClash: number | null
 	/** 回声收尾的回声间隔（上一首的一拍或两拍），不是回声收尾时为 null */
 	echoDelayMs: number | null
 	/** 想回声收尾但没做的原因：vocal、no_vocal_data、long_fade、fade_in、no_end、outside_valid、too_early */
@@ -196,6 +206,10 @@ export interface TransitionPlan {
 	echoVocal: number | null
 	/** 为了避开人声，回声点比渐弱前最后一个小节提前了多久 */
 	echoBackMs: number | null
+	/** 淡出后切换时用滤波冲刷：下一首进来前 washBeforeMs 起上一首先收低音再收中频，进来后 washAfterMs 收完 */
+	wash: boolean
+	washBeforeMs: number | null
+	washAfterMs: number | null
 }
 
 /** 响度包络：第 i 个点对应 startMs + i * stepMs，单位 dB */
@@ -208,10 +222,15 @@ export interface TransitionEnvelope {
 export interface TransitionBeats {
 	firstBeatMs: number
 	periodMs: number
+	bpm: number
 	count: number
 	/** 某个小节首拍的时间，不可信时为 null */
 	downbeatMs: number | null
+	/** 一小节几拍，小节不可信时为 null */
+	barBeats: number | null
 	confidence: number
+	/** 是按一半速度的网格（对拍时当成认成了两倍速） */
+	halved: boolean
 }
 
 export interface TransitionInfo {

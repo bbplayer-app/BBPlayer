@@ -10,7 +10,10 @@ import { View } from 'react-native'
 import { Text } from 'react-native-paper'
 
 import type { TransitionDeckColors } from '@/features/player/components/main/transitionDeckTheme'
-import { transitionEndMs } from '@/features/player/utils/transition'
+import {
+	outgoingWallMs,
+	transitionTimes,
+} from '@/features/player/utils/transition'
 
 /**
  * 混音波形的三档密度：卡片矮的时候换更简洁的表达，而不是把图表裁掉。
@@ -113,52 +116,65 @@ const PAD_AFTER_MS = 4000
 /** 纵轴范围（dB） */
 const FLOOR_DB = -50
 
+function lastSoundMs(plan: TransitionPlan) {
+	const times = transitionTimes(plan)
+
+	return Math.max(times.outEnd, times.inOffset + Math.max(plan.inFadeMs, 1500))
+}
+
 function chartRange(plan: TransitionPlan): [number, number] {
-	const transitionLength = transitionEndMs(plan) - plan.cutMs
-
-	const lastSound = Math.max(
-		transitionLength,
-		plan.inOffsetMs + Math.max(plan.inFadeMs, 1500),
-	)
-
-	return [-PAD_BEFORE_MS, lastSound + PAD_AFTER_MS]
+	return [-PAD_BEFORE_MS, lastSoundMs(plan) + PAD_AFTER_MS]
 }
 
 /** 混音波形把镜头拉近到过渡附近，前后留白比调试图少 */
 function mixRange(plan: TransitionPlan): [number, number] {
-	const transitionLength = transitionEndMs(plan) - plan.cutMs
-
-	const lastSound = Math.max(
-		transitionLength,
-		plan.inOffsetMs + Math.max(plan.inFadeMs, 1500),
-	)
+	const lastSound = lastSoundMs(plan)
 
 	return [-Math.min(5000, Math.max(3200, lastSound * 0.6)), lastSound + 2600]
 }
 
-/** 上一首的媒体时间换算到图上时间（0 是切点） */
+/** 上一首的媒体时间换算到图上时间（0 是切点，之后按实际听到的时长） */
 function outgoingChartTime(plan: TransitionPlan, mediaMs: number) {
-	const speed = plan.auxSpeed ?? 1
+	const offset = mediaMs - plan.cutMs
 
-	return mediaMs <= plan.cutMs
-		? mediaMs - plan.cutMs
-		: (mediaMs - plan.cutMs) / speed
+	return offset <= 0 ? offset : outgoingWallMs(plan, offset)
 }
 
+/** 下一首的媒体时间换算到图上时间：inStartMs 落在下一首进来的那一刻 */
+function incomingChartTime(plan: TransitionPlan, mediaMs: number) {
+	return transitionTimes(plan).inOffset + (mediaMs - plan.inStartMs)
+}
+
+/** 冲刷收完后上一首整体关掉的时长，和原生 WASH_CLOSE_FRAMES 一致 */
+const WASH_CLOSE_MS = 30
+
 function outgoingGain(plan: TransitionPlan, t: number) {
-	if (t < plan.outHoldMs) return 1
+	const times = transitionTimes(plan)
+	let g: number
 
-	if (plan.outFadeMs <= 0) return 0
-	const x = (t - plan.outHoldMs) / plan.outFadeMs
+	if (t < times.holdEnd) {
+		g = 1
+	} else if (plan.outFadeMs <= 0) {
+		g = 0
+	} else {
+		const x = (t - times.holdEnd) / plan.outFadeMs
+		g = x >= 1 ? 0 : Math.cos((x * Math.PI) / 2)
+	}
 
-	return x >= 1 ? 0 : Math.cos((x * Math.PI) / 2)
+	if (times.washEnd !== null && t > times.washEnd) {
+		g *= Math.max(0, 1 - (t - times.washEnd) / WASH_CLOSE_MS)
+	}
+
+	return g
 }
 
 function incomingGain(plan: TransitionPlan, t: number) {
-	if (t < plan.inOffsetMs) return 0
+	const { inOffset } = transitionTimes(plan)
+
+	if (t < inOffset) return 0
 
 	if (plan.inFadeMs <= 0) return 1
-	const x = (t - plan.inOffsetMs) / plan.inFadeMs
+	const x = (t - inOffset) / plan.inFadeMs
 
 	return x >= 1 ? 1 : Math.sin((x * Math.PI) / 2)
 }
@@ -166,14 +182,23 @@ function incomingGain(plan: TransitionPlan, t: number) {
 /** 回声返回的增益；不是回声收尾时为 null */
 function echoWetGain(plan: TransitionPlan, t: number) {
 	if (plan.mode !== 'echo_out' || !plan.echoDelayMs) return null
+	const times = transitionTimes(plan)
 
-	if (t < plan.outHoldMs) return 1
+	let g: number
 
-	const f = t - plan.outHoldMs
+	if (t < times.holdEnd) {
+		g = 1
+	} else {
+		const f = t - times.holdEnd
+		g = f >= plan.outFadeMs ? 0 : Math.cos((f / plan.outFadeMs) * (Math.PI / 2))
+	}
 
-	if (f >= plan.outFadeMs) return 0
+	// 下一首进来得很急时，回声在下一首进来后一个回声间隔里让开
+	if (plan.inFadeMs * 4 <= plan.echoDelayMs && t > times.inOffset) {
+		g *= Math.max(0, 1 - (t - times.inOffset) / plan.echoDelayMs)
+	}
 
-	return Math.cos((f / plan.outFadeMs) * (Math.PI / 2))
+	return g
 }
 
 /** 回声收尾时上一首的原声：保持结束后的二三十毫秒里很快收掉，只剩回声 */
@@ -181,11 +206,12 @@ function outgoingDryGain(plan: TransitionPlan, t: number) {
 	const echo = echoWetGain(plan, t)
 
 	if (echo === null) return outgoingGain(plan, t)
+	const { holdEnd } = transitionTimes(plan)
 
-	if (t < plan.outHoldMs) return 1
+	if (t < holdEnd) return 1
 
 	const len = Math.max(1, (plan.echoDelayMs ?? 0) / ECHO_DRY_FADE_DIVISOR)
-	const f = t - plan.outHoldMs
+	const f = t - holdEnd
 
 	if (f >= len) return 0
 
@@ -201,9 +227,12 @@ function outgoingAudibleGain(plan: TransitionPlan, t: number) {
 	return Math.min(1, outgoingDryGain(plan, t) + echo * ECHO_WET)
 }
 
-/** 对拍混音里有换低音才走原生三段隔离（BandIsolator） */
-export function bandsIsolated(plan: TransitionPlan) {
-	return plan.mode === 'beat_mix' && plan.bassSwapMs !== null
+/**
+ * 低音交接带有没有内容：对拍混音换低音，或者淡出后切换的冲刷
+ * （上一首先收低音）。其他模式原生也过三段，但低音不单独动。
+ */
+function bandsIsolated(plan: TransitionPlan) {
+	return plan.bassSwapMs !== null || plan.wash
 }
 
 /** [from] 到 [to] 之间 0 到 1 的等功率推子，和原生 TransitionShape.smoothRamp 一致 */
@@ -215,46 +244,58 @@ function smoothRamp(t: number, from: number, to: number) {
 	return Math.sin((Math.PI / 2) * ((t - from) / (to - from)))
 }
 
-/** 上一首的低音增益：换低音那拍前后各 30ms 从 1 降到 0 */
-function outgoingLow(plan: TransitionPlan, t: number) {
-	if (plan.bassSwapMs === null) return 1
-	// 原生给的换低音时间是相对切点的偏移，就是图上的时间
-	const start = plan.bassSwapMs - BASS_SWAP_RAMP_MS / 2
+/** 换低音那拍前后各 30ms 从 0 推到 1 */
+function bassSwapRamp(swap: number | null, t: number) {
+	if (swap === null) return 0
+	const start = swap - BASS_SWAP_RAMP_MS / 2
 
-	if (t <= start) return 1
+	if (t <= start) return 0
 
-	if (t >= start + BASS_SWAP_RAMP_MS) return 0
+	if (t >= start + BASS_SWAP_RAMP_MS) return 1
 
-	return 1 - (t - start) / BASS_SWAP_RAMP_MS
+	return (t - start) / BASS_SWAP_RAMP_MS
 }
 
 /**
- * 三段隔离下每个 deck 的低 / 中 / 高增益（已乘上整体淡入淡出）。
+ * 每个 deck 的低 / 中 / 高增益（已乘上整体淡入淡出），和原生 TransitionShape 一致。
  *
- * 原生里下一首高频一进来就在，中频推到换低音才满，低音等换低音那拍才放；
- * 上一首反过来：低音先交出去，中频在淡出前半段收掉，高频跟着整体淡出走到最后。
+ * 上一首：低音在换低音那拍交出去；中频从换低音（没有就从开始淡出）起，
+ * 在剩下时长的前 60% 收掉；冲刷时低音、中频再按冲刷时间先后收掉。
+ * 下一首只在有换低音时分段：高频一进来就在，中频推到换低音才满，低音等那一拍。
  */
 function bandLevels(plan: TransitionPlan, side: 'out' | 'in') {
-	const master =
-		side === 'out'
-			? (t: number) => outgoingGain(plan, t)
-			: (t: number) => incomingGain(plan, t)
+	const times = transitionTimes(plan)
+	const swap = times.bassSwap
+	const swapStart = swap === null ? null : swap - BASS_SWAP_RAMP_MS / 2
+	const swapEnd = swap === null ? null : swap + BASS_SWAP_RAMP_MS / 2
+	const end = times.holdEnd + plan.outFadeMs
+	const midFrom = swapEnd ?? times.holdEnd
+	const midOutDone = midFrom + Math.max(1, (end - midFrom) * OUT_MID_SHARE)
 
-	const swap = plan.bassSwapMs ?? 0
+	if (side === 'in') {
+		return (t: number): [number, number, number] => {
+			const m = incomingGain(plan, t)
 
-	const swapStart = swap - BASS_SWAP_RAMP_MS / 2
-	const swapEnd = swap + BASS_SWAP_RAMP_MS / 2
-	const end = plan.outHoldMs + plan.outFadeMs
-	const midOutDone = swapEnd + Math.max(1, (end - swapEnd) * OUT_MID_SHARE)
+			if (swapStart === null) return [m, m, m]
+
+			return [
+				m * bassSwapRamp(swap, t),
+				m * smoothRamp(t, times.inOffset, swapStart),
+				m,
+			]
+		}
+	}
 
 	return (t: number): [number, number, number] => {
-		const m = master(t)
-		const low = side === 'out' ? outgoingLow(plan, t) : 1 - outgoingLow(plan, t)
+		const m = outgoingGain(plan, t)
+		let low = 1 - bassSwapRamp(swap, t)
+		let mid = 1 - smoothRamp(t, midFrom, midOutDone)
 
-		const mid =
-			side === 'out'
-				? 1 - smoothRamp(t, swapEnd, midOutDone)
-				: smoothRamp(t, plan.inOffsetMs, swapStart)
+		if (times.washStart !== null && times.washEnd !== null) {
+			const len = times.washEnd - times.washStart
+			low *= 1 - smoothRamp(t, times.washStart, times.washStart + len * 0.4)
+			mid *= 1 - smoothRamp(t, times.washStart + len * 0.2, times.washEnd)
+		}
 
 		return [m * low, m * mid, m]
 	}
@@ -385,10 +426,12 @@ export function TransitionMixWave({
 		const inBands = bandLevels(plan, 'in')
 		const stripY = (g: number) => stripHeight - 1.5 - g * (stripHeight - 3)
 
+		const times = transitionTimes(plan)
+
 		// 上一首淡出结束后就没声音了，波形不再往右画
 		const tailRange: [number, number] = [
 			range[0],
-			Math.min(range[1], transitionEndMs(plan) - plan.cutMs),
+			Math.min(range[1], times.outEnd),
 		]
 
 		return {
@@ -407,7 +450,7 @@ export function TransitionMixWave({
 			bottomBars: layout.showLanes
 				? mixBars(
 						info.head,
-						(ms) => plan.inOffsetMs + (ms - plan.inStartMs),
+						(ms) => incomingChartTime(plan, ms),
 						laneBottomCenter,
 						plotWidth,
 						range,
@@ -439,7 +482,7 @@ export function TransitionMixWave({
 			lowOut: mixCurvePath(plotWidth, range, (t) => outBands(t)[0], stripY),
 			lowIn: mixCurvePath(plotWidth, range, (t) => inBands(t)[0], stripY),
 			cutX: toX(0),
-			bassSwapX: plan.bassSwapMs !== null ? toX(plan.bassSwapMs) : null,
+			bassSwapX: times.bassSwap !== null ? toX(times.bassSwap) : null,
 		}
 	}, [
 		info.head,
@@ -674,7 +717,7 @@ function incomingLane(
 	info: TransitionInfo,
 ): EnvelopeLane {
 	return {
-		toChart: (ms) => plan.inOffsetMs + (ms - plan.inStartMs),
+		toChart: (ms) => incomingChartTime(plan, ms),
 		gain: (t) => incomingGain(plan, t),
 		envelope: info.head,
 		beats: info.headBeats,
@@ -733,6 +776,7 @@ function beatTicks(lane: EnvelopeLane, range: [number, number]) {
 	const b = lane.beats
 
 	if (!b || b.periodMs <= 0) return []
+	const barBeats = b.barBeats ?? 4
 	const ticks: { t: number; bar: boolean }[] = []
 
 	for (let i = 0; i < b.count; i++) {
@@ -743,7 +787,9 @@ function beatTicks(lane: EnvelopeLane, range: [number, number]) {
 
 		const bar =
 			b.downbeatMs !== null &&
-			((Math.round((ms - b.downbeatMs) / b.periodMs) % 4) + 4) % 4 === 0
+			((Math.round((ms - b.downbeatMs) / b.periodMs) % barBeats) + barBeats) %
+				barBeats ===
+				0
 
 		ticks.push({ t, bar })
 	}
@@ -796,7 +842,8 @@ export function TransitionEnvelopeChart({
 			},
 		)
 
-		const bassSwap = plan.bassSwapMs !== null ? x(plan.bassSwapMs) : null
+		const { bassSwap: swapAt } = transitionTimes(plan)
+		const bassSwap = swapAt !== null ? x(swapAt) : null
 
 		return { x, lanes, bassSwap }
 	}, [width, plan, info, range])

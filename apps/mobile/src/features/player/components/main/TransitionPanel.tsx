@@ -9,7 +9,6 @@ import { ScrollView, StyleSheet, View } from 'react-native'
 import { Icon, Text } from 'react-native-paper'
 
 import {
-	bandsIsolated,
 	ENVELOPE_CHART_HEIGHT,
 	mixWaveHeight,
 	type MixDensity,
@@ -18,11 +17,17 @@ import {
 } from '@/features/player/components/main/TransitionCharts'
 import type { TransitionDeckColors } from '@/features/player/components/main/transitionDeckTheme'
 import {
+	bassSwapBeat,
 	beatSkipLabel,
+	beatsBpm,
 	echoSkipLabel,
 	formatCountdown,
 	formatMediaTime,
 	halvedLabel,
+	outgoingWallMs,
+	transitionOverlapMs,
+	TRANSITION_MODE_LABELS,
+	transitionTimes,
 } from '@/features/player/utils/transition'
 import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
 import { usePlayerQueue } from '@/hooks/queries/orpheus'
@@ -65,10 +70,23 @@ export function productBodyHeight(plan: TransitionPlan, available: number) {
 	return Math.min(available, mixWaveHeight(plan, density) + fixed)
 }
 
-function beatBpm(periodMs: number | undefined) {
-	if (!periodMs || periodMs <= 0) return null
+function roundedBpm(beats: TransitionInfo['tailBeats']) {
+	const bpm = beatsBpm(beats)
 
-	return Math.round(60000 / periodMs)
+	return bpm === null ? null : Math.round(bpm)
+}
+
+function fmtSec(ms: number, digits = 1) {
+	return `${(ms / 1000).toFixed(digits)}s`
+}
+
+/** 低音交接带那一栏的说明 */
+function bandsLabel(plan: TransitionPlan) {
+	if (plan.bassSwapMs !== null) return '两首三段 · 换低音'
+
+	if (plan.wash) return '上一首三段 · 冲刷'
+
+	return '上一首中频先收'
 }
 
 /** 曲目时长：3:35 */
@@ -92,70 +110,95 @@ function chartPlayheadMs(
 	currentTrackId: string | undefined,
 ) {
 	if (currentTrackId && info.toId && currentTrackId === info.toId) {
-		return plan.inOffsetMs + (positionMs - plan.inStartMs)
+		return transitionTimes(plan).inOffset + (positionMs - plan.inStartMs)
 	}
 
 	if (currentTrackId && info.fromId && currentTrackId !== info.fromId) {
 		return null
 	}
 
-	const speed = plan.auxSpeed ?? 1
+	const offset = positionMs - plan.cutMs
 
-	return positionMs <= plan.cutMs
-		? positionMs - plan.cutMs
-		: (positionMs - plan.cutMs) / speed
+	return offset <= 0 ? offset : outgoingWallMs(plan, offset)
 }
 
 function planStats(info: TransitionInfo, plan: TransitionPlan) {
-	const tailBpm = beatBpm(info.tailBeats?.periodMs)
-	const headBpm = beatBpm(info.headBeats?.periodMs)
+	const tailBpm = roundedBpm(info.tailBeats)
+	const headBpm = roundedBpm(info.headBeats)
+	const times = transitionTimes(plan)
+	const swapBeat = bassSwapBeat(plan, info.tailBeats)
 
 	const rows: { label: string; value: string }[] = [
+		{ label: '模式', value: TRANSITION_MODE_LABELS[plan.mode] },
 		{ label: '切点', value: formatMediaTime(plan.cutMs) },
 		{
 			label: '淡出',
-			value: `${(plan.outHoldMs / 1000).toFixed(1)}s + ${(plan.outFadeMs / 1000).toFixed(1)}s`,
+			value: `${fmtSec(times.holdEnd)} 后 · ${fmtSec(plan.outFadeMs)}`,
 		},
 		{
 			label: '进入',
-			value: `${(plan.inOffsetMs / 1000).toFixed(1)}s + ${(plan.inFadeMs / 1000).toFixed(1)}s`,
+			value: `${fmtSec(times.inOffset)} 后 · ${fmtSec(plan.inFadeMs)}`,
+		},
+		{
+			label: '重叠',
+			value: fmtSec(transitionOverlapMs(plan)),
 		},
 		{
 			label: '下一首起点',
 			value: plan.inStartMs >= 1000 ? formatMediaTime(plan.inStartMs) : '开头',
 		},
+	]
+
+	if (plan.mixBeats) {
+		rows.push({ label: '交接拍数', value: `${plan.mixBeats} 拍` })
+	}
+
+	rows.push(
 		{
 			label: '换低音',
 			value:
-				plan.bassSwapMs !== null
-					? `+${(plan.bassSwapMs / 1000).toFixed(2)}s`
+				times.bassSwap !== null
+					? `${swapBeat !== null ? `第 ${swapBeat} 拍 · ` : ''}${fmtSec(times.bassSwap, 2)} 后`
 					: '无',
 		},
-		{
-			label: '隔离',
-			value: bandsIsolated(plan) ? 'LR4 低/中/高' : '未启用',
-		},
-		{
-			label: '回声间隔',
-			value:
-				plan.echoDelayMs !== null
-					? `${(plan.echoDelayMs / 1000).toFixed(2)}s`
-					: '—',
-		},
-		{
-			label: '回声点',
-			value:
-				plan.mode === 'echo_out'
-					? plan.echoBackMs
-						? `退 ${(plan.echoBackMs / 1000).toFixed(1)}s`
-						: '小节末尾'
-					: '—',
-		},
-		{
-			label: '人声概率',
-			value:
-				plan.echoVocal !== null ? `${Math.round(plan.echoVocal * 100)}%` : '—',
-		},
+		{ label: '分频', value: bandsLabel(plan) },
+	)
+
+	if (plan.wash && times.washStart !== null && times.washEnd !== null) {
+		rows.push({
+			label: '冲刷',
+			value: `${fmtSec(times.washStart)} → ${fmtSec(times.washEnd)}`,
+		})
+	}
+
+	if (plan.mode === 'echo_out') {
+		rows.push(
+			{
+				label: '回声间隔',
+				value: plan.echoDelayMs !== null ? fmtSec(plan.echoDelayMs, 2) : '—',
+			},
+			{
+				label: '回声点',
+				value: plan.echoBackMs ? `退 ${fmtSec(plan.echoBackMs)}` : '小节末尾',
+			},
+		)
+	}
+
+	if (plan.echoVocal !== null) {
+		rows.push({
+			label: '回声点人声',
+			value: `${Math.round(plan.echoVocal * 100)}%`,
+		})
+	}
+
+	if (plan.vocalClash !== null) {
+		rows.push({
+			label: '人声重叠',
+			value: `${Math.round(plan.vocalClash * 100)}%`,
+		})
+	}
+
+	rows.push(
 		{
 			label: '半速',
 			value: halvedLabel(plan.halved) ?? '无',
@@ -168,7 +211,7 @@ function planStats(info: TransitionInfo, plan: TransitionPlan) {
 			label: '上一首速度',
 			value:
 				plan.auxSpeed !== null && Math.abs(plan.auxSpeed - 1) > 0.0005
-					? `x${plan.auxSpeed.toFixed(3)}`
+					? `x${plan.auxSpeed.toFixed(3)}${plan.auxRampMs ? ` · ${fmtSec(plan.auxRampMs)} 渐变` : ''}`
 					: '不变',
 		},
 		{
@@ -178,17 +221,30 @@ function planStats(info: TransitionInfo, plan: TransitionPlan) {
 		},
 		{
 			label: '节拍',
-			value: tailBpm && headBpm ? `${tailBpm} / ${headBpm} BPM` : '未分析',
+			value:
+				tailBpm || headBpm
+					? `${tailBpm ?? '—'} / ${headBpm ?? '—'} BPM`
+					: '未分析',
+		},
+		{
+			label: '拍号',
+			value: `${info.tailBeats?.barBeats ?? '—'} / ${info.headBeats?.barBeats ?? '—'} 拍一小节`,
+		},
+		{
+			label: '置信度',
+			value: `${info.tailBeats ? info.tailBeats.confidence.toFixed(2) : '—'} / ${info.headBeats ? info.headBeats.confidence.toFixed(2) : '—'}`,
 		},
 		{
 			label: '网格',
 			value: `${plan.tailGrid ?? '—'} / ${plan.headGrid ?? '—'}`,
 		},
 		{ label: '来源', value: plan.source },
-	]
+	)
 
-	if (plan.beatSkip) {
-		rows.push({ label: '跳过对拍', value: plan.beatSkip })
+	const beatSkip = beatSkipLabel(plan.beatSkip)
+
+	if (beatSkip) {
+		rows.push({ label: '跳过对拍', value: beatSkip })
 	}
 
 	const echoSkip = echoSkipLabel(plan.echoSkip)
@@ -338,13 +394,8 @@ function ProductView({
 	const { data: queue = EMPTY_QUEUE } = usePlayerQueue()
 	const toTrack = queue.find((track) => track.id === info.toId)
 
-	const overlap = Math.max(
-		0,
-		plan.outHoldMs + plan.outFadeMs - Math.max(0, plan.inOffsetMs),
-	)
-
-	// 原生给的换低音时间是相对切点的偏移，不用再减 cutMs
-	const bassSwapOffset = plan.bassSwapMs
+	const overlap = transitionOverlapMs(plan)
+	const swapBeat = bassSwapBeat(plan, info.tailBeats)
 
 	const skip = plan.mode === 'beat_mix' ? null : beatSkipLabel(plan.beatSkip)
 	const density = pickMixDensity(plan, height - productFixedHeight(plan))
@@ -362,7 +413,7 @@ function ProductView({
 			<View style={styles.deckFooter}>
 				<NextTrackRow
 					track={toTrack}
-					bpm={beatBpm(info.headBeats?.periodMs)}
+					bpm={roundedBpm(info.headBeats)}
 					durationSeconds={toTrackDuration}
 					deck={deck}
 				/>
@@ -397,11 +448,13 @@ function ProductView({
 						/>
 					) : (
 						<DeckControl
-							label='换低音'
+							label={plan.wash ? '冲刷' : '换低音'}
 							value={
-								bassSwapOffset !== null
-									? `+${(bassSwapOffset / 1000).toFixed(1)}s`
-									: '不换'
+								plan.wash
+									? '先收低音'
+									: swapBeat !== null
+										? `第 ${swapBeat} 拍`
+										: '不换'
 							}
 							deck={deck}
 						/>

@@ -38,6 +38,11 @@ object TransitionReport {
         "echoSkip" to plan.echoSkip,
         "echoVocal" to plan.echoVocal,
         "echoBackMs" to plan.echoBackMs?.toDouble(),
+        "wash" to plan.wash,
+        "washBeforeMs" to if (plan.wash) TransitionPlanner.WASH_BEFORE_MS.toDouble() else null,
+        "washAfterMs" to if (plan.wash) TransitionPlanner.WASH_AFTER_MS.toDouble() else null,
+        // 上一首变速时倍率从 1 连续变到 auxSpeed 用的时长（实际听到的时间）
+        "auxRampMs" to if (plan.auxSpeed != 1.0) CrossfadeController.TEMPO_RAMP_MS.toDouble() else null,
     )
 
     /** 包络降到 [ENVELOPE_STEP_US] 一个点（按能量平均），{ startMs, stepMs, db[] } */
@@ -72,14 +77,23 @@ object TransitionReport {
         return b.firstBeatUs + s.downbeat * b.periodUs
     }
 
-    fun beats(b: Beats?): Map<String, Any?>? {
-        b ?: return null
+    /**
+     * 节拍网格。[halved] 为 true 时发按一半速度的网格（[TransitionPlanner.Plan.halved]），
+     * 和对拍实际用的一致；小节信息在减半后不可信，不发
+     */
+    fun beats(raw: Beats?, halved: Boolean = false): Map<String, Any?>? {
+        raw ?: return null
+        val b = if (halved) raw.halved() else raw
+        val structure = b.grid.structure?.takeIf { it.downbeatConfidence >= TransitionPlanner.MIN_DOWNBEAT_CONFIDENCE }
         return mapOf(
             "firstBeatMs" to b.firstBeatUs / 1000.0,
             "periodMs" to b.periodUs / 1000,
+            "bpm" to b.bpm,
             "count" to b.count,
             "downbeatMs" to downbeatUs(b)?.let { it / 1000 },
+            "barBeats" to structure?.barBeats,
             "confidence" to b.confidence,
+            "halved" to halved,
         )
     }
 

@@ -1,4 +1,8 @@
-import type { TransitionMode, TransitionPlan } from '@bbplayer/orpheus'
+import type {
+	TransitionBeats,
+	TransitionMode,
+	TransitionPlan,
+} from '@bbplayer/orpheus'
 
 export const TRANSITION_MODE_LABELS: Record<TransitionMode, string> = {
 	beat_mix: '对拍混音',
@@ -14,14 +18,14 @@ const BEAT_SKIP_LABELS = new Map<string, string>([
 	['user', '已改用普通淡化'],
 	['no_beats', '没分析出节拍'],
 	['low_confidence', '节拍不够清楚'],
-	['no_drums', '没找到鼓点'],
 	['tempo_diff', '两首速度差太大'],
 	['mode', '这种过渡方式不对拍'],
-	['key_clash', '两首调性不搭'],
-	['drift', '交接太长会错拍'],
-	['dense', '两段都太满，叠起来会糊'],
-	['late', '来不及准备'],
-	['queue_changed', '下一首变了'],
+	['mix_meter_clash', '两首拍号不同'],
+	['mix_key_clash', '两首调性不搭'],
+	['mix_drift', '交接太长会错拍'],
+	['mix_outside_valid', '交接那段拍子认不准'],
+	['mix_too_early', '交接点太靠前'],
+	['mix_short_in_fade', '下一首进来太急'],
 ])
 
 /** 整个过渡没做的原因 */
@@ -73,9 +77,127 @@ export function halvedLabel(halved: string | null | undefined) {
 	return halved === 'tail' ? '上一首' : '下一首'
 }
 
-/** 过渡结束的时间（上一首的媒体时间） */
-export function transitionEndMs(plan: TransitionPlan) {
-	return plan.cutMs + plan.outHoldMs + plan.outFadeMs
+/** 冲刷收完后上一首再用多久关掉（原生 WASH_CLOSE_FRAMES） */
+const WASH_CLOSE_MS = 30
+
+/**
+ * 上一首在切点之后的媒体时长换成实际听到的时长。
+ * 只有对拍混音会让上一首变速：倍率从 1 线性变到 auxSpeed，用 auxRampMs。
+ */
+export function outgoingWallMs(plan: TransitionPlan, mediaMs: number) {
+	const s = plan.mode === 'beat_mix' ? (plan.auxSpeed ?? 1) : 1
+
+	if (Math.abs(s - 1) < 1e-6 || mediaMs <= 0) return mediaMs
+
+	const r = Math.max(0, plan.auxRampMs ?? 0)
+	const rampMedia = (r * (1 + s)) / 2
+
+	if (r <= 0 || mediaMs >= rampMedia) {
+		return r + (mediaMs - rampMedia) / s
+	}
+
+	// m = t + (s - 1) t² / (2r)，解出 t
+	const a = (s - 1) / (2 * r)
+
+	return (-1 + Math.sqrt(Math.max(0, 1 + 4 * a * mediaMs))) / (2 * a)
+}
+
+/** 实际时长换回上一首的媒体时长，outgoingWallMs 的反函数 */
+export function outgoingMediaMs(plan: TransitionPlan, wallMs: number) {
+	const s = plan.mode === 'beat_mix' ? (plan.auxSpeed ?? 1) : 1
+
+	if (Math.abs(s - 1) < 1e-6 || wallMs <= 0) return wallMs
+
+	const r = Math.max(0, plan.auxRampMs ?? 0)
+
+	if (r <= 0 || wallMs >= r) {
+		return (r * (1 + s)) / 2 + (wallMs - r) * s
+	}
+
+	return wallMs + ((s - 1) * wallMs * wallMs) / (2 * r)
+}
+
+/** 过渡里各个时间点，都是切点之后实际经过的时长（毫秒） */
+export interface TransitionTimes {
+	/** 上一首开始淡出 */
+	holdEnd: number
+	/** 上一首完全消失 */
+	outEnd: number
+	/** 下一首开始进来 */
+	inOffset: number
+	/** 下一首淡入完 */
+	inEnd: number
+	/** 换低音，没有为 null */
+	bassSwap: number | null
+	/** 冲刷开始、结束，没有冲刷为 null */
+	washStart: number | null
+	washEnd: number | null
+}
+
+export function transitionTimes(plan: TransitionPlan): TransitionTimes {
+	const holdEnd = outgoingWallMs(plan, plan.outHoldMs)
+	const inOffset = outgoingWallMs(plan, plan.inOffsetMs)
+
+	const bassSwap =
+		plan.bassSwapMs === null ? null : outgoingWallMs(plan, plan.bassSwapMs)
+
+	let outEnd = holdEnd + plan.outFadeMs
+	let washStart: number | null = null
+	let washEnd: number | null = null
+
+	if (plan.wash) {
+		washStart = Math.max(0, inOffset - (plan.washBeforeMs ?? 0))
+		washEnd = inOffset + (plan.washAfterMs ?? 0)
+		outEnd = Math.min(outEnd, washEnd + WASH_CLOSE_MS)
+	}
+
+	return {
+		holdEnd,
+		outEnd,
+		inOffset,
+		inEnd: inOffset + plan.inFadeMs,
+		bassSwap,
+		washStart,
+		washEnd,
+	}
+}
+
+/** 两首同时在响的时长（实际时长） */
+export function transitionOverlapMs(plan: TransitionPlan) {
+	const t = transitionTimes(plan)
+
+	return Math.max(0, t.outEnd - Math.max(0, t.inOffset))
+}
+
+/** 换低音落在交接的第几拍（从下一首进来那拍数起，第 1 拍） */
+export function bassSwapBeat(
+	plan: TransitionPlan,
+	tailBeats?: TransitionBeats | null,
+) {
+	if (plan.bassSwapMs === null) return null
+	const period = tailBeats?.periodMs
+
+	if (period && period > 0) {
+		return Math.max(
+			1,
+			Math.round((plan.bassSwapMs - plan.inOffsetMs) / period) + 1,
+		)
+	}
+
+	if (plan.mixBeats) return Math.floor(plan.mixBeats / 2) + 1
+
+	return null
+}
+
+/** 节拍网格的 BPM（原生算好的，旧数据用拍长推） */
+export function beatsBpm(beats?: TransitionBeats | null) {
+	if (!beats) return null
+
+	if (beats.bpm > 0) return beats.bpm
+
+	if (beats.periodMs > 0) return 60000 / beats.periodMs
+
+	return null
 }
 
 /**
@@ -84,7 +206,7 @@ export function transitionEndMs(plan: TransitionPlan) {
  */
 export function transitionDetail(
 	plan: TransitionPlan,
-	tailPeriodMs?: number | null,
+	tailBeats?: TransitionBeats | null,
 ) {
 	if (plan.mode === 'echo_out' && plan.echoDelayMs) {
 		const back = plan.echoBackMs
@@ -95,23 +217,17 @@ export function transitionDetail(
 	}
 
 	if (plan.mixBeats && plan.mixBeats > 0) {
-		const swap =
-			plan.bassSwapMs !== null && tailPeriodMs && tailPeriodMs > 0
-				? ` · 第 ${Math.max(
-						1,
-						Math.round(plan.bassSwapMs / tailPeriodMs) + 1,
-					)} 拍换低音`
-				: ''
+		const beat = bassSwapBeat(plan, tailBeats)
+		const swap = beat === null ? '' : ` · 第 ${beat} 拍换低音`
 
 		return `${plan.mixBeats} 拍交接${swap} · LR4 三段`
 	}
 
-	const overlap = Math.max(
-		0,
-		plan.outHoldMs + plan.outFadeMs - Math.max(0, plan.inOffsetMs),
-	)
+	const overlap = transitionOverlapMs(plan)
 
-	return overlap > 0 ? `重叠 ${(overlap / 1000).toFixed(1)}s` : '首尾相接'
+	const base = overlap > 0 ? `重叠 ${(overlap / 1000).toFixed(1)}s` : '首尾相接'
+
+	return plan.wash ? `${base} · 滤波冲刷` : base
 }
 
 export function formatCountdown(ms: number) {

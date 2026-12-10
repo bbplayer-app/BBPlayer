@@ -244,9 +244,11 @@ object TransitionPlanner {
         val headClear = nextBeats != null && nextBeats.confidence >= MIN_BEAT_CONFIDENCE
         if (tailClear && !headClear && echoWhenHeadUnclear) {
             val reason = if (nextBeats == null) "no_beats" else "low_confidence"
-            val tail = if (suspectDoubled(tailBeats!!)) tailBeats.halved() else tailBeats
+            val doubled = suspectDoubled(tailBeats!!)
+            val tail = if (doubled) tailBeats.halved() else tailBeats
             val bar = tail.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats ?: BeatTracker.BAR
-            return echoOut(plan, tail, bar, tailVocal, reason)
+            val echo = echoOut(plan, tail, bar, tailVocal, reason)
+            return if (doubled) echo.copy(halved = "tail") else echo
         }
         if (tailBeats == null || nextBeats == null) return plan.copy(beatSkip = "no_beats")
         if (!tailClear || !headClear) return plan.copy(beatSkip = "low_confidence")

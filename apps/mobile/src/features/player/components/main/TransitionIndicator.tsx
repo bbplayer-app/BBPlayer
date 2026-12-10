@@ -201,7 +201,7 @@ function PanelSubtitle({
 			style={{ color: mutedColor }}
 		>
 			{info.plan && info.phase !== 'skipped'
-				? transitionDetail(info.plan, info.tailBeats?.periodMs)
+				? transitionDetail(info.plan, info.tailBeats)
 				: phaseSubtitle(info)}
 		</Text>
 	)

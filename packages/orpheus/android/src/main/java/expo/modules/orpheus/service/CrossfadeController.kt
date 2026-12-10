@@ -576,8 +576,8 @@ class CrossfadeController(
             val head = toId?.let { analyzer.envelope(it, TransitionAnalyzer.Kind.HEAD) }
             info["tail"] = TransitionReport.envelope(tail)
             info["head"] = TransitionReport.envelope(head)
-            info["tailBeats"] = TransitionReport.beats(tail?.beats)
-            info["headBeats"] = TransitionReport.beats(head?.beats)
+            info["tailBeats"] = TransitionReport.beats(tail?.beats, plan.halved == "tail" || plan.halved == "both")
+            info["headBeats"] = TransitionReport.beats(head?.beats, plan.halved == "head" || plan.halved == "both")
         }
         transitionInfo = info
         onEvent("onTransitionChanged", info)
@@ -617,7 +617,7 @@ class CrossfadeController(
         const val AUTO = "auto"
     }
 
-    private companion object {
+    internal companion object {
         const val POLL_INTERVAL_MS = 250L
 
         /** 离结尾多久开始分析这首的结尾和下一首的开头 */
