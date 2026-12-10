@@ -357,6 +357,8 @@ private fun render(a: Audio, b: Audio, plan: TransitionPlanner.Plan, gainA: Floa
         bassSwapFrames = plan.bassSwapMs?.let { mediaFrames(it) } ?: -1L,
         bassRampFrames = TransitionShape.BASS_SWAP_RAMP_US * rate / 1_000_000L,
         echoDelayFrames = plan.echoDelayMs?.let { msToFrames(it) } ?: 0L,
+        washBeforeFrames = if (plan.wash) msToFrames(TransitionPlanner.WASH_BEFORE_MS) else 0L,
+        washAfterFrames = if (plan.wash) msToFrames(TransitionPlanner.WASH_AFTER_MS) else 0L,
     )
     val echo = if (shape.echoDelayFrames > 0) EchoOut(CHANNELS, rate, shape.echoDelayFrames.toInt()) else null
     val outEnd = shape.holdFrames + shape.fadeFrames
@@ -818,6 +820,7 @@ fun main(args: Array<String>) {
                     "echo_vocal" to plan.echoVocal,
                     "echo_back_ms" to plan.echoBackMs,
                     "vocal_clash" to plan.vocalClash,
+                    "wash" to plan.wash,
                     "head_vocal_max" to headEnv?.vocal?.probs?.maxOrNull(),
                     "tail_vocal_max" to tailEnv?.vocal?.probs?.maxOrNull(),
                     "plan" to linkedMapOf(

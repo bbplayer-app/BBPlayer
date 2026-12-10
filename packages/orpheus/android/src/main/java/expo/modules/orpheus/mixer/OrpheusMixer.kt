@@ -108,6 +108,9 @@ class OrpheusMixer(context: Context) {
         val outRate: Double = 1.0,
         val outRateRampUs: Long = 0,
         val echoDelayUs: Long = 0,
+        /** 滤波冲刷：下一首进来前多久开始、进来后多久收完，都是 0 表示不冲刷 */
+        val washBeforeUs: Long = 0,
+        val washAfterUs: Long = 0,
     )
 
     private enum class DeckMode {
@@ -196,6 +199,8 @@ class OrpheusMixer(context: Context) {
                 bassSwapFrames = if (request.bassSwapUs == C.TIME_UNSET) -1 else usToFrames(request.bassSwapUs, rate),
                 bassRampFrames = usToFrames(TransitionShape.BASS_SWAP_RAMP_US, rate).coerceAtLeast(1),
                 echoDelayFrames = usToFrames(request.echoDelayUs, rate),
+                washBeforeFrames = usToFrames(request.washBeforeUs, rate),
+                washAfterFrames = usToFrames(request.washAfterUs, rate),
             )
             main.history = MonoHistory(HISTORY_FRAMES)
             transition = t
@@ -1055,7 +1060,12 @@ class OrpheusMixer(context: Context) {
         bassSwapFrames: Long,
         bassRampFrames: Long,
         echoDelayFrames: Long,
-    ) : TransitionShape(holdFrames, fadeFrames, inOffsetFrames, inFadeFrames, bassSwapFrames, bassRampFrames, echoDelayFrames) {
+        washBeforeFrames: Long,
+        washAfterFrames: Long,
+    ) : TransitionShape(
+        holdFrames, fadeFrames, inOffsetFrames, inFadeFrames, bassSwapFrames, bassRampFrames, echoDelayFrames,
+        washBeforeFrames, washAfterFrames,
+    ) {
         /** 回声收尾的延迟线，第一次混到时按输出组的声道数建 */
         var echo: EchoOut? = null
 

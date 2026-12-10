@@ -2,7 +2,9 @@ package expo.modules.orpheus.service
 
 import androidx.media3.common.util.UnstableApi
 import kotlin.math.abs
+import kotlin.math.PI
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToLong
@@ -115,6 +117,8 @@ object TransitionPlanner {
         val echoBackMs: Long? = null,
         /** 对拍交接里两首人声同时出现的程度（逐拍人声概率乘积的平均，0～1） */
         val vocalClash: Double? = null,
+        /** [Mode.FADE_THEN_CUT] 用滤波冲刷：上一首还没淡完下一首就进，上一首先变薄再收掉（时长见 [WASH_BEFORE_MS]、[WASH_AFTER_MS]） */
+        val wash: Boolean = false,
     ) {
         /** 上一首从切点到放完一共多长 */
         val outTotalMs: Long get() = outHoldMs + outFadeMs
@@ -183,7 +187,16 @@ object TransitionPlanner {
         return when {
             !tailAbrupt && shape == HeadShape.SHARP -> {
                 val fade = naturalFadeMs.coerceIn(minOverlap, maxFadeMs)
-                base(endMs - fade, 0, fade, fade, MICRO_FADE_MS, Mode.FADE_THEN_CUT)
+                val cut = endMs - fade
+                // 上一首（连同淡出）降到比结尾前响的部分低 WASH_ENTRY_DROP_DB 时下一首就进，
+                // 不再等淡完留一大段空白；上一首在下一首进来前后做滤波冲刷收掉
+                val entry = washEntryMs(tail, cut, fade, endMs)
+                if (entry == null) {
+                    base(cut, 0, fade, fade, MICRO_FADE_MS, Mode.FADE_THEN_CUT)
+                } else {
+                    val washCut = minOf(cut, entry - WASH_BEFORE_MS).coerceAtLeast(0)
+                    base(washCut, cut - washCut, fade, entry - washCut, MICRO_FADE_MS, Mode.FADE_THEN_CUT).copy(wash = true)
+                }
             }
 
             tailAbrupt && shape == HeadShape.SHARP ->
@@ -468,6 +481,7 @@ object TransitionPlanner {
             inOffsetMs = entryMs - cut,
             inFadeMs = inFade,
             mode = Mode.BEAT_MIX,
+            wash = false,
             beats = BeatMatch(0, abs(next.bpm * ratio / tail.bpm - 1) * 100, midMs, (midB / 1000).roundToLong()),
             bassSwapMs = midMs - cut,
             mixBeats = beats,
@@ -479,6 +493,45 @@ object TransitionPlanner {
             cost = totalCost,
             vocalClash = vocalClash,
         )
+    }
+
+    /**
+     * 滤波冲刷时下一首进来的时间（媒体时间 ms）：上一首的响度（已含 [cutMs] 起 [fadeMs] 的等功率淡出，
+     * 平滑 [WASH_SMOOTH_US]）第一次比切点前 [WASH_REFERENCE_US] 里响的部分低 [WASH_ENTRY_DROP_DB] 的地方，
+     * 最早到切点前 [WASH_MAX_EARLY_MS]。找不到（结尾没分析到）时 null，照旧淡完再进
+     */
+    private fun washEntryMs(tail: Envelope, cutMs: Long, fadeMs: Long, endMs: Long): Long? {
+        val n = tail.db.size
+        if (n == 0) return null
+        val cutUs = cutMs * 1000
+        val level = DoubleArray(n) { i ->
+            val t = tail.blockStartUs(i) + tail.blockUs / 2
+            val f = ((t - cutUs).toDouble() / (fadeMs * 1000)).coerceIn(0.0, 1.0)
+            val g = cos(PI / 2 * f)
+            tail.db[i] + 20 * log10(maxOf(g, 1e-6))
+        }
+        val half = (WASH_SMOOTH_US / tail.blockUs / 2).toInt().coerceAtLeast(0)
+        val smooth = DoubleArray(n) { i ->
+            var p = 0.0
+            var c = 0
+            for (j in maxOf(0, i - half)..minOf(n - 1, i + half)) {
+                p += Math.pow(10.0, level[j] / 10)
+                c++
+            }
+            10 * log10(p / c + 1e-12)
+        }
+        val refFrom = cutUs - WASH_REFERENCE_US
+        val ref = (0 until n).filter { tail.blockStartUs(it) in refFrom until cutUs }.map { smooth[it] }.sorted()
+        if (ref.isEmpty()) return null
+        val reference = ref[((ref.size - 1) * WASH_REFERENCE_PERCENTILE).toInt()]
+        val earliestUs = (cutMs - WASH_MAX_EARLY_MS) * 1000
+        for (i in 0 until n) {
+            val t = tail.blockStartUs(i) + tail.blockUs / 2
+            if (t < earliestUs) continue
+            if (t > endMs * 1000) break
+            if (smooth[i] < reference - WASH_ENTRY_DROP_DB) return (t / 1000).coerceAtLeast(WASH_BEFORE_MS)
+        }
+        return null
     }
 
     /** 交接里逐拍两首人声概率乘积的平均；任一边没有数据时 null */
@@ -577,6 +630,7 @@ object TransitionPlanner {
             inOffsetMs = hold + (delayUs * maxOf(1L, Math.round(ECHO_SOLO_US / delayUs)) / 1000).roundToLong(),
             inFadeMs = inFade,
             mode = Mode.ECHO_OUT,
+            wash = false,
             beats = null,
             beatSkip = reason,
             bassSwapMs = null,
@@ -784,6 +838,21 @@ object TransitionPlanner {
 
     /** 回声点最多往前挪多久去躲人声（再往前就丢太多了） */
     private const val ECHO_MAX_BACK_US = 5_000_000.0
+
+    /** 滤波冲刷：下一首进来前多久开始冲刷上一首 */
+    const val WASH_BEFORE_MS = 3000L
+
+    /** 滤波冲刷：下一首进来后多久上一首收完 */
+    const val WASH_AFTER_MS = 2000L
+
+    /** 上一首降到比结尾前响的部分低这么多 dB 时下一首进来（试听 6 dB 比 12 dB 好：12 dB 时上一首已经基本听不见） */
+    private const val WASH_ENTRY_DROP_DB = 6.0
+    private const val WASH_SMOOTH_US = 300_000L
+    private const val WASH_REFERENCE_US = 8_000_000L
+    private const val WASH_REFERENCE_PERCENTILE = 0.8
+
+    /** 结尾本身在渐弱时，下一首最多比原定开始淡出提前这么多进来 */
+    private const val WASH_MAX_EARLY_MS = 4000L
 
     /** 回声点最多往前挪几个小节（再往前就不是"结尾"了，回声后面那段原曲被切掉太多） */
     private const val ECHO_MAX_BACK_BARS = 2

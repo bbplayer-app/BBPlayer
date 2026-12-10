@@ -34,24 +34,36 @@ internal open class TransitionShape(
     val bassRampFrames: Long,
     /** 回声收尾（ECHO_OUT）的回声间隔，0 表示不用回声 */
     val echoDelayFrames: Long = 0,
+    /**
+     * 滤波冲刷：下一首进来前 [washBeforeFrames] 帧起，上一首先收低音、再收中频（越来越薄、越来越远），
+     * 进来后 [washAfterFrames] 帧收完。两个都是 0 表示不冲刷
+     */
+    val washBeforeFrames: Long = 0,
+    val washAfterFrames: Long = 0,
 ) {
+    private val washing get() = washBeforeFrames > 0 || washAfterFrames > 0
+    private val washStart get() = (inOffsetFrames - washBeforeFrames).coerceAtLeast(0)
+    private val washEnd get() = inOffsetFrames + washAfterFrames
+
     /**
      * 上一首原声在接上后第 [k] 帧的增益：先保持，再按等功率曲线 cos 淡出。
      * 回声收尾时原声在保持结束后 [ECHO_DRY_FADE_FRAMES_DIVISOR] 分之一秒内很快收掉，后面只剩回声。
      */
     open fun outgoingGain(k: Long): Float {
-        if (k < holdFrames) return 1f
+        val wash = if (washing) (1f - (k - washEnd).toFloat() / WASH_CLOSE_FRAMES).coerceIn(0f, 1f) else 1f
+        if (k < holdFrames) return wash
         val f = k - holdFrames
         val len = if (echoDelayFrames > 0) dryFadeFrames else fadeFrames
         if (f >= len) return 0f
-        return cos(PI / 2 * f / len).toFloat()
+        return cos(PI / 2 * f / len).toFloat() * wash
     }
 
     /** 回声收尾时原声收掉的时长：和回声间隔成比例，大约 20 ms */
     private val dryFadeFrames get() = (echoDelayFrames / ECHO_DRY_FADE_FRAMES_DIVISOR).coerceAtLeast(1)
 
     /** 上一首整段（原声和回声）都放完了 */
-    open fun outgoingEnded(k: Long): Boolean = k >= holdFrames + fadeFrames
+    open fun outgoingEnded(k: Long): Boolean =
+        k >= holdFrames + fadeFrames || (washing && k >= washEnd + WASH_CLOSE_FRAMES)
 
     /** 送进回声的量：原声收掉前的最后一个回声间隔（通常是最后一拍）才送，送的就是那一拍 */
     fun echoSend(k: Long): Float =
@@ -120,6 +132,12 @@ internal open class TransitionShape(
         dst[BandIsolator.LOW] = outgoingLow(k)
         dst[BandIsolator.MID] = 1f - smoothRamp(k, swapEnd, swapEnd + ((end - swapEnd) * OUT_MID_SHARE).toLong())
         dst[BandIsolator.HIGH] = 1f
+        if (washing) {
+            // 像高通从低往高扫：低音先在前 WASH_LOW_SHARE 里收掉，中频从 WASH_MID_FROM 起收到冲刷结束，只剩高频
+            val len = washEnd - washStart
+            dst[BandIsolator.LOW] *= 1f - smoothRamp(k, washStart, washStart + (len * WASH_LOW_SHARE).toLong())
+            dst[BandIsolator.MID] *= 1f - smoothRamp(k, washStart + (len * WASH_MID_FROM).toLong(), washEnd)
+        }
     }
 
     /** [from] 到 [to] 之间从 0 到 1 的等功率（sin）推子 */
@@ -154,6 +172,15 @@ internal open class TransitionShape(
 
         /** 下一首淡入短于回声间隔的这么多分之一（猛起、几乎不淡入）时，它一进来就压掉回声 */
         const val ECHO_DUCK_FADE_DIVISOR = 4L
+
+        /** 滤波冲刷：低音在冲刷前这个比例里收掉 */
+        const val WASH_LOW_SHARE = 0.4
+
+        /** 滤波冲刷：中频从冲刷的这个位置开始收 */
+        const val WASH_MID_FROM = 0.2
+
+        /** 冲刷结束后上一首剩下的高频收掉的帧数（约 30 ms，按 44.1k 算，48k 下略短，听不出差别） */
+        const val WASH_CLOSE_FRAMES = 1323L
     }
 }
 

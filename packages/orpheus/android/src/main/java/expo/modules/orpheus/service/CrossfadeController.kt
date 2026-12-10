@@ -340,6 +340,8 @@ class CrossfadeController(
             scheduleByMedia = plan.mode == TransitionPlanner.Mode.BEAT_MIX,
             outRate = plan.auxSpeed,
             echoDelayUs = (plan.echoDelayMs ?: 0L) * 1000,
+            washBeforeUs = if (plan.wash) TransitionPlanner.WASH_BEFORE_MS * 1000 else 0,
+            washAfterUs = if (plan.wash) TransitionPlanner.WASH_AFTER_MS * 1000 else 0,
             outRateRampUs = TEMPO_RAMP_MS * 1000,
         )
         mixer.startTransition(request, listener)?.let { reason ->
@@ -396,6 +398,7 @@ class CrossfadeController(
                 "crossfade.echo_vocal" to plan.echoVocal?.let { "%.2f".format(it) },
                 "crossfade.echo_back_ms" to plan.echoBackMs,
                 "crossfade.cost" to plan.cost?.let { "%.2f".format(it) },
+                "crossfade.wash" to plan.wash,
                 "crossfade.vocal_clash" to plan.vocalClash?.let { "%.2f".format(it) },
                 "crossfade.tail_beat_ms" to plan.beats?.tailBeatMs,
                 "crossfade.head_beat_ms" to plan.beats?.headBeatMs,
