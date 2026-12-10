@@ -470,7 +470,7 @@ class CrossfadeController(
         const val INTERRUPT_FADE_MS = 100
 
         /**
-         * 上一首变速（混音器里重采样，速度和音高一起变）从接上起连续地变多久；
+         * 上一首变速（混音器里变速不变调）从接上起连续地变多久；
          * 要比 [TransitionPlanner.TEMPO_RAMP_LEAD_MS] 短，下一首进来前已经稳定
          */
         const val TEMPO_RAMP_MS = 2500L

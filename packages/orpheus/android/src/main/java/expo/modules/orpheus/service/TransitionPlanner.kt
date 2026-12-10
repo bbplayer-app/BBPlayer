@@ -456,8 +456,8 @@ object TransitionPlanner {
     /** 不变速时速度差（2 倍关系算同一速度）超过这个不对拍 */
     private const val MAX_TEMPO_DIFF = 0.02
 
-    /** 让上一首变速去对下一首的最大速度差。变速是重采样，音高跟着变，2.5% 约 43 音分 */
-    private const val MAX_STRETCH = 0.025
+    /** 让上一首变速去对下一首的最大速度差。变速不变调（Signalsmith Stretch），8% 以内听不出毛病 */
+    private const val MAX_STRETCH = 0.08
 
     /** 速度差小于这个不值得变速 */
     private const val MIN_STRETCH = 0.002

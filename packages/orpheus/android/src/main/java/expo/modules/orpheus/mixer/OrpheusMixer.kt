@@ -93,7 +93,7 @@ class OrpheusMixer(context: Context) {
      * @param scheduleByMedia 为 true 时 [outHoldUs]、[inOffsetUs]、[bassSwapUs] 是上一首的媒体时间（相对 [cutUs]），
      *   按辅助 deck 实际写进来的媒体时间换算成帧。上一首在辅助播放器上变速时要用这个，变速什么时候生效都能对准；
      *   [outFadeUs]、[inFadeUs] 仍是实际听到的时长
-     * @param outRate 接上之后上一首在混音器里按这个倍率重采样变速（[VariSpeed]，音高跟着变），1 表示不变。
+     * @param outRate 接上之后上一首在混音器里按这个倍率变速（[TimeStretch]，音高不变），1 表示不变。
      *   从接上那一刻起在 [outRateRampUs] 内连续地从 1 变过去。要求 [scheduleByMedia]
      */
     class TransitionRequest(
@@ -274,6 +274,7 @@ class OrpheusMixer(context: Context) {
     private fun clearTransition(t: Transition) {
         if (transition !== t) return
         transition = null
+        t.releaseStretcher()
         t.mainDeck.history = null
         allDecks().forEach { if (it.role == DeckRole.AUX && it.mode == DeckMode.ARMED) it.retire() }
         updatePlayStates()
@@ -439,7 +440,11 @@ class OrpheusMixer(context: Context) {
         t.outgoing = aux
         if (t.request.outRate != 1.0) {
             val rampFrames = usToFrames(t.request.outRateRampUs, t.sampleRate).coerceAtLeast(1)
-            t.stretcher = VariSpeed(aux.out.channels).also { it.setTarget(t.request.outRate, rampFrames) }
+            t.stretcher = TimeStretch(aux.out.channels, t.sampleRate).also {
+                it.setTarget(t.request.outRate, rampFrames)
+                // 延迟要先用开头一段输入算好；缓冲不够就等混的时候再来
+                if (it.prime(aux.ring, aux.stopped)) aux.recordSegment(aux.out.mixedFrames, it.takeConsumed())
+            }
         }
         NativeLog.info(
             LogTags.AUDIO,
@@ -535,6 +540,7 @@ class OrpheusMixer(context: Context) {
                 "mixer.out_rate" to t.stretcher?.let { "%.4f".format(it.rate) },
             ),
         )
+        t.releaseStretcher()
         if (transition === t) transition = null
         updatePlayStates()
         t.listener.onOutgoingFinished()
@@ -646,6 +652,7 @@ class OrpheusMixer(context: Context) {
                     abortTransition(t, "aux_released")
                 t.phase == Phase.SPLICED && deck === t.outgoing -> {
                     // 辅助播放器被提前停掉，过渡到此为止
+                    t.releaseStretcher()
                     transition = null
                 }
             }
@@ -772,7 +779,7 @@ class OrpheusMixer(context: Context) {
                 // 时间拉伸的上一首：缓冲里的帧能出多少输出帧
                 val stretcher = t?.stretcher
                 val available = if (stretcher != null && deck === t.outgoing && deck.mode == DeckMode.OUTGOING) {
-                    stretcher.available(deck.ring.size, MIX_CHUNK_FRAMES)
+                    stretcher.available(deck.ring, deck.stopped, MIX_CHUNK_FRAMES)
                 } else {
                     deck.ring.size
                 }
@@ -848,7 +855,7 @@ class OrpheusMixer(context: Context) {
                         val stretcher = t.stretcher
                         val take = if (stretcher != null) stretchOutgoing(stretcher, deck, frames) else minOf(frames, deck.ring.size)
                         if (take == 0) {
-                            if (deck.stopped) outgoingDone = true
+                            if (if (stretcher != null) stretcher.drained(deck.ring.size, deck.stopped) else deck.stopped) outgoingDone = true
                             continue
                         }
                         val k0 = t.outgoingPos
@@ -867,7 +874,8 @@ class OrpheusMixer(context: Context) {
                         pow1 += g1 * g1
                         mixedDecks++
                         t.outgoingPos = k1
-                        if (t.outgoingGain(k1) <= 0f || (deck.stopped && deck.ring.size == 0)) outgoingDone = true
+                        val drained = if (stretcher != null) stretcher.drained(deck.ring.size, deck.stopped) else deck.stopped && deck.ring.size == 0
+                        if (t.outgoingGain(k1) <= 0f || drained) outgoingDone = true
                     }
 
                     DeckMode.ARMED, DeckMode.DONE -> Unit
@@ -899,14 +907,13 @@ class OrpheusMixer(context: Context) {
         private val stretchScratch = FloatArray(MIX_CHUNK_FRAMES * channels)
 
         /**
-         * 上一首按 [TransitionRequest.outRate] 重采样变速（[VariSpeed]），
+         * 上一首按 [TransitionRequest.outRate] 变速不变调（[TimeStretch]），
          * 最多出 [maxFrames] 帧到 [stretchScratch]，返回实际出了多少帧。消耗掉的输入从缓冲里取走。
-         *
-         * 不用时域变速不变调（Sonic、WSOLA）：每隔零点几秒丢一小段，听起来在卡。
          */
-        private fun stretchOutgoing(stretcher: VariSpeed, deck: Deck, maxFrames: Int): Int {
-            val n = stretcher.read(deck.ring, stretchScratch, maxFrames)
-            if (stretcher.consumed > 0) deck.recordSegment(mixedFrames, stretcher.consumed)
+        private fun stretchOutgoing(stretcher: TimeStretch, deck: Deck, maxFrames: Int): Int {
+            val n = stretcher.read(deck.ring, deck.stopped, stretchScratch, maxFrames)
+            val consumed = stretcher.takeConsumed()
+            if (consumed > 0) deck.recordSegment(mixedFrames, consumed)
             return n
         }
 
@@ -1066,7 +1073,12 @@ class OrpheusMixer(context: Context) {
         var outgoing: Deck? = null
 
         /** 上一首变速（[TransitionRequest.outRate] 不为 1 时，接上那一刻创建） */
-        var stretcher: VariSpeed? = null
+        var stretcher: TimeStretch? = null
+
+        fun releaseStretcher() {
+            stretcher?.release()
+            stretcher = null
+        }
 
         /**
          * 接上后上一首第 [inputFrames] 帧（辅助 deck 的帧）会在接上后第几个输出帧放出来。
@@ -1732,6 +1744,14 @@ internal class FloatRing(private val capacityFrames: Int, private val channels: 
         var sum = 0f
         for (c in 0 until channels) sum += data[base + c]
         return sum / channels
+    }
+
+    /** 把读指针之后 [frames] 帧（交错）复制到 [dst] 开头，不取走 */
+    fun peek(dst: FloatArray, frames: Int) {
+        val n = minOf(frames, size)
+        val first = minOf(n, capacityFrames - readFrame)
+        System.arraycopy(data, readFrame * channels, dst, 0, first * channels)
+        if (n > first) System.arraycopy(data, 0, dst, first * channels, (n - first) * channels)
     }
 
     fun skip(frames: Int) {
