@@ -1,5 +1,6 @@
 package bench
 
+import expo.modules.orpheus.mixer.BandIsolator
 import expo.modules.orpheus.mixer.BassFilter
 import expo.modules.orpheus.mixer.EchoOut
 import expo.modules.orpheus.mixer.FloatRing
@@ -342,8 +343,12 @@ private fun render(a: Audio, b: Audio, plan: TransitionPlanner.Plan, gainA: Floa
     } else null
 
     val bus = MixBus(CHANNELS, rate)
-    val outBass = if (shape.bassSwapFrames >= 0) BassFilter(CHANNELS, rate) else null
-    val inBass = if (shape.bassSwapFrames >= 0) BassFilter(CHANNELS, rate) else null
+    val lr4 = useLr4 && shape.bassSwapFrames >= 0
+    val outIso = if (lr4) BandIsolator(CHANNELS, rate) else null
+    val inIso = if (lr4) BandIsolator(CHANNELS, rate) else null
+    val bands = FloatArray(3)
+    val outBass = if (!lr4 && shape.bassSwapFrames >= 0) BassFilter(CHANNELS, rate) else null
+    val inBass = if (!lr4 && shape.bassSwapFrames >= 0) BassFilter(CHANNELS, rate) else null
     val mix = FloatArray(BLOCK * CHANNELS)
     val srcA = FloatArray(BLOCK * CHANNELS)
     val srcB = FloatArray(BLOCK * CHANNELS)
@@ -380,8 +385,14 @@ private fun render(a: Audio, b: Audio, plan: TransitionPlanner.Plan, gainA: Floa
             val g0 = shape.outgoingGain(k)
             val g1 = shape.outgoingGain(k + n)
             echo?.process(srcA, n, shape.echoSend(k), shape.echoSend(k + n), shape.echoWet(k), shape.echoWet(k + n), mix)
-            outBass?.setCutoff(shape.outgoingCutoffHz(k + n / 2))
-            addFrames(mix, srcA, n, CHANNELS, g0, g1, outBass, shape.outgoingLow(k), shape.outgoingLow(k + n))
+            if (outIso != null) {
+                shape.outgoingBands(k + n, bands)
+                outIso.process(srcA, n, bands)
+                addFrames(mix, srcA, n, CHANNELS, g0, g1, null, 1f, 1f)
+            } else {
+                outBass?.setCutoff(shape.outgoingCutoffHz(k + n / 2))
+                addFrames(mix, srcA, n, CHANNELS, g0, g1, outBass, shape.outgoingLow(k), shape.outgoingLow(k + n))
+            }
             outGain = g1
             pow0 += g0 * g0
             pow1 += g1 * g1
@@ -402,19 +413,25 @@ private fun render(a: Audio, b: Audio, plan: TransitionPlanner.Plan, gainA: Floa
             val r0 = k - shape.inOffsetFrames
             val g0 = if (r0 < 0) 0f else fadeInGain(r0, shape.inFadeFrames)
             val g1 = fadeInGain(r0 + n, shape.inFadeFrames)
-            val swapping = inBass != null && k < shape.bassSwapFrames + shape.bassRampFrames
-            if (swapping) inBass!!.setCutoff(shape.incomingCutoffHz(k + n / 2))
-            addFrames(
-                mix, srcB, n, CHANNELS, g0, g1,
-                if (swapping) inBass else null,
-                1f - shape.outgoingLow(k), 1f - shape.outgoingLow(k + n),
-            )
+            if (inIso != null) {
+                shape.incomingBands(k + n, bands)
+                inIso.process(srcB, n, bands)
+                addFrames(mix, srcB, n, CHANNELS, g0, g1, null, 1f, 1f)
+            } else {
+                val swapping = inBass != null && k < shape.bassSwapFrames + shape.bassRampFrames
+                if (swapping) inBass!!.setCutoff(shape.incomingCutoffHz(k + n / 2))
+                addFrames(
+                    mix, srcB, n, CHANNELS, g0, g1,
+                    if (swapping) inBass else null,
+                    1f - shape.outgoingLow(k), 1f - shape.outgoingLow(k + n),
+                )
+            }
             inGain = g1
             pow0 += g0 * g0
             pow1 += g1 * g1
             decks++
         }
-        bus.process(mix, n, outGain, inGain, pow0, pow1, decks, stretcher != null && outGain > 0f)
+        bus.process(mix, n, outGain, inGain, pow0, pow1, decks, (stretcher != null && outGain > 0f) || lr4, applyMidDip = !lr4)
         peak = max(peak, bus.lastPeak)
         limited += bus.lastLimitedFrames
         clipped += bus.lastClippedSamples
@@ -625,6 +642,10 @@ private fun beatsInfo(e: Envelope?): Map<String, Any?> {
     )
 }
 
+
+/** 交接用三段隔离（和混音器一致）；--no-lr4 换回旧的高通扫频 + 换低音 */
+private var useLr4 = true
+
 fun main(args: Array<String>) {
     var golden = File("/Volumes/vault7/Programming/automix-golden")
     var out = File("out")
@@ -641,6 +662,7 @@ fun main(args: Array<String>) {
             "--no-audio" -> renderAudio = false
             "--intro-skip" -> TransitionPlanner.allowIntroSkip = true
             "--echo-unclear-head" -> TransitionPlanner.echoWhenHeadUnclear = true
+            "--no-lr4" -> useLr4 = false
             "--case" -> only.addAll(args[++i].split(","))
             else -> error("unknown arg ${args[i]}")
         }

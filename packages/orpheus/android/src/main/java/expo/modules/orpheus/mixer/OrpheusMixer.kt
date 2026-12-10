@@ -429,6 +429,8 @@ class OrpheusMixer(context: Context) {
     private fun splice(t: Transition, main: Deck, aux: Deck, found: AlignResult.Found) {
         aux.skip((found.auxIndex - aux.readIndex).toInt())
         aux.mode = DeckMode.OUTGOING
+        // 辅助 deck 接着放的是同一段声音，接过主 deck 隔离器的状态，两边全通的相位才对得上
+        aux.isolator().copyStateFrom(main.isolator())
         t.spliceAuxFrame = aux.readIndex
         // 两边接下来的帧是同一段声音，在极短的一段里交叉一下，万一差了几帧也不会有爆音
         val ramp = minOf(SPLICE_RAMP_FRAMES, main.ring.size, aux.ring.size)
@@ -872,13 +874,14 @@ class OrpheusMixer(context: Context) {
                             deck.fadeInPos += take
                             if (deck.fadeInPos >= deck.fadeInFrames) deck.fadeInFrames = 0
                         }
-                        val (l0, l1) = incomingLowGains(deck, t, take)
                         if (isIncoming) inGain = g1
-                        deck.ring.readAdd(mix, take, g0, g1, deck.history, deck.bass, l0, l1)
+                        isoScratch.fill(0f, 0, take * channels)
+                        deck.ring.readAdd(isoScratch, take, 1f, 1f, deck.history)
+                        deck.isolator().process(isoScratch, take, incomingBands(deck, t, take))
+                        addFrames(mix, isoScratch, take, channels, g0, g1, null, 1f, 1f)
                         pow0 += g0 * g0
                         pow1 += g1 * g1
                         mixedDecks++
-                        if (l1 >= 1f) deck.bass = null
                         deck.recordSegment(mixedFrames, take)
                     }
 
@@ -890,7 +893,10 @@ class OrpheusMixer(context: Context) {
                             val g0 = deck.spliceRampLeft / total
                             val g1 = (deck.spliceRampLeft - ramp) / total
                             deck.spliceRampLeft -= ramp
-                            deck.ring.readAdd(mix, ramp, g0, g1, null)
+                            isoScratch.fill(0f, 0, ramp * channels)
+                            deck.ring.readAdd(isoScratch, ramp, 1f, 1f, null)
+                            deck.isolator().process(isoScratch, ramp, ALL_BANDS)
+                            addFrames(mix, isoScratch, ramp, channels, g0, g1, null, 1f, 1f)
                             deck.recordSegment(mixedFrames, ramp)
                             mixedDecks++
                         }
@@ -926,25 +932,21 @@ class OrpheusMixer(context: Context) {
                         val g0 = deck.gain * t.outgoingGain(k0) * t.spliceInGain(k0)
                         val g1 = deck.gain * t.outgoingGain(k1) * t.spliceInGain(k1)
                         outGain = g1
-                        if (t.bassSwapFrames >= 0 && deck.bass == null) deck.bass = BassFilter(channels, rate)
-                        deck.bass?.setCutoff(t.outgoingCutoffHz(k0 + take / 2))
-                        if (stretcher != null) {
-                            echo?.process(
-                                stretchScratch, take, deck.gain * t.echoSend(k0), deck.gain * t.echoSend(k1),
-                                t.echoWet(k0), t.echoWet(k1), mix,
-                            )
-                            addFrames(mix, stretchScratch, take, channels, g0, g1, deck.bass, t.outgoingLow(k0), t.outgoingLow(k1))
+                        val src = if (stretcher != null) {
+                            stretchScratch
                         } else {
-                            if (echo != null) {
-                                deck.ring.peek(echoScratch, take)
-                                echo.process(
-                                    echoScratch, take, deck.gain * t.echoSend(k0), deck.gain * t.echoSend(k1),
-                                    t.echoWet(k0), t.echoWet(k1), mix,
-                                )
-                            }
-                            deck.ring.readAdd(mix, take, g0, g1, null, deck.bass, t.outgoingLow(k0), t.outgoingLow(k1))
+                            isoScratch.fill(0f, 0, take * channels)
+                            deck.ring.readAdd(isoScratch, take, 1f, 1f, null)
                             deck.recordSegment(mixedFrames, take)
+                            isoScratch
                         }
+                        echo?.process(
+                            src, take, deck.gain * t.echoSend(k0), deck.gain * t.echoSend(k1),
+                            t.echoWet(k0), t.echoWet(k1), mix,
+                        )
+                        t.outgoingBands(k1, bandScratch)
+                        deck.isolator().process(src, take, bandScratch)
+                        addFrames(mix, src, take, channels, g0, g1, null, 1f, 1f)
                         pow0 += g0 * g0
                         pow1 += g1 * g1
                         mixedDecks++
@@ -956,7 +958,8 @@ class OrpheusMixer(context: Context) {
                     DeckMode.ARMED, DeckMode.DONE -> Unit
                 }
             }
-            bus.process(mix, frames, outGain, inGain, pow0, pow1, mixedDecks, t?.stretcher != null && outGain > 0f)
+            // 三段隔离器常开（全通会改变波形峰值），限幅也常开
+            bus.process(mix, frames, outGain, inGain, pow0, pow1, mixedDecks, stretched = true, applyMidDip = false)
             if (t != null) {
                 if (bus.lastDipDb > 0f) {
                     t.midDipFrames += frames
@@ -982,7 +985,8 @@ class OrpheusMixer(context: Context) {
         }
 
         private val stretchScratch = FloatArray(MIX_CHUNK_FRAMES * channels)
-        private val echoScratch = FloatArray(MIX_CHUNK_FRAMES * channels)
+        private val isoScratch = FloatArray(MIX_CHUNK_FRAMES * channels)
+        private val bandScratch = FloatArray(3)
 
         /**
          * 上一首按 [TransitionRequest.outRate] 变速不变调（[TimeStretch]），
@@ -1004,24 +1008,13 @@ class OrpheusMixer(context: Context) {
         }
 
         /**
-         * 下一首这一块低音的增益（起止）。换低音之前是 0；过渡取消或结束后在这一块里升回 1，之后不再过滤。
+         * 下一首这一块结束时三段的增益（[TransitionShape.incomingBands]）；不在过渡里或过渡取消时三段全开
          */
-        private fun incomingLowGains(deck: Deck, t: Transition?, take: Int): Pair<Float, Float> {
+        private fun incomingBands(deck: Deck, t: Transition?, take: Int): FloatArray {
             val swapping = t != null && t.incoming === deck && t.bassSwapFrames >= 0 && t.quickFadeFrames == 0L
-            if (swapping) {
-                if (deck.bass == null) deck.bass = BassFilter(channels, rate)
-                val k0 = t!!.outgoingPos
-                deck.bass!!.setCutoff(t.incomingCutoffHz(k0 + take / 2))
-                val g0 = 1f - t.outgoingLow(k0)
-                val g1 = 1f - t.outgoingLow(k0 + take)
-                deck.bassLow = g1
-                return g0 to g1
-            }
-            if (deck.bass == null) return 1f to 1f
-            deck.bass!!.setCutoff(TransitionShape.BASS_SWAP_CUTOFF_HZ)
-            val from = deck.bassLow
-            deck.bassLow = 1f
-            return from to 1f
+            if (!swapping) return ALL_BANDS
+            t!!.incomingBands(t.outgoingPos + take, bandScratch)
+            return bandScratch
         }
 
         private fun maybeStop() {
@@ -1227,9 +1220,17 @@ class OrpheusMixer(context: Context) {
         /** 过渡里的下一首，还没到它进来的位置：只攒数据不混，也不卡住别的 deck */
         var waitingForOutgoing = false
 
-        /** 过渡里换低音用的滤波器，不换时为 null */
-        var bass: BassFilter? = null
-        var bassLow = 1f
+        private var iso: BandIsolator? = null
+
+        /**
+         * 本 deck 的三段隔离器。一直开着（三段全开时是全通，只差相位）：过渡里要推掉某一段时不必临时接入滤波器，
+         * 接入那一下的相位跳变会有爆音。采样率变了（换输出组）就重建
+         */
+        fun isolator(): BandIsolator {
+            val current = iso
+            if (current != null && current.rate == rate) return current
+            return BandIsolator(channels, rate).also { iso = it }
+        }
         var spliceRampTotal = 0
         var spliceRampLeft = 0
 
@@ -1677,6 +1678,9 @@ class OrpheusMixer(context: Context) {
 
         /** 一次混多少帧 */
         const val MIX_CHUNK_FRAMES = 1024
+
+        /** 三段全开（只读） */
+        private val ALL_BANDS = floatArrayOf(1f, 1f, 1f)
 
         const val BYTES_PER_FLOAT = 4
 
