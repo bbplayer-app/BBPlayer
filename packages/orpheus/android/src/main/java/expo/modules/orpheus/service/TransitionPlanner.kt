@@ -436,7 +436,7 @@ object TransitionPlanner {
     private const val ABRUPT_OUT_FADE_MS = 50L
 
     /** 两首的节拍置信度都要到这个才对拍 */
-    private const val MIN_BEAT_CONFIDENCE = 0.5
+    const val MIN_BEAT_CONFIDENCE = 0.5
 
     /** 不变速时速度差（2 倍关系算同一速度）超过这个不对拍 */
     private const val MAX_TEMPO_DIFF = 0.02
@@ -465,10 +465,10 @@ object TransitionPlanner {
      * 高频起音占比低于这个算没有鼓。测试歌：有鼓的流行/摇滚/电子 0.034–0.064，
      * 钢琴弹唱（Someone Like You 开头）0.017–0.030，钢琴独奏、交响 0.001–0.02
      */
-    private const val MIN_PERCUSSION = 0.032
+    const val MIN_PERCUSSION = 0.032
 
     /** 小节、乐句检测的置信度要到这个才用 */
-    private const val MIN_DOWNBEAT_CONFIDENCE = 0.5
+    const val MIN_DOWNBEAT_CONFIDENCE = 0.5
     private const val MIN_PHRASE_CONFIDENCE = 0.5
     private const val BAR_BEATS = 4
     private const val PHRASE_BEATS = 16

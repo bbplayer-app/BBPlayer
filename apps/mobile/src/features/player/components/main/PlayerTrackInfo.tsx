@@ -1,4 +1,8 @@
-import { useIsPlaying, useSpectrumVisualizerEnabled } from '@bbplayer/orpheus'
+import {
+	useIsPlaying,
+	useSpectrumVisualizerEnabled,
+	useTransitionInfo,
+} from '@bbplayer/orpheus'
 import { Computed } from '@legendapp/state/react'
 import type { ImageRef } from 'expo-image'
 import { Image } from 'expo-image'
@@ -15,10 +19,13 @@ import SquircleView from 'react-native-fast-squircle'
 import { Text, TouchableRipple, useTheme } from 'react-native-paper'
 
 import IconButton from '@/components/common/IconButton'
+import { TransitionBadge } from '@/features/player/components/main/TransitionBadge'
+import { TransitionSheet } from '@/features/player/components/main/TransitionSheet'
 import SkinThumbUpBurst from '@/features/player/components/visuals/SkinThumbUpBurst'
 import { SpectrumVisualizer } from '@/features/player/components/visuals/SpectrumVisualizer'
 import { useThumbUpVideo } from '@/hooks/mutations/bilibili/video'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
 import { useGetVideoIsThumbUp } from '@/hooks/queries/bilibili/video'
 import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
 import useAppStore from '@/hooks/stores/useAppStore'
@@ -52,6 +59,9 @@ export function TrackInfo({
 	const pureWhiteBackground = useAppStore((s) => s.settings.pureWhiteBackground)
 
 	const enableSpectrumVisualizer = useSpectrumVisualizerEnabled()
+	const transitionInfo = useTransitionInfo()
+	const currentTrackId = useCurrentTrackId()
+	const [isTransitionSheetOpen, setIsTransitionSheetOpen] = useState(false)
 
 	const { data: isThumbUp, isPending: isThumbUpPending } = useGetVideoIsThumbUp(
 		currentTrack?.source === 'bilibili'
@@ -227,6 +237,11 @@ export function TrackInfo({
 			<View style={styles.trackInfoContainer}>
 				<View style={styles.trackTitleContainer}>
 					<View style={styles.trackTitleTextContainer}>
+						<TransitionBadge
+							info={transitionInfo}
+							currentTrackId={currentTrackId}
+							onPress={() => setIsTransitionSheetOpen(true)}
+						/>
 						<TouchableRipple
 							onPress={() => setIsTitleExpanded((expanded) => !expanded)}
 						>
@@ -271,6 +286,12 @@ export function TrackInfo({
 					)}
 				</View>
 			</View>
+			{isTransitionSheetOpen && (
+				<TransitionSheet
+					info={transitionInfo}
+					onDismissed={() => setIsTransitionSheetOpen(false)}
+				/>
+			)}
 		</View>
 	)
 }

@@ -423,9 +423,36 @@ class OrpheusMusicService : MediaLibraryService() {
                     buildAnalysisPlayer(consumer, dataSourceFactory, testForceMediaCodec)
                 },
                 sleepTimerStopAt = { sleepTimerManager?.getStopTimeMs() },
-            )
+                onEvent = { name, body -> transitionEventListeners.forEach { it(name, body) } },
+            ).also { it.setBeatGridActive(beatGridActive) }
         }
     }
+
+    /** 过渡计划和节拍网格的变化（主线程回调），事件名见 [CrossfadeController] */
+    private val transitionEventListeners = CopyOnWriteArrayList<(String, Map<String, Any?>) -> Unit>()
+
+    fun addTransitionEventListener(listener: (String, Map<String, Any?>) -> Unit) {
+        transitionEventListeners.add(listener)
+    }
+
+    fun removeTransitionEventListener(listener: (String, Map<String, Any?>) -> Unit) {
+        transitionEventListeners.remove(listener)
+    }
+
+    val transitionInfo: Map<String, Any?>
+        get() = crossfadeController?.transitionInfo ?: mapOf("phase" to "idle")
+
+    val beatGridInfo: Map<String, Any?>?
+        get() = crossfadeController?.beatGridInfo
+
+    fun setTransitionChoice(choice: String): Boolean = crossfadeController?.setUserChoice(choice) ?: false
+
+    fun setBeatGridActive(active: Boolean) {
+        beatGridActive = active
+        crossfadeController?.setBeatGridActive(active)
+    }
+
+    private var beatGridActive = false
 
     /**
      * crossfade 时放上一首尾巴的播放器：同样的数据源和音频处理，PCM 进混音器的辅助 deck。
