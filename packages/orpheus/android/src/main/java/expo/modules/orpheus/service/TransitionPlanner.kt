@@ -107,6 +107,12 @@ object TransitionPlanner {
         val echoDelayMs: Long? = null,
         /** 对拍方案的代价（越小越好），各候选里选最小的 */
         val cost: Double? = null,
+        /** 想回声收尾但没做的原因：vocal（附近都有人声）、no_vocal_data（没有人声概率） */
+        val echoSkip: String? = null,
+        /** 回声点附近的人声概率（没做时是找过的里面最大的） */
+        val echoVocal: Double? = null,
+        /** 为了避开人声，回声点比渐弱前最后一个小节提前了多久 */
+        val echoBackMs: Long? = null,
     ) {
         /** 上一首从切点到放完一共多长 */
         val outTotalMs: Long get() = outHoldMs + outFadeMs
@@ -206,6 +212,7 @@ object TransitionPlanner {
     /**
      * @param tailKey 上一首结尾的调性、[headKey] 下一首开头的调性，都有把握又不和谐时不做长对拍
      *   （两首长时间叠在一起会打架），只试短的
+     * @param tailVocal 上一首结尾的人声概率，回声收尾时用来避开人声；null 时不做回声收尾
      */
     fun alignBeats(
         plan: Plan,
@@ -213,6 +220,7 @@ object TransitionPlanner {
         nextBeats: Beats?,
         tailKey: KeyDetector.Key? = null,
         headKey: KeyDetector.Key? = null,
+        tailVocal: VocalCurve? = null,
     ): Plan {
         if (plan.source != "analyzed") return plan
         val tailClear = tailBeats != null && tailBeats.confidence >= MIN_BEAT_CONFIDENCE
@@ -221,7 +229,7 @@ object TransitionPlanner {
             val reason = if (nextBeats == null) "no_beats" else "low_confidence"
             val tail = if (suspectDoubled(tailBeats!!)) tailBeats.halved() else tailBeats
             val bar = tail.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats ?: BeatTracker.BAR
-            return echoOut(plan, tail, bar, reason)
+            return echoOut(plan, tail, bar, tailVocal, reason)
         }
         if (tailBeats == null || nextBeats == null) return plan.copy(beatSkip = "no_beats")
         if (!tailClear || !headClear) return plan.copy(beatSkip = "low_confidence")
@@ -237,7 +245,7 @@ object TransitionPlanner {
             headHalved -> "head"
             else -> null
         }
-        val result = alignGrids(plan, tail, next, tailKey, headKey)
+        val result = alignGrids(plan, tail, next, tailKey, headKey, tailVocal)
         return if (halved == null) result else result.copy(halved = halved)
     }
 
@@ -247,6 +255,7 @@ object TransitionPlanner {
         next: Beats,
         tailKey: KeyDetector.Key?,
         headKey: KeyDetector.Key?,
+        tailVocal: VocalCurve?,
     ): Plan {
         // 拍号：两边都认出来又不一样（3/4 接 4/4）就不做 DJ 式交接，对不上小节
         val tailBar = tail.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats
@@ -258,7 +267,7 @@ object TransitionPlanner {
         val shortBeats = barMultiple(MIX_BEATS_SHORT, bar)
         val ratio = listOf(0.5, 1.0, 2.0).minBy { abs(next.bpm * it / tail.bpm - 1) }
         val diff = abs(next.bpm * ratio / tail.bpm - 1)
-        if (diff > MAX_STRETCH) return echoOut(plan, tail, bar, "tempo_diff")
+        if (diff > MAX_STRETCH) return echoOut(plan, tail, bar, tailVocal, "tempo_diff")
         // 代价寻优：交接长度 × 变不变速 × 上一首的出点往前退几小节，全部试一遍，取代价最小的
         val matched = next.bpm * ratio / tail.bpm
         val skips = ArrayList<String>()
@@ -288,8 +297,8 @@ object TransitionPlanner {
         }
         best?.let { return it }
         val mixSkip = skips.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key?.let { "mix_$it" }
-        if (meterClash && diff > MAX_TEMPO_DIFF) return echoOut(plan, tail, bar, "mix_meter_clash")
-        if (diff > MAX_TEMPO_DIFF) return echoOut(plan, tail, bar, mixSkip ?: "tempo_diff")
+        if (meterClash && diff > MAX_TEMPO_DIFF) return echoOut(plan, tail, bar, tailVocal, "mix_meter_clash")
+        if (diff > MAX_TEMPO_DIFF) return echoOut(plan, tail, bar, tailVocal, mixSkip ?: "tempo_diff")
         if (plan.mode == Mode.FADE_IN) return plan.copy(beatSkip = "mode")
 
         var p = plan.copy(beatSkip = mixSkip)
@@ -475,24 +484,53 @@ object TransitionPlanner {
      * 跨速的回声收尾：上一首在渐弱前最后一个小节（能认出就是乐句）第一拍停下，停之前那一下送进回声，
      * 回声按上一首的速度重复、每次变小变薄；下一首在停下那一刻进来。只需要上一首的拍子可信。
      * 上一首本身就是长淡出、或者下一首是慢慢起来的，就不用回声，返回原方案。
+     *
+     * 回声会把停下前那一拍反复放，那一拍里有人声就会一直重复半句歌词，很难听；停下那一刻还在唱也会把一句话切断。
+     * 所以从最后一个小节往前一个个小节（最多 [ECHO_MAX_BACK_US]）找附近没有人声的，都有人声就不用回声。
+     * 没有人声概率（模型没跑成）时也不用回声：宁可退回普通淡出。
      */
-    private fun echoOut(plan: Plan, tail: Beats, bar: Int, reason: String): Plan {
+    private fun echoOut(plan: Plan, tail: Beats, bar: Int, vocal: VocalCurve?, reason: String): Plan {
         val skipped = plan.copy(beatSkip = reason)
-        if (plan.mode == Mode.FADE_IN) return skipped
-        if ((plan.naturalFadeMs ?: 0) > ECHO_MAX_NATURAL_FADE_MS) return skipped
-        val audioEnd = plan.audioEndMs ?: return skipped
+        if (plan.mode == Mode.FADE_IN) return skipped.copy(echoSkip = "fade_in")
+        if ((plan.naturalFadeMs ?: 0) > ECHO_MAX_NATURAL_FADE_MS) return skipped.copy(echoSkip = "long_fade")
+        val audioEnd = plan.audioEndMs ?: return skipped.copy(echoSkip = "no_end")
+        if (vocal == null) return skipped.copy(echoSkip = "no_vocal_data")
         val fadeStartUs = (audioEnd - (plan.naturalFadeMs ?: 0)) * 1000.0
         val pA = tail.periodUs
         val k0 = Math.floor((fadeStartUs - tail.firstBeatUs) / pA).toLong()
         val unit = gridUnit(tail.grid.structure, bar * 2, k0, floor = true)
-        val k = unit?.snapped ?: k0
-        val echoAtUs = tail.firstBeatUs + k * pA
-        // 结尾淡出时拍子常认不出来，网格往后外推一段：回声点差几十毫秒听不出来
-        if (echoAtUs < tail.validFromUs || echoAtUs > tail.validToUs + ECHO_MAX_EXTRAPOLATE_US) return skipped
+        val kLast = unit?.snapped ?: k0
         val delayUs = echoDelayUs(pA)
+        // 往前找的步长：认出小节就一小节一小节退，不然按 [BeatTracker.BAR] 拍
+        val step = if (unit != null && unit.label != "beat") bar.toLong() else BeatTracker.BAR.toLong()
+        val lastAtUs = tail.firstBeatUs + kLast * pA
+        // 结尾淡出时拍子常认不出来，网格往后外推一段：回声点差几十毫秒听不出来
+        if (lastAtUs > tail.validToUs + ECHO_MAX_EXTRAPOLATE_US) return skipped.copy(echoSkip = "outside_valid")
+        var k = kLast
+        var chosen: Long? = null
+        var worst = 0f
+        var tried = 0
+        while (true) {
+            val atUs = tail.firstBeatUs + k * pA
+            if (atUs < tail.validFromUs || lastAtUs - atUs > ECHO_MAX_BACK_US) break
+            // 送进回声的那一拍，加上停下之后一小会儿（人声被切断也难听）
+            val p = vocal.maxIn((atUs - delayUs - ECHO_VOCAL_MARGIN_US).toLong(), (atUs + ECHO_VOCAL_MARGIN_US).toLong())
+            if (p != null && p < ECHO_MAX_VOCAL) {
+                chosen = k
+                worst = p
+                break
+            }
+            if (p != null) {
+                worst = maxOf(worst, p)
+                tried++
+            }
+            k -= step
+        }
+        if (chosen == null) return skipped.copy(echoSkip = if (tried > 0) "vocal" else "no_vocal_data", echoVocal = worst.toDouble().takeIf { tried > 0 })
+        val echoAtUs = tail.firstBeatUs + chosen * pA
         val echoAt = (echoAtUs / 1000).roundToLong()
         val cut = echoAt - ECHO_LEAD_MS
-        if (cut <= 0) return skipped
+        if (cut <= 0) return skipped.copy(echoSkip = "too_early")
         val hold = echoAt - cut
         val inFade = if (plan.mode == Mode.CROSSFADE) ECHO_IN_FADE_MS else MICRO_FADE_MS
         return plan.copy(
@@ -511,6 +549,8 @@ object TransitionPlanner {
             tailGrid = unit?.label ?: "beat",
             headGrid = null,
             echoDelayMs = (delayUs / 1000).roundToLong(),
+            echoVocal = worst.toDouble(),
+            echoBackMs = ((lastAtUs - echoAtUs) / 1000).roundToLong(),
         )
     }
 
@@ -696,6 +736,15 @@ object TransitionPlanner {
 
     /** 回声点最多比可信的节拍网格晚这么久 */
     private const val ECHO_MAX_EXTRAPOLATE_US = 10_000_000.0
+
+    /** 回声点附近人声概率的上限（[VocalDetector] 在这个门槛上能挡住约 97% 的人声） */
+    private const val ECHO_MAX_VOCAL = 0.75f
+
+    /** 回声点最多往前挪多久去躲人声（再往前就丢太多了） */
+    private const val ECHO_MAX_BACK_US = 12_000_000.0
+
+    /** 看人声时回声那一拍前后各多看多久 */
+    private const val ECHO_VOCAL_MARGIN_US = 300_000.0
 
     /** DJ 式交接的拍数（4/4 时；其他拍号取最近的整小节），先试长的，速度差太大时退到短的 */
     private const val MIX_BEATS_LONG = 16

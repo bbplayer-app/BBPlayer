@@ -14,6 +14,9 @@ import expo.modules.orpheus.service.BeatNetwork
 import expo.modules.orpheus.service.Envelope
 import expo.modules.orpheus.service.SegmentAnalysis
 import expo.modules.orpheus.service.TransitionPlanner
+import expo.modules.orpheus.service.VocalCurve
+import expo.modules.orpheus.service.VocalDetector
+import expo.modules.orpheus.service.VocalNetwork
 import expo.modules.orpheus.util.calculateLoudnessGainDb
 import expo.modules.orpheus.util.dbToLinear
 import java.io.DataInputStream
@@ -237,9 +240,35 @@ private class PyNet(model: File, script: File) : BeatNetwork, AutoCloseable {
     }
 }
 
+private class PyVocal(model: File, script: File) : VocalNetwork, AutoCloseable {
+    private val proc = ProcessBuilder(
+        "uv", "run", "--quiet", "--no-project", "--with", "ai-edge-litert", "--with", "numpy",
+        "python", script.path, model.path,
+    ).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+    private val out: OutputStream = proc.outputStream.buffered(1 shl 16)
+    private val inp = DataInputStream(proc.inputStream.buffered(64))
+    private val buf = ByteBuffer.allocate(VocalDetector.PATCH_FRAMES * VocalDetector.MEL_BANDS * 4).order(ByteOrder.LITTLE_ENDIAN)
+    private val res = ByteArray(4)
+
+    override fun infer(mel: FloatArray): Float {
+        buf.clear()
+        buf.asFloatBuffer().put(mel, 0, VocalDetector.PATCH_FRAMES * VocalDetector.MEL_BANDS)
+        out.write(buf.array())
+        out.flush()
+        inp.readFully(res)
+        return ByteBuffer.wrap(res).order(ByteOrder.LITTLE_ENDIAN).float
+    }
+
+    override fun close() {
+        out.close()
+        proc.waitFor(5, TimeUnit.SECONDS)
+        proc.destroy()
+    }
+}
+
 // ---------- 分析（和 TransitionAnalyzer 的两种任务一样） ----------
 
-private class Analyses(private val net: BeatNetwork?) {
+private class Analyses(private val net: BeatNetwork?, private val vocalNet: VocalNetwork?) {
     private val memo = HashMap<String, Envelope?>()
     var modelErrors = 0
 
@@ -262,13 +291,20 @@ private class Analyses(private val net: BeatNetwork?) {
             System.arraycopy(a.pcm, f * CHANNELS, tmp, 0, n * CHANNELS)
             s.push(f * 1_000_000L / a.rate, a.rate, CHANNELS, tmp, n)
             f += n
-            if (s.reachedEnd && !s.beatsDone) s.finishBeats(net) { modelErrors++; System.err.println("model error: $it") }
+            if (s.reachedEnd && !s.beatsDone) finish(s)
             // 开头分析收到窗口结尾就停（手机上也是到这里就结束任务）
             if (s.reachedEnd && s.windowEndUs < a.durationUs - TAIL_END_MARGIN_US) break
         }
-        if (!s.beatsDone) s.finishBeats(net)
+        if (!s.beatsDone) finish(s)
         return s.result()
     }
+
+    private fun finish(s: SegmentAnalysis) = s.finishBeats(
+        net,
+        onModelError = { modelErrors++; System.err.println("model error: $it") },
+        vocalNet = if (s.tail) vocalNet else null,
+        onVocalError = { System.err.println("vocal error: $it") },
+    )
 }
 
 // ---------- 渲染一次过渡 ----------
@@ -650,6 +686,9 @@ fun main(args: Array<String>) {
     var golden = File("/Volumes/vault7/Programming/automix-golden")
     var out = File("out")
     var model: File? = null
+    var vocalModel: File? = null
+    val extraPairs = ArrayList<List<String>>()
+    var ignoreVocal = false
     var renderAudio = true
     val only = ArrayList<String>()
     var i = 0
@@ -663,7 +702,12 @@ fun main(args: Array<String>) {
             "--intro-skip" -> TransitionPlanner.allowIntroSkip = true
             "--echo-unclear-head" -> TransitionPlanner.echoWhenHeadUnclear = true
             "--no-lr4" -> useLr4 = false
+            "--no-vocal" -> vocalModel = File("")
+            // 试听对比用：照常算人声，但规划时当成全程没有人声（等于以前不看人声的回声选点）
+            "--echo-ignore-vocal" -> ignoreVocal = true
             "--case" -> only.addAll(args[++i].split(","))
+            // 临时拼一对（不在清单里），例如 --pair clocks,someone_like_you
+            "--pair" -> extraPairs.add(args[++i].split(","))
             else -> error("unknown arg ${args[i]}")
         }
         i++
@@ -671,10 +715,21 @@ fun main(args: Array<String>) {
     val here = File(System.getProperty("bench.dir") ?: ".")
     val modelFile = model ?: File(here, "../android/src/main/assets/beat_this_small0.int8.tflite")
     out.mkdirs()
-    val cases = loadManifest(File(golden, "golden_manifest.json")).filter { only.isEmpty() || only.any { o -> it.id.startsWith(o) } }
+    val cases = if (extraPairs.isNotEmpty()) {
+        extraPairs.map { t ->
+            Case(
+                "P_${t.joinToString("_to_")}", "P", t.map { "tracks/$it.m4a" }, emptyList(), emptyList(), emptyList(), emptyList(), emptyList(),
+                -0.3, 4.0, emptyList(), null, null, null, null,
+            )
+        }
+    } else {
+        loadManifest(File(golden, "golden_manifest.json")).filter { only.isEmpty() || only.any { o -> it.id.startsWith(o) } }
+    }
     val dec = Decoder(golden, File(out, "cache"))
     val net = if (modelFile.path.isEmpty()) null else PyNet(modelFile, File(here, "beat_net.py"))
-    val analyses = Analyses(net)
+    val vocalFile = vocalModel ?: File(here, "../android/src/main/assets/vocal_effnet.int8.tflite")
+    val vocalNet = if (vocalFile.path.isEmpty()) null else PyVocal(vocalFile, File(here, "vocal_net.py"))
+    val analyses = Analyses(net, vocalNet)
     val results = ArrayList<Map<String, Any?>>()
     val rows = ArrayList<String>()
     val skipCounts = HashMap<String, Int>()
@@ -702,7 +757,9 @@ fun main(args: Array<String>) {
                 val head = TransitionPlanner.head(headEnv)
                 val plan = when (c.forceMode) {
                     null -> tailEnv?.let { TransitionPlanner.plan(it, durationMs, MAX_FADE_MS, head) }
-                        ?.let { TransitionPlanner.alignBeats(it, tailEnv.beats, headEnv?.beats, tailEnv.key, headEnv?.key) }
+                        ?.let { TransitionPlanner.alignBeats(it, tailEnv.beats, headEnv?.beats, tailEnv.key, headEnv?.key,
+                            if (ignoreVocal) tailEnv.vocal?.let { v -> VocalCurve(v.firstCenterUs, v.hopUs, FloatArray(v.probs.size)) } else tailEnv.vocal,
+                        ) }
                         ?: TransitionPlanner.fixed(durationMs, MAX_FADE_MS)
                     "CROSSFADE" -> TransitionPlanner.fixed(durationMs, c.crossfadeMs ?: MAX_FADE_MS).copy(source = "forced")
                     else -> error("不支持的 force_mode ${c.forceMode}")
@@ -756,6 +813,10 @@ fun main(args: Array<String>) {
                     "fails" to fails,
                     "mode" to mode,
                     "beat_skip" to plan.beatSkip,
+                    "echo_skip" to plan.echoSkip,
+                    "echo_vocal" to plan.echoVocal,
+                    "echo_back_ms" to plan.echoBackMs,
+                    "tail_vocal_max" to tailEnv?.vocal?.probs?.maxOrNull(),
                     "plan" to linkedMapOf(
                         "cut_ms" to plan.cutMs, "out_hold_ms" to plan.outHoldMs, "out_fade_ms" to plan.outFadeMs,
                         "in_offset_ms" to plan.inOffsetMs, "in_fade_ms" to plan.inFadeMs, "in_start_ms" to plan.inStartMs,
@@ -803,6 +864,7 @@ fun main(args: Array<String>) {
         }
     } finally {
         net?.close()
+        vocalNet?.close()
     }
     File(out, "results.json").writeText(json(results) + "\n")
     val md = StringBuilder()

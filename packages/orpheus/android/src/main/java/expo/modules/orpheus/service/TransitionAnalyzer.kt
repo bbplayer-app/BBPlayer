@@ -27,6 +27,8 @@ class TransitionAnalyzer(
     private val playerFactory: (PcmConsumer) -> ExoPlayer,
     /** 节拍模型；为 null 或加载失败时只用谱通量找拍子 */
     modelLoader: (() -> BeatModel)? = null,
+    /** 人声模型（回声收尾躲人声用）；为 null 或加载失败时不做回声收尾 */
+    vocalLoader: (() -> VocalModel)? = null,
 ) {
     enum class Kind { TAIL, HEAD }
 
@@ -43,7 +45,7 @@ class TransitionAnalyzer(
     private data class Key(val mediaId: String, val kind: Kind)
 
     private val handler = Handler(Looper.getMainLooper())
-    private val collector = Collector(modelLoader)
+    private val collector = Collector(modelLoader, vocalLoader)
     private var player: ExoPlayer? = null
     private val queue = ArrayDeque<Job>()
     private var running: Job? = null
@@ -197,6 +199,12 @@ class TransitionAnalyzer(
                 attrs["crossfade.camelot"] = k.camelot
                 attrs["crossfade.key_confidence"] = "%.2f".format(k.confidence)
             }
+            envelope.vocal?.let { v ->
+                attrs["crossfade.vocal_ms"] = collector.vocalElapsedMs()
+                attrs["crossfade.vocal_windows"] = v.probs.size
+                attrs["crossfade.vocal_max"] = "%.2f".format(v.probs.maxOrNull() ?: 0f)
+                attrs["crossfade.vocal_min"] = "%.2f".format(v.probs.minOrNull() ?: 0f)
+            }
             NativeLog.info(LogTags.AUDIO, "crossfade.analyzed", attrs)
         } else {
             NativeLog.info(
@@ -216,13 +224,18 @@ class TransitionAnalyzer(
     }
 
     /** 在分析播放器的播放线程上收 PCM，交给 [SegmentAnalysis] */
-    private class Collector(private val modelLoader: (() -> BeatModel)?) : PcmConsumer {
+    private class Collector(
+        private val modelLoader: (() -> BeatModel)?,
+        private val vocalLoader: (() -> VocalModel)?,
+    ) : PcmConsumer {
         private val lock = Any()
         private var segment: SegmentAnalysis? = null
         private var onReachedEnd: (() -> Unit)? = null
         private var floats = FloatArray(0)
         private var model: BeatModel? = null
         private var modelFailed = false
+        private var vocalModel: VocalModel? = null
+        private var vocalFailed = false
 
         fun begin(startUs: Long, endUs: Long, envelopeEndUs: Long, blockUs: Long, onReachedEnd: () -> Unit) {
             synchronized(lock) {
@@ -255,10 +268,30 @@ class TransitionAnalyzer(
                 .getOrNull()
         }
 
+        /** 同 [beatModel]，只在结尾分析时用到 */
+        private fun vocalModel(): VocalModel? {
+            vocalModel?.let { return it }
+            val loader = vocalLoader ?: return null
+            if (vocalFailed) return null
+            return runCatching { loader() }
+                .onSuccess { vocalModel = it }
+                .onFailure {
+                    vocalFailed = true
+                    NativeLog.warning(LogTags.AUDIO, "crossfade.vocal_model_failed", error = it)
+                }
+                .getOrNull()
+        }
+
+        fun vocalElapsedMs(): Long = synchronized(lock) { (segment?.vocalNanos ?: lastVocalNanos) / 1_000_000 }
+
+        private var lastVocalNanos = 0L
+
         fun release() {
             synchronized(lock) {
                 model?.close()
                 model = null
+                vocalModel?.close()
+                vocalModel = null
             }
         }
 
@@ -275,6 +308,7 @@ class TransitionAnalyzer(
                 onReachedEnd = null
                 s.abandonBeats()
                 lastBeatNanos = s.beatNanos
+                lastVocalNanos = s.vocalNanos
                 return s.result()
             }
         }
@@ -299,9 +333,12 @@ class TransitionAnalyzer(
                 if (s.reachedEnd && !s.beatsDone) {
                     // 在分析播放器的线程上算，避免占主线程
                     runCatching {
-                        s.finishBeats(beatModel()) {
-                            NativeLog.warning(LogTags.AUDIO, "crossfade.beat_model_failed", error = it)
-                        }
+                        s.finishBeats(
+                            net = beatModel(),
+                            onModelError = { NativeLog.warning(LogTags.AUDIO, "crossfade.beat_model_failed", error = it) },
+                            vocalNet = if (s.tail) vocalModel() else null,
+                            onVocalError = { NativeLog.warning(LogTags.AUDIO, "crossfade.vocal_model_failed", error = it) },
+                        )
                     }.onFailure {
                         s.abandonBeats()
                         NativeLog.warning(LogTags.AUDIO, "crossfade.beat_analysis_failed", error = it)

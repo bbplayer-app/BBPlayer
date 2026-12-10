@@ -29,6 +29,6 @@ fi
 
 mise exec kotlin@2.1 java@17 -- kotlinc -nowarn -jvm-target 17 -d "$BUILD/bench.jar" \
   src/androidx/media3/common/util/UnstableApi.kt src/bench/Bench.kt \
-  "$SRC"/service/{AudioFrontend,BeatTracker,KeyDetector,SegmentAnalysis,TransitionPlanner}.kt \
+  "$SRC"/service/{AudioFrontend,BeatTracker,KeyDetector,SegmentAnalysis,TransitionPlanner,VocalDetector}.kt \
   "$SRC"/mixer/{MixDsp,StreamResampler,TimeStretch}.kt "$SRC"/util/Volume.kt
 echo "built $BUILD/bench.jar"

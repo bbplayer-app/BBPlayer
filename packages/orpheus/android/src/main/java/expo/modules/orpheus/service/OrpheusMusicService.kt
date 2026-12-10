@@ -422,6 +422,7 @@ class OrpheusMusicService : MediaLibraryService() {
                 analyzer = TransitionAnalyzer(
                     playerFactory = { consumer -> buildAnalysisPlayer(consumer, dataSourceFactory, testForceMediaCodec) },
                     modelLoader = { BeatModel.load(this) },
+                    vocalLoader = { VocalModel.load(this) },
                 ),
                 sleepTimerStopAt = { sleepTimerManager?.getStopTimeMs() },
                 onEvent = { name, body -> transitionEventListeners.forEach { it(name, body) } },

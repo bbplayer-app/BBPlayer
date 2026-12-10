@@ -147,15 +147,19 @@ internal open class TransitionShape(
 
 /**
  * 回声收尾用的反馈延迟：每过 [delayFrames] 帧重复一次，每次衰减 [FEEDBACK] 并且越来越暗、越来越薄
- * （进延迟线前过一阶低通 [LP_HZ] 和一阶高通 [HP_HZ]），像 DJ 在最后一拍上拉一下 echo 再把推子拉下来。
+ * （进延迟线前过一阶低通 [LP_HZ]，再去掉 [LOW_HZ]～[MID_TOP_HZ] 的中频），像 DJ 在最后一拍上拉一下 echo 再把推子拉下来。
  */
 internal class EchoOut(private val channels: Int, rate: Int, private val delayFrames: Int) {
     private val line = FloatArray(delayFrames.coerceAtLeast(1) * channels)
     private var pos = 0
     private val lpA = exp(-2 * PI * LP_HZ / rate).toFloat()
-    private val hpA = exp(-2 * PI * HP_HZ / rate).toFloat()
+    private val lowA = exp(-2 * PI * LOW_HZ / rate).toFloat()
+    private val midA = exp(-2 * PI * MID_TOP_HZ / rate).toFloat()
     private val lp = FloatArray(channels)
-    private val hpLow = FloatArray(channels)
+    private val low1 = FloatArray(channels)
+    private val low2 = FloatArray(channels)
+    private val mid1 = FloatArray(channels)
+    private val mid2 = FloatArray(channels)
 
     /**
      * 把 [src]（为空表示没有输入，只放尾巴）按 [send0]→[send1] 送进延迟线，
@@ -175,8 +179,12 @@ internal class EchoOut(private val channels: Int, rate: Int, private val delayFr
                 mix[f * channels + c] += y * wet
                 val x = (if (src != null) src[f * channels + c] * send else 0f) + y * FEEDBACK
                 lp[c] = (1f - lpA) * x + lpA * lp[c]
-                hpLow[c] = (1f - hpA) * lp[c] + hpA * hpLow[c]
-                line[base + c] = lp[c] - hpLow[c]
+                // 只回响低频和高频：人声主要在中频，检测漏判时回声里也基本听不到人声
+                low1[c] = (1f - lowA) * lp[c] + lowA * low1[c]
+                low2[c] = (1f - lowA) * low1[c] + lowA * low2[c]
+                mid1[c] = (1f - midA) * lp[c] + midA * mid1[c]
+                mid2[c] = (1f - midA) * mid1[c] + midA * mid2[c]
+                line[base + c] = low2[c] + (lp[c] - mid2[c])
             }
             pos = if (pos + 1 == size) 0 else pos + 1
         }
@@ -186,7 +194,11 @@ internal class EchoOut(private val channels: Int, rate: Int, private val delayFr
         const val FEEDBACK = 0.55f
         const val WET = 0.8f
         const val LP_HZ = 6000.0
-        const val HP_HZ = 250.0
+        /** 低频段上限 */
+        const val LOW_HZ = 250.0
+
+        /** 高频段下限（中频 [LOW_HZ]～这里不进回声） */
+        const val MID_TOP_HZ = 3000.0
     }
 }
 
