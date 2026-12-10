@@ -159,6 +159,7 @@ export default function PlayerPage() {
 
 	const isFocused = useIsFocused()
 	const isPlaying = useIsPlaying()
+
 	const [palette, setPalette] = useState<ExtractedPalette | null>(null)
 
 	// 当前 ImageRef 对应的封面 URL。expo-image 在新图解码完成前会继续返回上一张图，
@@ -496,6 +497,7 @@ export default function PlayerPage() {
 										jumpTo={jumpTo}
 										imageRef={coverRef}
 										onPresent={() => {}}
+										palette={palette}
 									/>
 								)
 

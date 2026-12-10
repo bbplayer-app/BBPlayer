@@ -142,6 +142,93 @@ export type PlaybackErrorEvent =
 	| AndroidPlaybackErrorEvent
 	| IosPlaybackErrorEvent
 
+/** 过渡方式，见原生 TransitionPlanner.Mode */
+export type TransitionMode =
+	| 'crossfade'
+	| 'fade_then_cut'
+	| 'hard_cut'
+	| 'fade_in'
+	| 'beat_mix'
+	| 'echo_out'
+
+export type TransitionPhase =
+	| 'idle'
+	| 'planned'
+	| 'armed'
+	| 'mixing'
+	| 'done'
+	| 'skipped'
+
+export type TransitionChoice = 'skip' | 'plain' | 'auto'
+
+export interface TransitionPlan {
+	mode: TransitionMode
+	/** analyzed：按分析结果安排；fallback：分析没完成，按默认时长 */
+	source: string
+	/** 没做成对拍混音的原因（tempo_diff、low_confidence、no_drums、user 等），做成了为 null */
+	beatSkip: string | null
+	/** 上一首开始淡出/切换的时间（上一首的媒体时间，毫秒） */
+	cutMs: number
+	outHoldMs: number
+	outFadeMs: number
+	/** 下一首在 cutMs 之后多久开始淡入 */
+	inOffsetMs: number
+	inFadeMs: number
+	/** 下一首从哪里开始放（下一首的媒体时间） */
+	inStartMs: number
+	/** 对拍混音时换低音的时间（上一首的媒体时间） */
+	bassSwapMs: number | null
+	mixBeats: number | null
+	/** 对拍混音时上一首的变速倍率 */
+	auxSpeed: number | null
+	tempoDiffPct: number | null
+	tailGrid: string | null
+	headGrid: string | null
+	/** 怀疑认成两倍速、按一半速度对拍的一侧：tail、head、both */
+	halved: string | null
+	/** 对拍方案的代价，各候选里选最小 */
+	cost: number | null
+	/** 回声收尾的回声间隔（上一首的一拍或两拍），不是回声收尾时为 null */
+	echoDelayMs: number | null
+	/** 想回声收尾但没做的原因：vocal、no_vocal_data、long_fade、fade_in、no_end、outside_valid、too_early */
+	echoSkip: string | null
+	/** 回声点附近的人声概率（没做时是找过的里面最大的） */
+	echoVocal: number | null
+	/** 为了避开人声，回声点比渐弱前最后一个小节提前了多久 */
+	echoBackMs: number | null
+}
+
+/** 响度包络：第 i 个点对应 startMs + i * stepMs，单位 dB */
+export interface TransitionEnvelope {
+	startMs: number
+	stepMs: number
+	db: number[]
+}
+
+export interface TransitionBeats {
+	firstBeatMs: number
+	periodMs: number
+	count: number
+	/** 某个小节首拍的时间，不可信时为 null */
+	downbeatMs: number | null
+	confidence: number
+}
+
+export interface TransitionInfo {
+	phase: TransitionPhase
+	/** 上一首（当前这首） */
+	fromId?: string | null
+	toId?: string | null
+	/** phase 为 skipped 时的原因 */
+	skipReason?: string | null
+	userChoice?: TransitionChoice | null
+	plan?: TransitionPlan
+	tail?: TransitionEnvelope | null
+	head?: TransitionEnvelope | null
+	tailBeats?: TransitionBeats | null
+	headBeats?: TransitionBeats | null
+}
+
 export type OrpheusEvents = {
 	onPlaybackStateChanged(event: { state: PlaybackState }): void
 	onTrackStarted(event: { trackId: string; reason: number }): void
@@ -181,6 +268,8 @@ export type OrpheusEvents = {
 	onQueueChanged(): void
 	/** 仅 Android：与播放服务的连接失败且重连也失败，播放器在本次运行中不可用 */
 	onControllerConnectFailed(event: { message: string }): void
+	/** 仅 Android：当前这首结尾的过渡计划或进度变化 */
+	onTransitionChanged(event: TransitionInfo): void
 }
 
 export interface OrpheusHeadlessTrackStartedEvent {
@@ -273,6 +362,12 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	getDuration(): Promise<number>
 	/** 返回当前已缓冲到的播放位置，单位为秒。 */
 	getBuffered(): Promise<number>
+
+	/** 仅 Android：当前这首结尾的过渡 */
+	getTransitionInfo(): Promise<TransitionInfo>
+
+	/** 仅 Android：用户对这次过渡的选择；过渡已经开始时返回 false */
+	setTransitionChoice(choice: TransitionChoice): Promise<boolean>
 	/** 返回原生播放器当前是否正在播放。 */
 	getIsPlaying(): Promise<boolean>
 	/** 返回当前 Media3 物理队列索引。 */
