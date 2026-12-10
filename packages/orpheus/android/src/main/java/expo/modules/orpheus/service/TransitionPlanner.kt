@@ -278,8 +278,9 @@ object TransitionPlanner {
         // 拍号：两边都认出来又不一样（3/4 接 4/4）就不做 DJ 式交接，对不上小节
         val tailBar = tail.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats
         val headBar = next.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats
-        val meterClash = tailBar != null && headBar != null && tailBar != headBar
-        val bar = tailBar ?: headBar ?: BeatTracker.BAR
+        // 3 拍和 6 拍一组算同一类（6 拍里正好两个 3 拍小节），只有真不一样才算打架
+        val meterClash = tailBar != null && headBar != null && maxOf(tailBar, headBar) % minOf(tailBar, headBar) != 0
+        val bar = if (tailBar != null && headBar != null) maxOf(tailBar, headBar) else tailBar ?: headBar ?: BeatTracker.BAR
         // 交接拍数取整小节：4/4 是 16 和 8，3/4 是 15 和 9，6/8 是 18 和 6
         val longBeats = barMultiple(MIX_BEATS_LONG, bar)
         val shortBeats = barMultiple(MIX_BEATS_SHORT, bar)

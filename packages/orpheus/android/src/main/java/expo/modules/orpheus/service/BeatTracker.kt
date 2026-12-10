@@ -488,8 +488,15 @@ class BeatTracker {
             }
         }
         if (total < MIN_METER_VOTES) return BAR
-        val best = counts.indices.maxBy { counts[it] }
-        return if (counts[best] >= total * METER_MIN_SHARE) best else BAR
+        // 模型常把 4/4 的重拍隔一拍或隔一小节标（电子乐尤其多见），2、4、8 拍一组都算 4/4；
+        // 3 和 6 同理归成一类，取票多的那个
+        val duple = counts[2] + counts[4] + counts[8]
+        val triple = counts[3] + counts[6]
+        val other = (MIN_METER..MAX_METER).filter { it % 2 != 0 && it != 3 }.maxByOrNull { counts[it] }
+        val tripleBest = if (counts[6] > counts[3]) 6 else 3
+        val best = listOf(BAR to duple, tripleBest to triple, (other ?: BAR) to (other?.let { counts[it] } ?: 0))
+            .maxBy { it.second }
+        return if (best.second >= total * METER_MIN_SHARE) best.first else BAR
     }
 
     private fun subWindowLags(o: DoubleArray): List<Double> {
