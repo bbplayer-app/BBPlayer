@@ -113,6 +113,8 @@ object TransitionPlanner {
         val echoVocal: Double? = null,
         /** 为了避开人声，回声点比渐弱前最后一个小节提前了多久 */
         val echoBackMs: Long? = null,
+        /** 对拍交接里两首人声同时出现的程度（逐拍人声概率乘积的平均，0～1） */
+        val vocalClash: Double? = null,
     ) {
         /** 上一首从切点到放完一共多长 */
         val outTotalMs: Long get() = outHoldMs + outFadeMs
@@ -213,6 +215,7 @@ object TransitionPlanner {
      * @param tailKey 上一首结尾的调性、[headKey] 下一首开头的调性，都有把握又不和谐时不做长对拍
      *   （两首长时间叠在一起会打架），只试短的
      * @param tailVocal 上一首结尾的人声概率，回声收尾时用来避开人声；null 时不做回声收尾
+     * @param headVocal 下一首开头的人声概率，和 [tailVocal] 一起算对拍时两段人声叠在一起的代价
      */
     fun alignBeats(
         plan: Plan,
@@ -221,6 +224,7 @@ object TransitionPlanner {
         tailKey: KeyDetector.Key? = null,
         headKey: KeyDetector.Key? = null,
         tailVocal: VocalCurve? = null,
+        headVocal: VocalCurve? = null,
     ): Plan {
         if (plan.source != "analyzed") return plan
         val tailClear = tailBeats != null && tailBeats.confidence >= MIN_BEAT_CONFIDENCE
@@ -245,7 +249,7 @@ object TransitionPlanner {
             headHalved -> "head"
             else -> null
         }
-        val result = alignGrids(plan, tail, next, tailKey, headKey, tailVocal)
+        val result = alignGrids(plan, tail, next, tailKey, headKey, tailVocal, headVocal)
         return if (halved == null) result else result.copy(halved = halved)
     }
 
@@ -256,6 +260,7 @@ object TransitionPlanner {
         tailKey: KeyDetector.Key?,
         headKey: KeyDetector.Key?,
         tailVocal: VocalCurve?,
+        headVocal: VocalCurve?,
     ): Plan {
         // 拍号：两边都认出来又不一样（3/4 接 4/4）就不做 DJ 式交接，对不上小节
         val tailBar = tail.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats
@@ -290,7 +295,7 @@ object TransitionPlanner {
                 listOf(plan)
             }
             for (start in starts) for (beats in lengths) for (speed in speeds) for (backBars in 0..MAX_BACK_BARS) {
-                val p = beatMix(start, tail, next, ratio, beats, speed, backBars * bar, longBeats, skips) ?: continue
+                val p = beatMix(start, tail, next, ratio, beats, speed, backBars * bar, longBeats, skips, tailVocal, headVocal) ?: continue
                 val cost = p.cost!! + if (start === plan) 0.0 else INTRO_SKIP_COST
                 if (best == null || cost < best.cost!!) best = p.copy(cost = cost)
             }
@@ -298,6 +303,8 @@ object TransitionPlanner {
         best?.let { return it }
         val mixSkip = skips.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key?.let { "mix_$it" }
         if (meterClash && diff > MAX_TEMPO_DIFF) return echoOut(plan, tail, bar, tailVocal, "mix_meter_clash")
+        // 拍号不同时对到拍子上也对不上小节（重拍错位更明显），保持原来的过渡不挪
+        if (meterClash) return plan.copy(beatSkip = mixSkip)
         if (diff > MAX_TEMPO_DIFF) return echoOut(plan, tail, bar, tailVocal, mixSkip ?: "tempo_diff")
         if (plan.mode == Mode.FADE_IN) return plan.copy(beatSkip = "mode")
 
@@ -374,6 +381,8 @@ object TransitionPlanner {
         backBeats: Int,
         longBeats: Int,
         skips: MutableList<String>,
+        tailVocal: VocalCurve? = null,
+        headVocal: VocalCurve? = null,
     ): Plan? {
         val audioEnd = plan.audioEndMs ?: return null
         val fadeStartUs = (audioEnd - (plan.naturalFadeMs ?: 0)) * 1000.0
@@ -448,6 +457,10 @@ object TransitionPlanner {
             half * pA / speed * residual / (MAX_DRIFT_MS * 1000) * DRIFT_COST +
             backBeats.toDouble() / beats * BACK_COST +
             densityCost(tailDensity, headDensity)
+        // 两首都有人声的拍子叠在一起（两个人同时唱）扣分：逐拍取两边人声概率的乘积求平均，
+        // 按交接长度折算（叠得越久越难听），几乎全程都在对唱时短交接会胜出
+        val vocalClash = vocalClash(tailVocal, headVocal, tailFrom, pA, firstB, pA / speed, beats)
+        val totalCost = cost + (vocalClash ?: 0.0) * VOCAL_CLASH_COST * beats / longBeats
         return plan.copy(
             cutMs = cut,
             outHoldMs = midMs - cut,
@@ -463,8 +476,31 @@ object TransitionPlanner {
             headGrid = headLabel,
             tailDensityDb = tailDensity,
             headDensityDb = headDensity,
-            cost = cost,
+            cost = totalCost,
+            vocalClash = vocalClash,
         )
+    }
+
+    /** 交接里逐拍两首人声概率乘积的平均；任一边没有数据时 null */
+    private fun vocalClash(
+        tail: VocalCurve?,
+        head: VocalCurve?,
+        tailFromUs: Double,
+        tailStepUs: Double,
+        headFromUs: Double,
+        headStepUs: Double,
+        beats: Int,
+    ): Double? {
+        if (tail == null || head == null) return null
+        var sum = 0.0
+        var n = 0
+        for (i in 0 until beats) {
+            val a = tail.at((tailFromUs + i * tailStepUs).toLong()) ?: continue
+            val b = head.at((headFromUs + i * headStepUs).toLong()) ?: continue
+            sum += a * b
+            n++
+        }
+        return if (n * 2 >= beats) sum / n else null
     }
 
     private fun gridCost(label: String) = when (label) {
@@ -486,7 +522,7 @@ object TransitionPlanner {
      * 上一首本身就是长淡出、或者下一首是慢慢起来的，就不用回声，返回原方案。
      *
      * 回声会把停下前那一拍反复放，那一拍里有人声就会一直重复半句歌词，很难听；停下那一刻还在唱也会把一句话切断。
-     * 所以从最后一个小节往前一个个小节（最多 [ECHO_MAX_BACK_US]）找附近没有人声的，都有人声就不用回声。
+     * 所以从最后一个小节往前一个个小节（最多 [ECHO_MAX_BACK_BARS] 小节、不超过 [ECHO_MAX_BACK_US]）找附近没有人声的，都有人声就不用回声。
      * 没有人声概率（模型没跑成）时也不用回声：宁可退回普通淡出。
      */
     private fun echoOut(plan: Plan, tail: Beats, bar: Int, vocal: VocalCurve?, reason: String): Plan {
@@ -512,7 +548,7 @@ object TransitionPlanner {
         var tried = 0
         while (true) {
             val atUs = tail.firstBeatUs + k * pA
-            if (atUs < tail.validFromUs || lastAtUs - atUs > ECHO_MAX_BACK_US) break
+            if (atUs < tail.validFromUs || lastAtUs - atUs > minOf(ECHO_MAX_BACK_US, ECHO_MAX_BACK_BARS * bar * pA)) break
             // 送进回声的那一拍，加上停下之后一小会儿（人声被切断也难听）
             val p = vocal.maxIn((atUs - delayUs - ECHO_VOCAL_MARGIN_US).toLong(), (atUs + ECHO_VOCAL_MARGIN_US).toLong())
             if (p != null && p < ECHO_MAX_VOCAL) {
@@ -701,6 +737,12 @@ object TransitionPlanner {
     private const val INTRO_SKIP_COST = 0.5
     private const val DENSITY_COST = 0.5
 
+    /**
+     * 长交接里两首人声完全重叠（每拍都两边都在唱）时加的代价，短交接按拍数折半。
+     * 取 0.8 时重叠程度超过约 0.875 短交接才胜出（[SHORT_MIX_COST] 0.35）：对唱略多的长交接听着仍然可以
+     */
+    private const val VOCAL_CLASH_COST = 0.8
+
     /** 密度从 -[DENSITY_SPAN_DB] dB（空）到 0 dB（满）线性扣分 */
     private const val DENSITY_SPAN_DB = 10.0
 
@@ -741,7 +783,10 @@ object TransitionPlanner {
     private const val ECHO_MAX_VOCAL = 0.75f
 
     /** 回声点最多往前挪多久去躲人声（再往前就丢太多了） */
-    private const val ECHO_MAX_BACK_US = 12_000_000.0
+    private const val ECHO_MAX_BACK_US = 5_000_000.0
+
+    /** 回声点最多往前挪几个小节（再往前就不是"结尾"了，回声后面那段原曲被切掉太多） */
+    private const val ECHO_MAX_BACK_BARS = 2
 
     /** 看人声时回声那一拍前后各多看多久 */
     private const val ECHO_VOCAL_MARGIN_US = 300_000.0

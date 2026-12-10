@@ -302,7 +302,7 @@ private class Analyses(private val net: BeatNetwork?, private val vocalNet: Voca
     private fun finish(s: SegmentAnalysis) = s.finishBeats(
         net,
         onModelError = { modelErrors++; System.err.println("model error: $it") },
-        vocalNet = if (s.tail) vocalNet else null,
+        vocalNet = vocalNet,
         onVocalError = { System.err.println("vocal error: $it") },
     )
 }
@@ -759,6 +759,7 @@ fun main(args: Array<String>) {
                     null -> tailEnv?.let { TransitionPlanner.plan(it, durationMs, MAX_FADE_MS, head) }
                         ?.let { TransitionPlanner.alignBeats(it, tailEnv.beats, headEnv?.beats, tailEnv.key, headEnv?.key,
                             if (ignoreVocal) tailEnv.vocal?.let { v -> VocalCurve(v.firstCenterUs, v.hopUs, FloatArray(v.probs.size)) } else tailEnv.vocal,
+                            headEnv?.vocal,
                         ) }
                         ?: TransitionPlanner.fixed(durationMs, MAX_FADE_MS)
                     "CROSSFADE" -> TransitionPlanner.fixed(durationMs, c.crossfadeMs ?: MAX_FADE_MS).copy(source = "forced")
@@ -816,6 +817,8 @@ fun main(args: Array<String>) {
                     "echo_skip" to plan.echoSkip,
                     "echo_vocal" to plan.echoVocal,
                     "echo_back_ms" to plan.echoBackMs,
+                    "vocal_clash" to plan.vocalClash,
+                    "head_vocal_max" to headEnv?.vocal?.probs?.maxOrNull(),
                     "tail_vocal_max" to tailEnv?.vocal?.probs?.maxOrNull(),
                     "plan" to linkedMapOf(
                         "cut_ms" to plan.cutMs, "out_hold_ms" to plan.outHoldMs, "out_fade_ms" to plan.outFadeMs,

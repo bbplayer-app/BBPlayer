@@ -13,7 +13,7 @@ import kotlin.math.min
  * @param endUs 实际解码到的最后的媒体时间（结尾分析时就是这首真正的长度）
  * @param beats 节拍网格（拍子不清楚、太短时是 null），时间换成了媒体时间
  * @param key 这一段的调性，算不出来时是 null
- * @param vocal 结尾渐弱前一段的人声概率，回声收尾用
+ * @param vocal 人声概率：结尾是渐弱前一段（回声收尾躲人声、对拍算双人声碰撞），开头是整段（对拍算双人声碰撞）
  */
 class Envelope(
     val startUs: Long,
@@ -245,7 +245,7 @@ class SegmentAnalysis(
      *
      * @param net 节拍模型，null 或失败时退回谱通量
      * @param onModelError 模型出错时回调（记日志用），之后仍按谱通量继续
-     * @param vocalNet 人声模型，结尾分析时用来算渐弱前一段的人声概率；null 或失败时不算（回声收尾就不做）
+     * @param vocalNet 人声模型：结尾算渐弱前一段、开头算整段的人声概率；null 或失败时不算（回声收尾就不做，对拍不算双人声）
      */
     fun finishBeats(
         net: BeatNetwork?,
@@ -282,6 +282,11 @@ class SegmentAnalysis(
                 vocal = runCatching {
                     VocalDetector.curve(spectra, originUs, refUs - VOCAL_BEFORE_US, refUs + VOCAL_AFTER_US, vocalNet)
                 }.onFailure(onVocalError).getOrNull()
+                vocalNanos = System.nanoTime() - vocalStart
+            } else if (vocalNet != null) {
+                val endUs = (spectra.sampleCount * 1_000_000L / AudioFrontend.SAMPLE_RATE)
+                val vocalStart = System.nanoTime()
+                vocal = runCatching { VocalDetector.curve(spectra, originUs, 0, endUs, vocalNet) }.onFailure(onVocalError).getOrNull()
                 vocalNanos = System.nanoTime() - vocalStart
             }
         }

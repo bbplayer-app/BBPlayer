@@ -249,6 +249,7 @@ class CrossfadeController(
                                 tailEnv?.key,
                                 headEnv?.key,
                                 tailEnv?.vocal,
+                                headEnv?.vocal,
                             )
                         }
                     }
@@ -395,6 +396,7 @@ class CrossfadeController(
                 "crossfade.echo_vocal" to plan.echoVocal?.let { "%.2f".format(it) },
                 "crossfade.echo_back_ms" to plan.echoBackMs,
                 "crossfade.cost" to plan.cost?.let { "%.2f".format(it) },
+                "crossfade.vocal_clash" to plan.vocalClash?.let { "%.2f".format(it) },
                 "crossfade.tail_beat_ms" to plan.beats?.tailBeatMs,
                 "crossfade.head_beat_ms" to plan.beats?.headBeatMs,
                 "track.duration_ms" to durationMs,

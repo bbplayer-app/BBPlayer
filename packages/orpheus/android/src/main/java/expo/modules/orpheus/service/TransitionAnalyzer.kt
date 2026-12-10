@@ -387,7 +387,7 @@ class TransitionAnalyzer(
                 s.finishBeats(
                     net = beatModel(),
                     onModelError = { NativeLog.warning(LogTags.AUDIO, "crossfade.beat_model_failed", error = it) },
-                    vocalNet = if (s.tail) vocalModel() else null,
+                    vocalNet = vocalModel(),
                     onVocalError = { NativeLog.warning(LogTags.AUDIO, "crossfade.vocal_model_failed", error = it) },
                 )
             }.onFailure {

@@ -33,6 +33,7 @@ object TransitionReport {
         "headGrid" to plan.headGrid,
         "halved" to plan.halved,
         "cost" to plan.cost,
+        "vocalClash" to plan.vocalClash,
         "echoDelayMs" to plan.echoDelayMs?.toDouble(),
         "echoSkip" to plan.echoSkip,
         "echoVocal" to plan.echoVocal,

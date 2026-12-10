@@ -22,6 +22,13 @@ interface VocalNetwork {
 class VocalCurve(val firstCenterUs: Long, val hopUs: Long, val probs: FloatArray) {
     fun centerUs(i: Int): Long = firstCenterUs + i * hopUs
 
+    /** 离 [us] 最近那块的概率；[us] 不在这段里（差出半个间隔以上）时返回 null */
+    fun at(us: Long): Float? {
+        if (probs.isEmpty()) return null
+        val i = Math.round((us - firstCenterUs).toDouble() / hopUs).toInt()
+        return if (i in probs.indices) probs[i] else null
+    }
+
     /** 中心落在 [fromUs, toUs] 里的几块里最大的概率；一块都没有时返回 null */
     fun maxIn(fromUs: Long, toUs: Long): Float? {
         var best: Float? = null
