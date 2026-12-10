@@ -247,7 +247,9 @@ object TransitionPlanner {
             val clash = keyClash(tailKey, headKey)
             if (clash) skips.add("key_clash")
             // 调性打架时不做长交接（两首长时间叠在一起会打架）
-            val lengths = if (clash) listOf(shortBeats) else listOf(longBeats, shortBeats)
+            // 快歌（两首都快）叠 16 拍太乱，也只做短交接
+            val fast = minOf(tail.bpm, next.bpm * ratio) >= FAST_BPM
+            val lengths = if (clash || fast) listOf(shortBeats) else listOf(longBeats, shortBeats)
             val speeds = if (diff > MIN_STRETCH) listOf(1.0, matched) else listOf(1.0)
             for (beats in lengths) for (speed in speeds) for (backBars in 0..MAX_BACK_BARS) {
                 val p = beatMix(plan, tail, next, ratio, beats, speed, backBars * bar, longBeats, skips) ?: continue
@@ -379,14 +381,10 @@ object TransitionPlanner {
             return null
         }
 
-        // 两首在交接那段都很满就不叠：人声叠人声、整套编曲叠整套编曲，对上拍也是糊的
+        // 两首在交接那段有多满只进代价（满的叠在一起扣分），不硬拦：评测台上两首都满的 Daft Punk 对拍听着没问题
         val tailDensity = tail.grid.structure?.meanDensity((kEnd - beats).toInt(), beats)
         val headBeats = Math.round(beats * pA / speed / next.periodUs).toInt().coerceAtLeast(1)
         val headDensity = next.grid.structure?.meanDensity(jFirst.toInt(), headBeats)
-        if (tailDensity != null && headDensity != null && tailDensity > -DENSE_DB && headDensity > -DENSE_DB) {
-            skips += "dense"
-            return null
-        }
         // 下一首的 midB 落在上一首的 midA 上；下一首进来后放了 midB − h，上一首同时走了 speed 倍的媒体时间
         val entryUs = midA - speed * (midB - h)
         val entryMs = (entryUs / 1000).roundToLong()
@@ -453,7 +451,7 @@ object TransitionPlanner {
         val echoAtUs = tail.firstBeatUs + k * pA
         // 结尾淡出时拍子常认不出来，网格往后外推一段：回声点差几十毫秒听不出来
         if (echoAtUs < tail.validFromUs || echoAtUs > tail.validToUs + ECHO_MAX_EXTRAPOLATE_US) return skipped
-        val delayUs = if (pA >= ECHO_MIN_DELAY_US) pA else 2 * pA
+        val delayUs = echoDelayUs(pA)
         val echoAt = (echoAtUs / 1000).roundToLong()
         val cut = echoAt - ECHO_LEAD_MS
         if (cut <= 0) return skipped
@@ -463,7 +461,8 @@ object TransitionPlanner {
             cutMs = cut,
             outHoldMs = hold,
             outFadeMs = (delayUs * ECHO_REPEATS / 1000).roundToLong(),
-            inOffsetMs = hold,
+            // 回声单独响一会儿下一首再进来，不然回声被盖住听着像切歌
+            inOffsetMs = hold + (delayUs * maxOf(1L, Math.round(ECHO_SOLO_US / delayUs)) / 1000).roundToLong(),
             inFadeMs = inFade,
             mode = Mode.ECHO_OUT,
             beats = null,
@@ -612,8 +611,29 @@ object TransitionPlanner {
     /** 密度从 -[DENSITY_SPAN_DB] dB（空）到 0 dB（满）线性扣分 */
     private const val DENSITY_SPAN_DB = 10.0
 
-    /** 回声收尾：回声间隔至少这么长（拍子太快就隔两拍）、回声响几次、切点比停下早多久、下一首淡入多长 */
-    private const val ECHO_MIN_DELAY_US = 300_000.0
+    /**
+     * 回声间隔按速度挑拍数，落在 250–450 ms 的好听区间里：慢歌半拍；常规流行、电音附点八分（3/4 拍，
+     * DJ 常用，自带切分感）；快歌 1、3/2、2 拍里挑最接近 350 ms 的
+     */
+    private fun echoDelayUs(beatUs: Double): Double {
+        val bpm = 60_000_000.0 / beatUs
+        val multiples = when {
+            bpm < ECHO_SLOW_BPM -> listOf(0.5)
+            bpm < ECHO_FAST_BPM -> listOf(0.75)
+            else -> listOf(1.0, 1.5, 2.0)
+        }
+        return multiples.map { it * beatUs }.minBy { abs(it - ECHO_TARGET_DELAY_US) }
+    }
+
+    private const val ECHO_SLOW_BPM = 110.0
+    private const val ECHO_FAST_BPM = 145.0
+    private const val ECHO_TARGET_DELAY_US = 350_000.0
+
+    /** 回声单独响大约这么久下一首才进来（取整到回声次数，至少一次） */
+    private const val ECHO_SOLO_US = 700_000.0
+
+    /** 两首都不低于这个速度时只做短交接 */
+    private const val FAST_BPM = 160.0
     private const val ECHO_REPEATS = 6
     private const val ECHO_LEAD_MS = 1500L
     private const val ECHO_IN_FADE_MS = 300L
@@ -654,8 +674,6 @@ object TransitionPlanner {
     /** 离 [target] 拍最近的整小节拍数，至少一小节 */
     private fun barMultiple(target: Int, bar: Int) = (Math.round(target.toDouble() / bar).toInt() * bar).coerceAtLeast(bar)
 
-    /** 交接那段两首的中频响度都在这段响的部分以下这么多以内，算都很满 */
-    private const val DENSE_DB = 3.0
 
     /** DJ 式交接里下一首推上来至少要这么久 */
     private const val MIN_MIX_FADE_IN_MS = 1500L

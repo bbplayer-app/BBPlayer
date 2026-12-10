@@ -250,7 +250,9 @@ internal class MixBus(private val channels: Int, private val rate: Int) {
         var limited = 0
         var i = 0
         for (f in 0 until frames) {
-            g = if (need[f] < g) maxOf(need[f], g - attack) else minOf(need[f], g + release, 1f)
+            // 起压直接跟到 need：块内的斜坡已经由上面往回推做好了；峰值落在块开头时没法提前，
+            // 宁可增益跳一下也不让它冲过门限
+            g = if (need[f] < g) need[f] else minOf(need[f], g + release, 1f)
             if (g < 1f) limited++
             for (c in 0 until channels) {
                 var v = mix[i] * g
