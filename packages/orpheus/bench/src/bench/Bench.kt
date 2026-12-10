@@ -1,0 +1,730 @@
+package bench
+
+import expo.modules.orpheus.mixer.BassFilter
+import expo.modules.orpheus.mixer.EchoOut
+import expo.modules.orpheus.mixer.FloatRing
+import expo.modules.orpheus.mixer.MixBus
+import expo.modules.orpheus.mixer.TimeStretch
+import expo.modules.orpheus.mixer.TransitionShape
+import expo.modules.orpheus.mixer.addFrames
+import expo.modules.orpheus.mixer.fadeInGain
+import expo.modules.orpheus.service.AudioFrontend
+import expo.modules.orpheus.service.BeatNetwork
+import expo.modules.orpheus.service.Envelope
+import expo.modules.orpheus.service.SegmentAnalysis
+import expo.modules.orpheus.service.TransitionPlanner
+import expo.modules.orpheus.util.calculateLoudnessGainDb
+import expo.modules.orpheus.util.dbToLinear
+import java.io.DataInputStream
+import java.io.File
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToLong
+import kotlin.math.sqrt
+
+/*
+ * 离线评测台：在电脑上用手机里同一份分析 / 规划 / 混音代码跑金标准集，出每对歌的过渡方案、指标和试听文件。
+ *
+ * 和手机的差别：解码用 ffmpeg；采样率不同时下一首用 ffmpeg 重采样到上一首的采样率；
+ * 切点处的拼接是逐采样精确的（手机上靠波形对齐）；响度归一用 ffmpeg 的 EBU R128 测量值。
+ */
+
+private const val CHANNELS = 2
+private const val BLOCK = 512
+private const val MAX_FADE_MS = 6000L
+private const val TEMPO_RAMP_MS = 2500L
+private const val PRE_SEC = 8.0
+private const val POST_SEC = 6.0
+
+private const val TAIL_WINDOW_US = 45_000_000L
+private const val TAIL_END_MARGIN_US = 100_000L
+private const val TAIL_BLOCK_US = 50_000L
+private const val HEAD_BLOCK_US = 10_000L
+private const val HEAD_WINDOW_US = 15_000_000L
+private const val HEAD_BEAT_WINDOW_US = 30_000_000L
+
+// ---------- 小工具 ----------
+
+private fun run(vararg cmd: String): String {
+    val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
+    val out = p.inputStream.bufferedReader().readText()
+    p.waitFor()
+    if (p.exitValue() != 0) error("${cmd.joinToString(" ")} failed:\n${out.takeLast(2000)}")
+    return out
+}
+
+private fun dbfs(x: Double) = if (x <= 0) -200.0 else 20 * log10(x)
+
+private fun fmt(x: Double?, digits: Int = 1) = x?.let { "%.${digits}f".format(it) } ?: "-"
+
+/** 最小的 JSON 输出（只需要写，不需要读） */
+private fun json(v: Any?, indent: String = ""): String = when (v) {
+    null -> "null"
+    is String -> "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
+    is Double -> if (v.isFinite()) "%.4f".format(v).trimEnd('0').trimEnd('.') else "null"
+    is Float -> json(v.toDouble(), indent)
+    is Number, is Boolean -> v.toString()
+    is Map<*, *> -> if (v.isEmpty()) "{}" else v.entries.joinToString(",\n", "{\n", "\n$indent}") {
+        "$indent  ${json(it.key.toString())}: ${json(it.value, "$indent  ")}"
+    }
+    is Iterable<*> -> v.joinToString(", ", "[", "]") { json(it, indent) }
+    is DoubleArray -> json(v.toList(), indent)
+    else -> json(v.toString())
+}
+
+// ---------- 读清单（Python 转成简单的行格式，省得写 JSON 解析） ----------
+
+private class Case(
+    val id: String,
+    val suite: String,
+    val tracks: List<String>,
+    val refBpm: List<Double?>,
+    val refKey: List<String?>,
+    val allowed: List<String>,
+    val forbidModes: List<String>,
+    val forbidSkips: List<String>,
+    val maxPeakDb: Double,
+    val bpmTolPct: Double,
+    val variants: List<List<String>>,
+    val note: String?,
+)
+
+private fun loadManifest(path: File): List<Case> {
+    val script = """
+import json, sys
+m = json.load(open(sys.argv[1]))
+out = []
+for c in m['cases']:
+    e = c.get('expect', {})
+    r = c.get('reference', {}) or {}
+    def lst(x): return x if isinstance(x, list) else ([] if x is None else [x])
+    out.append({
+        'id': c['id'], 'suite': c.get('suite', ''), 'tracks': c['tracks'],
+        'bpm': [b if isinstance(b, (int, float)) else None for b in lst(r.get('bpm'))],
+        'key': [k if isinstance(k, str) else None for k in lst(r.get('key'))],
+        'allowed': lst(e.get('allowed_modes')), 'forbid_modes': lst(e.get('forbid_modes')),
+        'forbid_skips': lst(e.get('forbid_skip_reasons')),
+        'max_peak': e.get('max_peak_dbfs', -0.3), 'bpm_tol': e.get('bpm_tolerance_pct', 4),
+        'variants': e.get('variants') or [], 'note': e.get('note') or c.get('acceptance'),
+    })
+for o in out:
+    print('\t'.join([o['id'], o['suite'], '|'.join(o['tracks']),
+        '|'.join('' if b is None else str(b) for b in o['bpm']),
+        '|'.join('' if k is None else k for k in o['key']),
+        '|'.join(o['allowed']), '|'.join(o['forbid_modes']), '|'.join(o['forbid_skips']),
+        str(o['max_peak']), str(o['bpm_tol']), ';'.join('|'.join(v) for v in o['variants']),
+        (o['note'] or '').replace('\t', ' ').replace('\n', ' ')]))
+"""
+    val text = run("python3", "-c", script, path.path)
+    fun parts(s: String) = if (s.isEmpty()) emptyList() else s.split("|")
+    return text.lines().filter { it.isNotBlank() }.map { line ->
+        val f = line.split("\t")
+        Case(
+            id = f[0], suite = f[1], tracks = parts(f[2]),
+            refBpm = parts(f[3]).map { it.toDoubleOrNull() }, refKey = parts(f[4]).map { it.ifEmpty { null } },
+            allowed = parts(f[5]), forbidModes = parts(f[6]), forbidSkips = parts(f[7]),
+            maxPeakDb = f[8].toDouble(), bpmTolPct = f[9].toDouble(),
+            variants = if (f[10].isEmpty()) emptyList() else f[10].split(";").map { it.split("|") },
+            note = f.getOrNull(11)?.ifEmpty { null },
+        )
+    }
+}
+
+// ---------- 解码、响度 ----------
+
+private class Audio(val path: String, val rate: Int, val pcm: FloatArray) {
+    val frames get() = pcm.size / CHANNELS
+    val durationUs get() = frames * 1_000_000L / rate
+}
+
+private class Loudness(val integrated: Double, val truePeak: Double)
+
+private class Decoder(private val golden: File, private val cache: File) {
+    private val memo = LinkedHashMap<String, Audio>()
+
+    fun nativeRate(path: String): Int = run(
+        "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate",
+        "-of", "csv=p=0", File(golden, path).path,
+    ).trim().lines().first().trim().toInt()
+
+    /** 解码成交错双声道浮点；[rate] 为 null 时用原采样率 */
+    fun decode(path: String, rate: Int? = null): Audio {
+        val r = rate ?: nativeRate(path)
+        val key = "$path@$r"
+        memo[key]?.let { return it }
+        // 只留最近几首，整套跑下来解码结果会撑爆堆
+        if (memo.size >= MEMO_TRACKS) memo.remove(memo.keys.first())
+        return memo.getOrPut(key) {
+            val f = File(cache, path.replace('/', '_') + ".$r.f32")
+            if (!f.exists()) {
+                cache.mkdirs()
+                run(
+                    "ffmpeg", "-v", "error", "-y", "-i", File(golden, path).path, "-ac", "2",
+                    "-af", "aresample=$r:filter_size=64", "-f", "f32le", f.path,
+                )
+            }
+            val bytes = f.readBytes()
+            val fb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+            Audio(path, r, FloatArray(fb.remaining()).also { fb.get(it) })
+        }
+    }
+
+    fun loudness(path: String): Loudness {
+        val f = File(cache, path.replace('/', '_') + ".loud")
+        if (!f.exists()) {
+            val out = run(
+                "ffmpeg", "-v", "info", "-nostats", "-i", File(golden, path).path,
+                "-af", "ebur128=peak=true", "-f", "null", "-",
+            )
+            val summary = out.substringAfterLast("Summary:")
+            val i = Regex("""I:\s+(-?[\d.]+) LUFS""").find(summary)?.groupValues?.get(1) ?: "0"
+            val tp = Regex("""Peak:\s+(-?[\d.]+|-inf) dBFS""").find(summary)?.groupValues?.get(1) ?: "0"
+            f.writeText("$i $tp")
+        }
+        val (i, tp) = f.readText().trim().split(" ")
+        return Loudness(i.toDouble(), tp.toDoubleOrNull() ?: -200.0)
+    }
+}
+
+// ---------- 节拍模型（Python 子进程跑同一个 tflite） ----------
+
+private class PyNet(model: File, script: File) : BeatNetwork, AutoCloseable {
+    override val frames = 1500
+    private val proc = ProcessBuilder(
+        "uv", "run", "--quiet", "--no-project", "--with", "ai-edge-litert", "--with", "numpy",
+        "python", script.path, model.path,
+    ).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+    private val out: OutputStream = proc.outputStream.buffered(1 shl 20)
+    private val inp = DataInputStream(proc.inputStream.buffered(1 shl 16))
+    private val buf = ByteBuffer.allocate(4 + frames * AudioFrontend.MEL_BANDS * 4).order(ByteOrder.LITTLE_ENDIAN)
+    private val res = ByteArray(frames * 8)
+
+    override fun infer(mel: FloatArray, valid: Int, beat: FloatArray, downbeat: FloatArray) {
+        buf.clear()
+        buf.putInt(valid)
+        buf.asFloatBuffer().put(mel, 0, frames * AudioFrontend.MEL_BANDS)
+        out.write(buf.array())
+        out.flush()
+        inp.readFully(res)
+        val fb = ByteBuffer.wrap(res).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+        fb.get(beat, 0, frames)
+        fb.get(downbeat, 0, frames)
+    }
+
+    override fun close() {
+        out.close()
+        proc.waitFor(5, TimeUnit.SECONDS)
+        proc.destroy()
+    }
+}
+
+// ---------- 分析（和 TransitionAnalyzer 的两种任务一样） ----------
+
+private class Analyses(private val net: BeatNetwork?) {
+    private val memo = HashMap<String, Envelope?>()
+    var modelErrors = 0
+
+    fun tail(a: Audio) = memo.getOrPut("${a.path}@${a.rate}:tail") {
+        val dur = a.durationUs
+        analyze(a, SegmentAnalysis((dur - TAIL_WINDOW_US).coerceAtLeast(0), dur - TAIL_END_MARGIN_US, Long.MAX_VALUE, TAIL_BLOCK_US, true))
+    }
+
+    fun head(a: Audio) = memo.getOrPut("${a.path}@${a.rate}:head") {
+        analyze(a, SegmentAnalysis(0, HEAD_BEAT_WINDOW_US, HEAD_WINDOW_US, HEAD_BLOCK_US, false))
+    }
+
+    private fun analyze(a: Audio, s: SegmentAnalysis): Envelope? {
+        val chunk = 4096
+        val startFrame = (s.windowStartUs * a.rate / 1_000_000L).toInt().coerceIn(0, a.frames)
+        val tmp = FloatArray(chunk * CHANNELS)
+        var f = startFrame
+        while (f < a.frames) {
+            val n = min(chunk, a.frames - f)
+            System.arraycopy(a.pcm, f * CHANNELS, tmp, 0, n * CHANNELS)
+            s.push(f * 1_000_000L / a.rate, a.rate, CHANNELS, tmp, n)
+            f += n
+            if (s.reachedEnd && !s.beatsDone) s.finishBeats(net) { modelErrors++; System.err.println("model error: $it") }
+            // 开头分析收到窗口结尾就停（手机上也是到这里就结束任务）
+            if (s.reachedEnd && s.windowEndUs < a.durationUs - TAIL_END_MARGIN_US) break
+        }
+        if (!s.beatsDone) s.finishBeats(net)
+        return s.result()
+    }
+}
+
+// ---------- 渲染一次过渡 ----------
+
+private class Render(
+    val pcm: FloatArray,
+    val rate: Int,
+    /** 切点在输出里的帧号 */
+    val cutFrame: Int,
+    val stats: Map<String, Any?>,
+)
+
+/** 上一首接上后第 k 个输出帧对应的输入帧（相对切点）：倍率在 ramp 个输出帧里从 1 线性变到 target */
+private fun outputToInput(k: Double, target: Double, ramp: Double): Double {
+    if (target == 1.0) return k
+    val step = (target - 1) / ramp
+    return if (k <= ramp) k + step * k * k / 2 else ramp * (1 + target) / 2 + (k - ramp) * target
+}
+
+private fun inputToOutput(input: Double, target: Double, ramp: Double): Double {
+    if (target == 1.0) return input
+    val step = (target - 1) / ramp
+    val rampIn = ramp * (1 + target) / 2
+    return if (input <= rampIn) {
+        if (abs(step) < 1e-15) input else (-1 + sqrt(1 + 2 * step * input)) / step
+    } else {
+        ramp + (input - rampIn) / target
+    }
+}
+
+private fun render(a: Audio, b: Audio, plan: TransitionPlanner.Plan, gainA: Float, gainB: Float): Render {
+    val rate = a.rate
+    require(b.rate == rate)
+    fun msToFrames(ms: Long) = ms * rate / 1000
+    val cut = msToFrames(plan.cutMs).toInt().coerceIn(0, a.frames)
+    val pre = (PRE_SEC * rate).toInt().coerceAtMost(cut)
+    val byMedia = plan.mode == TransitionPlanner.Mode.BEAT_MIX
+    val target = plan.auxSpeed
+    val ramp = (TEMPO_RAMP_MS * rate / 1000).toDouble()
+    fun mediaFrames(ms: Long): Long =
+        if (byMedia) inputToOutput(msToFrames(ms).toDouble(), target, ramp).roundToLong() else msToFrames(ms)
+
+    val shape = TransitionShape(
+        holdFrames = mediaFrames(plan.outHoldMs),
+        fadeFrames = msToFrames(plan.outFadeMs),
+        inOffsetFrames = mediaFrames(plan.inOffsetMs),
+        inFadeFrames = msToFrames(plan.inFadeMs),
+        bassSwapFrames = plan.bassSwapMs?.let { mediaFrames(it) } ?: -1L,
+        bassRampFrames = TransitionShape.BASS_SWAP_RAMP_US * rate / 1_000_000L,
+        echoDelayFrames = plan.echoDelayMs?.let { msToFrames(it) } ?: 0L,
+    )
+    val echo = if (shape.echoDelayFrames > 0) EchoOut(CHANNELS, rate, shape.echoDelayFrames.toInt()) else null
+    val outEnd = shape.holdFrames + shape.fadeFrames
+    val inStart = msToFrames(plan.inStartMs).toInt().coerceIn(0, b.frames)
+    val total = (max(outEnd, shape.inOffsetFrames + shape.inFadeFrames) + (POST_SEC * rate).toLong()).toInt()
+    val out = FloatArray((pre + total) * CHANNELS)
+
+    // 切点前：上一首单独放
+    for (i in 0 until pre * CHANNELS) out[i] = a.pcm[(cut - pre) * CHANNELS + i] * gainA
+
+    // 上一首剩下的部分进缓冲，变速时过 Signalsmith
+    val restA = a.frames - cut
+    val ring = FloatRing(restA + 16, CHANNELS)
+    val tmpA = FloatArray(restA * CHANNELS)
+    for (i in tmpA.indices) tmpA[i] = a.pcm[cut * CHANNELS + i] * gainA
+    ring.writeFrames(tmpA, restA)
+    val stretcher = if (target != 1.0) TimeStretch(CHANNELS, rate).also {
+        it.setTarget(target, ramp.toLong().coerceAtLeast(1))
+        it.prime(ring, true)
+    } else null
+
+    val bus = MixBus(CHANNELS, rate)
+    val outBass = if (shape.bassSwapFrames >= 0) BassFilter(CHANNELS, rate) else null
+    val inBass = if (shape.bassSwapFrames >= 0) BassFilter(CHANNELS, rate) else null
+    val mix = FloatArray(BLOCK * CHANNELS)
+    val srcA = FloatArray(BLOCK * CHANNELS)
+    val srcB = FloatArray(BLOCK * CHANNELS)
+    var peak = 0f
+    var limited = 0L
+    var clipped = 0L
+    var dipFrames = 0L
+    var maxDip = 0f
+    var aDone = false
+    var k = 0L
+    while (k < total) {
+        val n = min(BLOCK.toLong(), total - k).toInt()
+        mix.fill(0f, 0, n * CHANNELS)
+        var outGain = 0f
+        var inGain = 0f
+        var pow0 = 0f
+        var pow1 = 0f
+        var decks = 0
+        if (!aDone && k < outEnd) {
+            val take: Int
+            if (stretcher != null) {
+                take = stretcher.read(ring, true, srcA, n)
+            } else {
+                take = min(n, ring.size)
+                ring.peek(srcA, take)
+                ring.skip(take)
+            }
+            if (take < n) srcA.fill(0f, take * CHANNELS, n * CHANNELS)
+            if (take == 0 && ring.size == 0) aDone = true
+            val g0 = shape.outgoingGain(k)
+            val g1 = shape.outgoingGain(k + n)
+            echo?.process(srcA, n, shape.echoSend(k), shape.echoSend(k + n), shape.echoWet(k), shape.echoWet(k + n), mix)
+            outBass?.setCutoff(shape.outgoingCutoffHz(k + n / 2))
+            addFrames(mix, srcA, n, CHANNELS, g0, g1, outBass, shape.outgoingLow(k), shape.outgoingLow(k + n))
+            outGain = g1
+            pow0 += g0 * g0
+            pow1 += g1 * g1
+            decks++
+        }
+        else if (echo != null && k < outEnd) {
+            echo.process(null, n, 0f, 0f, shape.echoWet(k), shape.echoWet(k + n), mix)
+        }
+        if (k + n > shape.inOffsetFrames) {
+            val off = (inStart + k - shape.inOffsetFrames).toInt()
+            for (i in 0 until n) {
+                val src = off + i
+                for (c in 0 until CHANNELS) {
+                    srcB[i * CHANNELS + c] = if (src in 0 until b.frames) b.pcm[src * CHANNELS + c] * gainB else 0f
+                }
+            }
+            val r0 = k - shape.inOffsetFrames
+            val g0 = if (r0 < 0) 0f else fadeInGain(r0, shape.inFadeFrames)
+            val g1 = fadeInGain(r0 + n, shape.inFadeFrames)
+            val swapping = inBass != null && k < shape.bassSwapFrames + shape.bassRampFrames
+            if (swapping) inBass!!.setCutoff(shape.incomingCutoffHz(k + n / 2))
+            addFrames(
+                mix, srcB, n, CHANNELS, g0, g1,
+                if (swapping) inBass else null,
+                1f - shape.outgoingLow(k), 1f - shape.outgoingLow(k + n),
+            )
+            inGain = g1
+            pow0 += g0 * g0
+            pow1 += g1 * g1
+            decks++
+        }
+        bus.process(mix, n, outGain, inGain, pow0, pow1, decks, stretcher != null && outGain > 0f)
+        peak = max(peak, bus.lastPeak)
+        limited += bus.lastLimitedFrames
+        clipped += bus.lastClippedSamples
+        if (bus.lastDipDb > 0.05f) dipFrames += n
+        maxDip = max(maxDip, bus.lastDipDb)
+        System.arraycopy(mix, 0, out, ((pre + k) * CHANNELS).toInt(), n * CHANNELS)
+        k += n
+    }
+    stretcher?.release()
+    var outPeak = 0f
+    var peakAt = 0
+    for (j in out.indices) if (abs(out[j]) > outPeak) { outPeak = abs(out[j]); peakAt = j / CHANNELS }
+    return Render(
+        out, rate, pre,
+        mapOf(
+            "out_peak_db" to dbfs(outPeak.toDouble()),
+            "out_peak_at_ms" to (peakAt - pre) * 1000.0 / rate,
+            "mix_peak_before_limit_db" to dbfs(peak.toDouble()),
+            "limited_ms" to limited * 1000.0 / rate,
+            "clipped_samples" to clipped,
+            "mid_dip_ms" to dipFrames * 1000.0 / rate,
+            "mid_dip_max_db" to maxDip.toDouble(),
+            "hold_frames" to shape.holdFrames,
+            "in_offset_frames" to shape.inOffsetFrames,
+        ),
+    )
+}
+
+// ---------- 指标 ----------
+
+/** 每 [hop] 帧一个 [win] 帧窗的均方根（dBFS） */
+private fun rmsTrack(pcm: FloatArray, rate: Int, from: Int, to: Int, winSec: Double, hopSec: Double): DoubleArray {
+    val win = (winSec * rate).toInt()
+    val hop = (hopSec * rate).toInt()
+    val out = ArrayList<Double>()
+    var s = from
+    while (s + win <= to) {
+        var sum = 0.0
+        for (i in s * CHANNELS until (s + win) * CHANNELS) sum += pcm[i] * pcm[i]
+        out.add(10 * log10(sum / (win * CHANNELS) + 1e-12))
+        s += hop
+    }
+    return out.toDoubleArray()
+}
+
+private fun percentile(x: DoubleArray, p: Double): Double {
+    if (x.isEmpty()) return Double.NaN
+    val s = x.sorted()
+    return s[((s.size - 1) * p).toInt()]
+}
+
+private fun transitionMetrics(r: Render, plan: TransitionPlanner.Plan, a: Audio, b: Audio, tail: Envelope?, head: Envelope?): Map<String, Any?> {
+    val rate = r.rate
+    val frames = r.pcm.size / CHANNELS
+    val hold = (r.stats["hold_frames"] as Long).toInt()
+    val inOff = (r.stats["in_offset_frames"] as Long).toInt()
+    val overlapStart = r.cutFrame + min(inOff, hold)
+    val overlapEnd = r.cutFrame + (plan.outTotalMs * rate / 1000).toInt().coerceAtLeast(inOff + 1)
+    // 响度鼓包：交接段短时响度（400ms）的最大值，比两边单独放时的高分位高出多少
+    val before = rmsTrack(r.pcm, rate, 0, r.cutFrame, 0.4, 0.1)
+    val after = rmsTrack(r.pcm, rate, min(frames, overlapEnd + rate), frames, 0.4, 0.1)
+    val during = rmsTrack(r.pcm, rate, max(0, overlapStart - rate / 2), min(frames, overlapEnd + rate / 2), 0.4, 0.1)
+    val ref = max(percentile(before, 0.9).takeIf { it.isFinite() } ?: -200.0, percentile(after, 0.9).takeIf { it.isFinite() } ?: -200.0)
+    val bump = if (during.isEmpty()) null else during.max() - ref
+    // 断档：切点之后最长的一段静音（50ms 窗低于 -45 dBFS）
+    val gapWin = rmsTrack(r.pcm, rate, r.cutFrame, min(frames, overlapEnd + 2 * rate), 0.05, 0.05)
+    var gap = 0
+    var run = 0
+    for (v in gapWin) {
+        run = if (v < -45) run + 1 else 0
+        gap = max(gap, run)
+    }
+    val m = linkedMapOf<String, Any?>(
+        "loudness_bump_db" to bump,
+        "longest_gap_ms" to gap * 50.0,
+    )
+    // 对拍误差：两首模型各自找到的拍点（互相独立）换到输出时间，重叠段里每拍到另一首最近拍点的距离
+    if (plan.mode == TransitionPlanner.Mode.BEAT_MIX) {
+        val tb = tail?.beats
+        val hb = head?.beats
+        if (tb != null && hb != null && tb.grid.beatTimesUs.isNotEmpty() && hb.grid.beatTimesUs.isNotEmpty()) {
+            val ramp = (TEMPO_RAMP_MS * rate / 1000).toDouble()
+            val cutUs = plan.cutMs * 1000.0
+            val aOut = tb.grid.beatTimesUs.map { t ->
+                val mediaUs = tb.originUs + t
+                r.cutFrame + inputToOutput((mediaUs - cutUs) * rate / 1e6, plan.auxSpeed, ramp)
+            }
+            val bOut = hb.grid.beatTimesUs.map { t ->
+                val mediaUs = hb.originUs + t
+                r.cutFrame + inOff + (mediaUs - plan.inStartMs * 1000.0) * rate / 1e6
+            }
+            val lo = (r.cutFrame + inOff).toDouble()
+            val hi = (r.cutFrame + hold + plan.outFadeMs * rate / 1000).toDouble()
+            val errs = aOut.filter { it in lo..hi }.mapNotNull { x -> bOut.minByOrNull { abs(it - x) }?.let { abs(it - x) * 1000 / rate } }
+            if (errs.isNotEmpty()) {
+                val e = errs.toDoubleArray()
+                m["beat_err_median_ms"] = percentile(e, 0.5)
+                m["beat_err_p90_ms"] = percentile(e, 0.9)
+                m["beat_err_n"] = e.size
+            }
+        }
+    }
+    return m
+}
+
+// ---------- 判定 ----------
+
+private fun modeName(p: TransitionPlanner.Plan) =
+    if (p.mode == TransitionPlanner.Mode.BEAT_MIX) "BEAT_MIX_${p.mixBeats}" else p.mode.name
+
+private fun bpmMatches(measured: Double?, ref: Double?, tolPct: Double): Boolean? {
+    if (ref == null) return null
+    if (measured == null) return false
+    return listOf(0.5, 1.0, 2.0, 2.0 / 3, 1.5).any { abs(measured * it - ref) / ref * 100 <= tolPct } &&
+        abs(measured - ref) / ref * 100 <= tolPct || listOf(0.5, 2.0).any { abs(measured * it - ref) / ref * 100 <= tolPct }
+}
+
+private fun bpmExact(measured: Double?, ref: Double?, tolPct: Double): Boolean? {
+    if (ref == null || measured == null) return null
+    return abs(measured - ref) / ref * 100 <= tolPct
+}
+
+/** 调性名统一成 “C#m”/“Eb” 之类的音级号 + 大小调再比 */
+private fun keyIndex(name: String?): Pair<Int, Boolean>? {
+    if (name == null) return null
+    val m = Regex("""^([A-Ga-g])([#b♯♭]?)\s*(m|min|minor)?""").find(name.trim()) ?: return null
+    val base = mapOf('C' to 0, 'D' to 2, 'E' to 4, 'F' to 5, 'G' to 7, 'A' to 9, 'B' to 11)[m.groupValues[1][0].uppercaseChar()]!!
+    val acc = when (m.groupValues[2]) { "#", "♯" -> 1; "b", "♭" -> -1; else -> 0 }
+    return Pair(((base + acc) % 12 + 12) % 12, m.groupValues[3].isNotEmpty())
+}
+
+// ---------- 主流程 ----------
+
+private fun writeWav(file: File, pcm: FloatArray, rate: Int) {
+    val data = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+    for (v in pcm) data.putShort((v.coerceIn(-1f, 1f) * 32767).toInt().toShort())
+    val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+    h.put("RIFF".toByteArray()).putInt(36 + data.capacity()).put("WAVE".toByteArray())
+    h.put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(CHANNELS.toShort()).putInt(rate)
+        .putInt(rate * CHANNELS * 2).putShort((CHANNELS * 2).toShort()).putShort(16)
+    h.put("data".toByteArray()).putInt(data.capacity())
+    file.outputStream().use { it.write(h.array()); it.write(data.array()) }
+}
+
+private fun encode(wav: File, m4a: File) {
+    run("ffmpeg", "-v", "error", "-y", "-i", wav.path, "-c:a", "aac", "-b:a", "192k", m4a.path)
+    wav.delete()
+}
+
+private fun beatsInfo(e: Envelope?): Map<String, Any?> {
+    val b = e?.beats ?: return mapOf("beats" to null, "key" to e?.key?.name)
+    val g = b.grid
+    val s = g.structure
+    return linkedMapOf(
+        "bpm" to b.bpm,
+        "confidence" to b.confidence,
+        "model" to g.model,
+        "hit" to g.hitRatio,
+        "contrast" to g.contrast,
+        "drift_pct" to g.driftPercent,
+        "coverage" to g.tempoAgreement,
+        "percussion" to g.percussion,
+        "valid_ms" to listOf(b.validFromUs / 1000, if (b.validToUs == Long.MAX_VALUE) null else b.validToUs / 1000),
+        "bar_beats" to s?.barBeats,
+        "downbeat_confidence" to s?.downbeatConfidence,
+        "phrase_confidence" to s?.phraseConfidence,
+        "key" to e.key?.name,
+        "key_confidence" to e.key?.confidence,
+    )
+}
+
+fun main(args: Array<String>) {
+    var golden = File("/Volumes/vault7/Programming/automix-golden")
+    var out = File("out")
+    var model: File? = null
+    var renderAudio = true
+    val only = ArrayList<String>()
+    var i = 0
+    while (i < args.size) {
+        when (args[i]) {
+            "--golden" -> golden = File(args[++i])
+            "--out" -> out = File(args[++i])
+            "--model" -> model = File(args[++i])
+            "--no-model" -> model = File("")
+            "--no-audio" -> renderAudio = false
+            "--case" -> only.addAll(args[++i].split(","))
+            else -> error("unknown arg ${args[i]}")
+        }
+        i++
+    }
+    val here = File(System.getProperty("bench.dir") ?: ".")
+    val modelFile = model ?: File(here, "../android/src/main/assets/beat_this_small0.int8.tflite")
+    out.mkdirs()
+    val cases = loadManifest(File(golden, "golden_manifest.json")).filter { only.isEmpty() || only.any { o -> it.id.startsWith(o) } }
+    val dec = Decoder(golden, File(out, "cache"))
+    val net = if (modelFile.path.isEmpty()) null else PyNet(modelFile, File(here, "beat_net.py"))
+    val analyses = Analyses(net)
+    val results = ArrayList<Map<String, Any?>>()
+    val rows = ArrayList<String>()
+    val skipCounts = HashMap<String, Int>()
+    val modeCounts = HashMap<String, Int>()
+    var passed = 0
+    var judged = 0
+    try {
+        for (c in cases) {
+            val pairs = ArrayList<Pair<String, List<String>>>()
+            for (t in 0 until c.tracks.size - 1) pairs.add(Pair(if (c.tracks.size > 2) "${c.id}#${t + 1}" else c.id, listOf(c.tracks[t], c.tracks[t + 1])))
+            c.variants.forEachIndexed { vi, v -> pairs.add(Pair("${c.id}~v${vi + 1}", v)) }
+            for ((pid, tracks) in pairs) {
+                val t0 = System.nanoTime()
+                val a = dec.decode(tracks[0])
+                val b = dec.decode(tracks[1], a.rate)
+                val bNative = dec.nativeRate(tracks[1])
+                val la = dec.loudness(tracks[0])
+                val lb = dec.loudness(tracks[1])
+                val gainA = dbToLinear(calculateLoudnessGainDb(la.integrated, la.truePeak))
+                val gainB = dbToLinear(calculateLoudnessGainDb(lb.integrated, lb.truePeak))
+                // 开头分析在手机上按下一首原采样率解；这里统一用重采样后的，差别只在频谱前端的重采样
+                val tailEnv = analyses.tail(a)
+                val headEnv = analyses.head(b)
+                val durationMs = a.durationUs / 1000
+                val head = TransitionPlanner.head(headEnv)
+                val plan = tailEnv?.let { TransitionPlanner.plan(it, durationMs, MAX_FADE_MS, head) }
+                    ?.let { TransitionPlanner.alignBeats(it, tailEnv.beats, headEnv?.beats, tailEnv.key, headEnv?.key) }
+                    ?: TransitionPlanner.fixed(durationMs, MAX_FADE_MS)
+                val r = render(a, b, plan, gainA, gainB)
+                val metrics = transitionMetrics(r, plan, a, b, tailEnv, headEnv)
+                val mode = modeName(plan)
+                modeCounts.merge(mode, 1, Int::plus)
+                plan.beatSkip?.let { skipCounts.merge(it, 1, Int::plus) }
+
+                // 判定
+                val fails = ArrayList<String>()
+                if (c.allowed.isNotEmpty() && mode !in c.allowed) fails.add("mode $mode ∉ ${c.allowed}")
+                if (mode in c.forbidModes || (mode.startsWith("BEAT_MIX") && "BEAT_MIX" in c.forbidModes)) fails.add("mode $mode forbidden")
+                plan.beatSkip?.let { s -> c.forbidSkips.firstOrNull { s.contains(it) }?.let { fails.add("skip $s") } }
+                val outPeak = r.stats["out_peak_db"] as Double
+                if (outPeak > c.maxPeakDb + 0.05) fails.add("peak ${fmt(outPeak, 2)}")
+                metrics["longest_gap_ms"]?.let { if ((it as Double) > 300 && mode != "HARD_CUT" && mode != "FADE_THEN_CUT") fails.add("gap ${it.toInt()}ms") }
+                metrics["beat_err_median_ms"]?.let { if ((it as Double) > 25) fails.add("beat_err ${fmt(it)}ms") }
+                val tailBpm = tailEnv?.beats?.bpm
+                val headBpm = headEnv?.beats?.bpm
+                val pairIndex = if (pid.contains('#')) pid.substringAfter('#').toInt() - 1 else 0
+                val refA = if (pid.contains('~')) null else c.refBpm.getOrNull(pairIndex)
+                val refB = if (pid.contains('~')) null else c.refBpm.getOrNull(pairIndex + 1)
+                val bpmA = bpmExact(tailBpm, refA, c.bpmTolPct)
+                val bpmB = bpmExact(headBpm, refB, c.bpmTolPct)
+                val bpmAoct = bpmMatches(tailBpm, refA, c.bpmTolPct)
+                val bpmBoct = bpmMatches(headBpm, refB, c.bpmTolPct)
+                val refKeyA = keyIndex(if (pid.contains('~')) null else c.refKey.getOrNull(pairIndex))
+                val refKeyB = keyIndex(if (pid.contains('~')) null else c.refKey.getOrNull(pairIndex + 1))
+                val keyA = tailEnv?.key?.let { Pair(it.tonic, it.minor) }
+                val keyB = headEnv?.key?.let { Pair(it.tonic, it.minor) }
+                val judgedCase = c.allowed.isNotEmpty() || c.forbidModes.isNotEmpty() || c.forbidSkips.isNotEmpty()
+                if (judgedCase) {
+                    judged++
+                    if (fails.isEmpty()) passed++
+                }
+                val secs = (System.nanoTime() - t0) / 1e9
+                val result = linkedMapOf<String, Any?>(
+                    "id" to pid,
+                    "suite" to c.suite,
+                    "tracks" to tracks,
+                    "rates" to listOf(a.rate, bNative),
+                    "loudness_gain_db" to listOf(dbfs(gainA.toDouble()), dbfs(gainB.toDouble())),
+                    "pass" to if (judgedCase) fails.isEmpty() else null,
+                    "fails" to fails,
+                    "mode" to mode,
+                    "beat_skip" to plan.beatSkip,
+                    "plan" to linkedMapOf(
+                        "cut_ms" to plan.cutMs, "out_hold_ms" to plan.outHoldMs, "out_fade_ms" to plan.outFadeMs,
+                        "in_offset_ms" to plan.inOffsetMs, "in_fade_ms" to plan.inFadeMs, "in_start_ms" to plan.inStartMs,
+                        "source" to plan.source, "aux_speed" to plan.auxSpeed, "bass_swap_ms" to plan.bassSwapMs,
+                        "tail_grid" to plan.tailGrid, "head_grid" to plan.headGrid, "halved" to plan.halved,
+                        "tempo_diff_pct" to plan.beats?.tempoDiffPct,
+                        "tail_density_db" to plan.tailDensityDb, "head_density_db" to plan.headDensityDb,
+                    ),
+                    "tail" to beatsInfo(tailEnv),
+                    "head" to beatsInfo(headEnv),
+                    "reference" to mapOf(
+                        "bpm" to listOf(refA, refB), "bpm_exact" to listOf(bpmA, bpmB), "bpm_octave_ok" to listOf(bpmAoct, bpmBoct),
+                        "key_ok" to listOf(
+                            refKeyA?.let { keyA == it }, refKeyB?.let { keyB == it },
+                        ),
+                    ),
+                    "metrics" to r.stats + metrics,
+                    "seconds" to secs,
+                )
+                results.add(result)
+                println(
+                    "%-34s %-12s %-14s bpm %s/%s conf %s/%s peak %s bump %s err %s %s".format(
+                        pid, mode, plan.beatSkip ?: "", fmt(tailBpm), fmt(headBpm),
+                        fmt(tailEnv?.beats?.confidence, 2), fmt(headEnv?.beats?.confidence, 2),
+                        fmt(outPeak, 2), fmt(metrics["loudness_bump_db"] as Double?),
+                        fmt(metrics["beat_err_median_ms"] as Double?),
+                        if (!judgedCase) "" else if (fails.isEmpty()) "PASS" else "FAIL ${fails.joinToString("; ")}",
+                    ),
+                )
+                rows.add(
+                    "| $pid | $mode | ${plan.beatSkip ?: ""} | ${fmt(tailBpm)} / ${fmt(headBpm)} | ${refA?.let { fmt(it) } ?: "-"} / ${refB?.let { fmt(it) } ?: "-"} " +
+                        "| ${fmt(tailEnv?.beats?.confidence, 2)} / ${fmt(headEnv?.beats?.confidence, 2)} " +
+                        "| ${tailEnv?.key?.name ?: "-"} / ${headEnv?.key?.name ?: "-"} | ${fmt(plan.auxSpeed, 3)} " +
+                        "| ${fmt(outPeak, 2)} | ${fmt(metrics["loudness_bump_db"] as Double?)} | ${fmt(metrics["beat_err_median_ms"] as Double?)} " +
+                        "| ${if (!judgedCase) "" else if (fails.isEmpty()) "✅" else "❌ " + fails.joinToString("; ")} |",
+                )
+                if (renderAudio) {
+                    val dir = File(out, "audio").also { it.mkdirs() }
+                    val wav = File(dir, "$pid.wav")
+                    writeWav(wav, r.pcm, r.rate)
+                    encode(wav, File(dir, "$pid.m4a"))
+                }
+            }
+        }
+    } finally {
+        net?.close()
+    }
+    File(out, "results.json").writeText(json(results) + "\n")
+    val md = StringBuilder()
+    md.appendLine("# AutoMix 评测台结果").appendLine()
+    md.appendLine("通过 $passed / $judged（有期望的用例）；模型出错 ${analyses.modelErrors} 次").appendLine()
+    md.appendLine("模式分布：" + modeCounts.entries.sortedByDescending { it.value }.joinToString("，") { "${it.key} ${it.value}" })
+    md.appendLine().appendLine("没对拍的原因：" + skipCounts.entries.sortedByDescending { it.value }.joinToString("，") { "${it.key} ${it.value}" })
+    md.appendLine()
+    md.appendLine("| 用例 | 模式 | 没对拍原因 | BPM 尾/头 | 参考 | 置信度 | 调性 | 变速 | 峰值 dB | 鼓包 dB | 拍误差 ms | 判定 |")
+    md.appendLine("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    rows.forEach { md.appendLine(it) }
+    File(out, "summary.md").writeText(md.toString())
+    println("\n通过 $passed / $judged；结果在 ${out.absolutePath}")
+}
+
+/** 解码缓存最多留几首 */
+private const val MEMO_TRACKS = 4

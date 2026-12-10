@@ -14,15 +14,18 @@ import kotlin.math.sqrt
 /**
  * 节拍分析：把一段音频（[AudioFrontend] 算好的频谱）变成起音强度曲线，再估出速度和一条匀速的节拍网格。
  *
- * 1. 起音强度：有节拍模型（beat_this）的输出时直接用它的逐帧拍点概率；
- *    没有时用公共频谱（46ms 窗、20ms 步长）→ 对数间隔的频带 → 对数压缩 → 半波整流的谱通量
- * 2. 速度：起音曲线的自相关，加上倍数梳和以 120 BPM 为中心的先验，选出最像“一拍”的周期
- * 3. 网格：在这个周期附近细扫周期和相位，找到和起音曲线最吻合的匀速网格；
- *    再在每个预测拍附近找真实起音峰，用回归修正周期和相位
- * 4. 置信度：预测拍里有多少真的落在起音峰上、网格比随机相位突出多少、前后两半的速度是否一致
- * 5. 小节和乐句（[Structure]）：按 4/4 拍假设。有模型时取模型“小节第一拍”概率最高的相位；
- *    没有时取底鼓和和声变化最集中的那一拍。
- *    每 4 小节（16 拍）一句，以小节为单位看音色和响度变化最大的地方，定乐句从哪一小节开始
+ * 有节拍模型（beat_this）的输出时：
+ * 1. 在逐帧拍点概率上找峰（过阈值的局部最大，抛物线插值到帧以下），得到一串拍点时间
+ * 2. 拍间隔取中位数当一拍；按这个间隔把相邻拍点连起来（允许中间漏一拍），最长的一段连续拍当作“有效区”，
+ *    前奏、自由速度、渐弱这些拍子乱的部分不参与拟合
+ * 3. 在有效区里用回归拟合匀速网格；置信度看命中率、有效区覆盖多少、前后两半速度是否一致
+ * 4. 拍号：模型“小节第一拍”的峰之间隔几拍，取最常见的（2..8，拿不准时按 4）；再取小节第一拍概率最高的相位
+ *
+ * 模型拍点太少时退回谱通量：公共频谱（46ms 窗、20ms 步长）→ 对数频带 → 半波整流的谱通量 →
+ * 自相关加以 120 BPM 为中心的先验估速度 → 细扫周期相位 → 回归修正；小节按 4/4、取底鼓和和声变化最集中的那一拍。
+ *
+ * 5. 乐句（[Structure]）：每 4 小节一句。以小节为单位算音色、音级、响度的自相似矩阵，
+ *    用棋盘核找变化最大的小节边界，再定乐句从哪一小节开始
  * 6. 编曲密度：每拍中频（约 250Hz–4kHz，人声和主要乐器）相对这段里响的部分低多少 dB
  * 7. 打击乐：高频（>5kHz，镲、军鼓）起音的占比。没有鼓的慢歌常把钢琴八分音符当成拍子（67 BPM 报成 135），
  *    这个占比很低，调用方据此不做长对拍
@@ -53,16 +56,43 @@ class BeatTracker {
         val percussion: Double = 0.0,
         /** 拍子和小节第一拍来自节拍模型（否则来自谱通量） */
         val model: Boolean = false,
+        /** 拍子可信的一段（相对第一个采样）；网格只在这段里拟合，外面是外推的 */
+        val validFromUs: Double = 0.0,
+        val validToUs: Double = Double.MAX_VALUE,
+        /** 模型找到的拍点（相对第一个采样），谱通量路径为空 */
+        val beatTimesUs: DoubleArray = DoubleArray(0),
     ) {
         fun beatUs(index: Int) = firstBeatUs + index * periodUs
+
+        /**
+         * 按一半速度重新看这张网格：怀疑把八分音符当成了拍子时用。
+         * 从小节第一拍那一侧取拍，结构信息只保留密度（两拍并一拍），小节和乐句置信度清零。
+         */
+        fun halved(): Grid {
+            val parity = (structure?.downbeat ?: 0) % 2
+            val density = structure?.density
+            val halfDensity = density?.let { d ->
+                FloatArray((d.size - parity + 1) / 2) { i ->
+                    val a = parity + 2 * i
+                    if (a + 1 < d.size) (d[a] + d[a + 1]) / 2 else d[a]
+                }
+            }
+            return copy(
+                bpm = bpm / 2,
+                periodUs = periodUs * 2,
+                firstBeatUs = firstBeatUs + parity * periodUs,
+                beatCount = (beatCount - parity + 1) / 2,
+                structure = halfDensity?.let { Structure(0, 0.0, 0, 0.0, it) },
+            )
+        }
     }
 
     /**
-     * 拍子以上的结构。拍号按 4/4 假设，下标都是网格里的拍序号（第 0 拍是 [Grid.firstBeatUs]）。
+     * 拍子以上的结构。下标都是网格里的拍序号（第 0 拍是 [Grid.firstBeatUs]）。
      *
-     * @param downbeat 第一个小节第一拍的序号（0..3），之后每 4 拍一个
+     * @param downbeat 第一个小节第一拍的序号（0 until [barBeats]），之后每 [barBeats] 拍一个
      * @param downbeatConfidence 0..1，最好的相位比第二好的突出多少
-     * @param phraseStart 第一个乐句开头的序号（0..15），之后每 16 拍一个
+     * @param phraseStart 第一个乐句开头的序号（0 until [phraseBeats]），之后每 [phraseBeats] 拍一个
      * @param phraseConfidence 0..1，不会高于 [downbeatConfidence]
      * @param density 每拍的中频响度，相对这段里响的部分（90% 分位）的 dB，越接近 0 越满
      */
@@ -72,7 +102,11 @@ class BeatTracker {
         val phraseStart: Int,
         val phraseConfidence: Double,
         val density: FloatArray,
+        /** 一小节几拍（拍号）；谱通量路径和拿不准时是 4 */
+        val barBeats: Int = BAR,
     ) {
+        val phraseBeats get() = barBeats * PHRASE_BARS
+
         /** [from] 起 [count] 拍的平均密度（只算有数据的拍），一拍都没有返回 null */
         fun meanDensity(from: Int, count: Int): Double? {
             val a = maxOf(0, from)
@@ -101,8 +135,13 @@ class BeatTracker {
     private var midEnv = FloatArray(0)
     private var groupEnv = FloatArray(0)
 
-    /** 起音曲线来自模型时为 true，此时 [env] 里是模型的拍点概率 */
+    /** 每帧全部频带的平均（整体响度） */
+    private var levelEnv = FloatArray(0)
+    private var chroma = FloatArray(0)
+
+    /** 网格来自模型时为 true（模型的拍点不用补起音延迟） */
     private var fromModel = false
+    private var beatAct: FloatArray? = null
     private var downbeatAct: FloatArray? = null
 
     /** 用公共频谱算出各条包络；有模型输出时起音曲线换成模型的拍点概率 */
@@ -114,6 +153,8 @@ class BeatTracker {
         highEnv = FloatArray(n)
         midEnv = FloatArray(n)
         groupEnv = FloatArray(n * GROUPS)
+        levelEnv = FloatArray(n)
+        chroma = spectra.chroma
         val bands = bandStart.size
         var prev = DoubleArray(bands)
         var cur = DoubleArray(bands)
@@ -125,12 +166,14 @@ class BeatTracker {
             var highFlux = 0.0
             var mid = 0.0
             var midCount = 0
+            var level = 0.0
             val g0 = f * GROUPS
             for (b in 0 until bands) {
                 var sum = 0.0
                 for (k in bandStart[b] until bandEnd[b]) sum += mag[m0 + k]
                 val v = ln(1 + LOG_GAIN * MAG_SCALE * sum / (bandEnd[b] - bandStart[b]))
                 cur[b] = v
+                level += v
                 if (f > 0) {
                     val d = max(0.0, v - prev[b])
                     flux += d
@@ -149,21 +192,21 @@ class BeatTracker {
             lowEnv[f] = lowFlux.toFloat()
             highEnv[f] = highFlux.toFloat()
             midEnv[f] = if (midCount > 0) (mid / midCount).toFloat() else 0f
+            levelEnv[f] = (level / bands).toFloat()
             env[f] = flux.toFloat()
         }
         frameUs = { spectra.frameToUs(it) }
-        fromModel = activations != null && activations.beat.size >= n && activations.downbeat.size >= n
-        if (fromModel) {
-            percussionValue = percussion(n)
-            System.arraycopy(activations!!.beat, 0, env, 0, n)
+        fromModel = false
+        if (activations != null && activations.beat.size >= n && activations.downbeat.size >= n) {
+            beatAct = activations.beat
             downbeatAct = activations.downbeat
         } else {
+            beatAct = null
             downbeatAct = null
         }
     }
 
     private var frameUs: (Double) -> Double = { 0.0 }
-    private var percussionValue = Double.NaN
 
     /**
      * 第 i 帧（可以是小数）对应的起音时间，相对第一个采样。
@@ -184,10 +227,16 @@ class BeatTracker {
         val n = if (endUs == Double.MAX_VALUE) {
             frames
         } else {
-            val latency = if (fromModel) 0.0 else ONSET_LATENCY_US
-            floor((endUs - latency) * frameRate / 1_000_000.0).toInt().coerceIn(0, frames)
+            floor(endUs * frameRate / 1_000_000.0).toInt().coerceIn(0, frames)
         }
         if (n < MIN_SEC * frameRate) return null
+        modelGrid(n)?.let { return it }
+        downbeatAct = null
+        return fluxGrid(n)
+    }
+
+    /** 谱通量路径：自相关估速度，细扫网格，回归修正 */
+    private fun fluxGrid(n: Int): Grid? {
         val o = normalizedOnsets(n) ?: return null
         val smooth = gaussianSmooth(o, SMOOTH_FRAMES)
 
@@ -230,11 +279,217 @@ class BeatTracker {
             contrast = contrast,
             jitterMs = fit.jitterFrames * 1000.0 / frameRate,
             driftPercent = drift,
-            structure = runCatching { structure(period, phase, beats, n) }.getOrNull(),
+            structure = runCatching { structure(period, phase, beats, n, BAR) }.getOrNull(),
             tempoAgreement = agreement,
-            percussion = if (fromModel) percussionValue else percussion(n),
-            model = fromModel,
+            percussion = percussion(n),
+            model = false,
         )
+    }
+
+    /**
+     * 模型路径：在拍点概率上找峰，最长的一段连续拍当有效区，在里面回归出匀速网格。
+     * 拍点不够（模型没听出拍子）返回 null，调用方退回谱通量。
+     */
+    private fun modelGrid(n: Int): Grid? {
+        val act = beatAct ?: return null
+        val peaks = pickPeaks(act, n, BEAT_THRESHOLD)
+        if (peaks.size < MIN_BEATS) return null
+        val ibi = median(DoubleArray(peaks.size - 1) { peaks[it + 1] - peaks[it] })
+        if (ibi < 60.0 * frameRate / MAX_BPM || ibi > 60.0 * frameRate / MIN_BPM) return null
+
+        // 把相邻拍点连成一段：间隔接近 1 拍（或漏了一拍时接近 2 拍）就接上，否则断开另起一段
+        val index = IntArray(peaks.size)
+        var bestStart = 0
+        var bestEnd = 0
+        var runStart = 0
+        for (i in 1..peaks.size) {
+            val steps = if (i < peaks.size) (peaks[i] - peaks[i - 1]) / ibi else Double.NaN
+            val r = if (steps.isNaN()) 0 else steps.roundToInt()
+            val joined = r in 1..2 && abs(steps - r) <= RUN_TOLERANCE
+            if (joined) {
+                index[i] = index[i - 1] + r
+            } else {
+                // 一段结束：按跨了多少拍比较
+                if (index[i - 1] - index[runStart] > index[bestEnd] - index[bestStart]) {
+                    bestStart = runStart
+                    bestEnd = i - 1
+                }
+                if (i < peaks.size) {
+                    runStart = i
+                    index[i] = 0
+                }
+            }
+        }
+        val span = index[bestEnd] - index[bestStart]
+        if (span + 1 < MIN_BEATS) return null
+        val ks = IntArray(bestEnd - bestStart + 1) { index[bestStart + it] - index[bestStart] }
+        val ts = DoubleArray(ks.size) { peaks[bestStart + it] }
+        val fit = fitLine(ks, ts, ks.indices.toList(), ibi) ?: return null
+
+        val half = span / 2
+        val first = fitLine(ks, ts, ks.indices.filter { ks[it] <= half }, fit.period)
+        val second = fitLine(ks, ts, ks.indices.filter { ks[it] >= half }, fit.period)
+        val drift = if (first != null && second != null) {
+            abs(first.period - second.period) / fit.period * 100
+        } else {
+            100.0
+        }
+
+        val period = fit.period
+        val fromFrame = ts.first()
+        val toFrame = ts.last()
+        var phase = fit.phase % period
+        if (phase < 0) phase += period
+        val beats = floor((n - 1 - phase) / period).toInt() + 1
+        val hitRatio = fit.hits.toDouble() / (span + 1)
+        val coverage = ((toFrame - fromFrame + period) / n).coerceIn(0.0, 1.0)
+        // 网格上的平均概率和有效区里平均概率之比，看网格是不是踩在峰上
+        var onGrid = 0.0
+        var onGridCount = 0
+        var all = 0.0
+        val a = fromFrame.toInt()
+        val b = min(n - 1, toFrame.toInt())
+        for (f in a..b) all += act[f]
+        var t = fromFrame
+        while (t <= toFrame + 0.5) {
+            val c = t.roundToInt().coerceIn(0, n - 1)
+            var m = 0f
+            for (f in max(0, c - 1)..min(n - 1, c + 1)) m = max(m, act[f])
+            onGrid += m
+            onGridCount++
+            t += period
+        }
+        val contrast = (onGrid / max(1, onGridCount)) / max(1e-9, all / max(1, b - a + 1))
+        val confidence = hitRatio *
+            (coverage / COVERAGE_FULL).coerceIn(0.0, 1.0) *
+            (1 - (drift / DRIFT_ZERO)).coerceIn(0.0, 1.0)
+        fromModel = true
+        val periodUs = period * 1_000_000.0 / frameRate
+        return Grid(
+            bpm = 60_000_000.0 / periodUs,
+            periodUs = periodUs,
+            firstBeatUs = frameToUs(phase),
+            beatCount = beats,
+            confidence = confidence,
+            hitRatio = hitRatio,
+            contrast = contrast,
+            jitterMs = fit.rmsFrames * 1000.0 / frameRate,
+            driftPercent = drift,
+            structure = runCatching { structure(period, phase, beats, n, meter(period, phase, n)) }.getOrNull(),
+            tempoAgreement = coverage,
+            percussion = percussion(n),
+            model = true,
+            validFromUs = frameToUs(fromFrame),
+            validToUs = frameToUs(toFrame),
+            beatTimesUs = DoubleArray(peaks.size) { frameToUs(peaks[it]) },
+        )
+    }
+
+    private class Line(val period: Double, val phase: Double, val hits: Int, val rmsFrames: Double)
+
+    /** 最小二乘拟合 t = phase + k * period，迭代去掉偏得太远的点 */
+    private fun fitLine(ks: IntArray, ts: DoubleArray, use: List<Int>, period0: Double): Line? {
+        var inliers = use
+        var p = period0
+        var ph = 0.0
+        repeat(3) { iter ->
+            if (inliers.size < MIN_BEATS / 2) return null
+            var sk = 0.0
+            var st = 0.0
+            var skk = 0.0
+            var skt = 0.0
+            for (i in inliers) {
+                sk += ks[i]
+                st += ts[i]
+                skk += ks[i].toDouble() * ks[i]
+                skt += ks[i] * ts[i]
+            }
+            val m = inliers.size
+            val den = m * skk - sk * sk
+            if (den <= 0) return null
+            p = (m * skt - sk * st) / den
+            ph = (st - p * sk) / m
+            if (iter < 2) {
+                val tol = p * HIT_FRACTION
+                inliers = use.filter { abs(ts[it] - (ph + ks[it] * p)) <= tol }
+            }
+        }
+        var sq = 0.0
+        for (i in inliers) sq += (ts[i] - (ph + ks[i] * p)).pow(2)
+        // 换回以第 0 帧为原点：ks 是从有效区第一拍数起的，ph 已经是那一拍的帧位置
+        return Line(p, ph, inliers.size, sqrt(sq / max(1, inliers.size)))
+    }
+
+    /** 过阈值的局部最大（前后各 [PEAK_RADIUS] 帧），抛物线插值；两个峰挨得太近只留高的 */
+    private fun pickPeaks(x: FloatArray, n: Int, threshold: Float): DoubleArray {
+        val out = ArrayList<Double>()
+        var lastFrame = -1
+        var lastValue = 0f
+        for (i in 0 until n) {
+            val v = x[i]
+            if (v < threshold) continue
+            var isMax = true
+            for (j in max(0, i - PEAK_RADIUS)..min(n - 1, i + PEAK_RADIUS)) {
+                if (x[j] > v || (x[j] == v && j < i)) {
+                    isMax = false
+                    break
+                }
+            }
+            if (!isMax) continue
+            val pos = if (i in 1 until n - 1) {
+                val a = x[i - 1].toDouble()
+                val c = x[i + 1].toDouble()
+                val d = a - 2 * v + c
+                if (d < 0) i + (0.5 * (a - c) / d).coerceIn(-0.5, 0.5) else i.toDouble()
+            } else {
+                i.toDouble()
+            }
+            if (lastFrame >= 0 && i - lastFrame <= PEAK_RADIUS) {
+                if (v > lastValue) out[out.size - 1] = pos
+                continue
+            }
+            out.add(pos)
+            lastFrame = i
+            lastValue = v
+        }
+        return out.toDoubleArray()
+    }
+
+    private fun median(x: DoubleArray): Double {
+        val s = x.sortedArray()
+        return if (s.size % 2 == 1) s[s.size / 2] else (s[s.size / 2 - 1] + s[s.size / 2]) / 2
+    }
+
+    /**
+     * 拍号：模型“小节第一拍”的峰落在第几拍，相邻两个隔几拍。2..8 里最常见的占到一定比例就用它，否则按 4。
+     */
+    private fun meter(period: Double, phase: Double, n: Int): Int {
+        val act = downbeatAct ?: return BAR
+        val peaks = pickPeaks(act, n, BEAT_THRESHOLD)
+        val beatIndex = ArrayList<Int>()
+        for (t in peaks) {
+            val k = ((t - phase) / period).roundToInt()
+            if (abs(t - (phase + k * period)) <= period * METER_SNAP) beatIndex.add(k)
+        }
+        val counts = IntArray(MAX_METER + 1)
+        var total = 0
+        for (i in 1 until beatIndex.size) {
+            val d = beatIndex[i] - beatIndex[i - 1]
+            if (d in MIN_METER..MAX_METER) {
+                counts[d]++
+                total++
+            } else if (d > MAX_METER) {
+                // 漏了一个小节第一拍：按 4 或 3 的整数倍算进去
+                for (m in intArrayOf(4, 3)) if (d % m == 0 && d / m <= 3) {
+                    counts[m]++
+                    total++
+                    break
+                }
+            }
+        }
+        if (total < MIN_METER_VOTES) return BAR
+        val best = counts.indices.maxBy { counts[it] }
+        return if (counts[best] >= total * METER_MIN_SHARE) best else BAR
     }
 
     private fun subWindowLags(o: DoubleArray): List<Double> {
@@ -269,79 +524,110 @@ class BeatTracker {
     }
 
     /** 小节、乐句和编曲密度，见 [Structure]。拍子太少返回 null */
-    private fun structure(period: Double, phase: Double, beats: Int, n: Int): Structure? {
-        if (beats < 2 * BAR) return null
+    private fun structure(period: Double, phase: Double, beats: Int, n: Int, bar: Int): Structure? {
+        if (beats < 2 * bar) return null
         val low = DoubleArray(beats)
         val mid = DoubleArray(beats)
+        val level = DoubleArray(beats)
         val vec = Array(beats) { DoubleArray(GROUPS) }
+        val pitch = Array(beats) { DoubleArray(12) }
         for (i in 0 until beats) {
             val center = phase + i * period
             // 底鼓：拍点附近低频的谱通量
             val c = center.roundToInt()
             for (f in max(0, c - 2)..min(n - 1, c + 3)) low[i] += lowEnv[f]
-            // 这一拍（拍点到下一拍）的平均音色和中频响度
+            // 这一拍（拍点到下一拍）的平均音色、音级和响度
             val a = center.roundToInt().coerceIn(0, n - 1)
             val b = (center + period).roundToInt().coerceIn(a + 1, n)
             for (f in a until b) {
                 mid[i] += midEnv[f]
+                level[i] += levelEnv[f]
                 for (g in 0 until GROUPS) vec[i][g] += groupEnv[f * GROUPS + g]
+                if (chroma.size >= (f + 1) * 12) for (k in 0 until 12) pitch[i][k] += chroma[f * 12 + k]
             }
             mid[i] /= (b - a)
+            level[i] /= (b - a)
             for (g in 0 until GROUPS) vec[i][g] /= (b - a)
+            // 音级只看分布，不看总量
+            val sum = pitch[i].sum()
+            if (sum > 1e-9) for (k in 0 until 12) pitch[i][k] /= sum
         }
 
-        // 小节第一拍：底鼓 + 和声变化（这一拍和上一拍的音色差）
-        val change = DoubleArray(beats) { i -> if (i == 0) Double.NaN else distance(vec[i], vec[i - 1]) }
-        val zLow = zScore(low)
-        val zChange = zScore(change)
-        val beatScore = DoubleArray(beats) { i -> if (zChange[i].isNaN()) Double.NaN else zLow[i] + zChange[i] }
+        // 小节第一拍：有模型时取模型概率最高的相位，否则取底鼓 + 和声变化（这一拍和上一拍的音色差）
         val act = downbeatAct
         val (downbeat, downbeatConfidence) = if (act != null) {
-            // 模型给的小节第一拍概率：每拍取拍点前后各 2 帧里的最大值
+            // 每拍取拍点前后各 2 帧里的最大值
             val p = DoubleArray(beats) { i ->
                 val c = (phase + i * period).roundToInt()
                 var m = 0.0
                 for (f in max(0, c - 2)..min(n - 1, c + 2)) m = max(m, act[f].toDouble())
                 m
             }
-            bestPhase(p, BAR, MODEL_DOWNBEAT_MARGIN_FULL)
+            bestPhase(p, bar, MODEL_DOWNBEAT_MARGIN_FULL)
         } else {
-            bestPhase(beatScore, BAR, DOWNBEAT_MARGIN_FULL)
+            val change = DoubleArray(beats) { i -> if (i == 0) Double.NaN else distance(vec[i], vec[i - 1]) }
+            val zLow = zScore(low)
+            val zChange = zScore(change)
+            val beatScore = DoubleArray(beats) { i -> if (zChange[i].isNaN()) Double.NaN else zLow[i] + zChange[i] }
+            bestPhase(beatScore, bar, DOWNBEAT_MARGIN_FULL)
         }
 
-        // 乐句：以小节为单位，前两小节和后两小节的音色/响度差，看每 4 小节里哪个相位最大
-        val bars = (beats - downbeat) / BAR
+        // 乐句：每小节一个特征（音色 + 音级 + 响度），算小节之间的距离矩阵，
+        // 在每个小节边界上用棋盘核比较“前后之间”和“各自内部”的差别，再看每 4 小节里哪个相位的边界最明显
+        val bars = (beats - downbeat) / bar
         var phraseStart = downbeat
         var phraseConfidence = 0.0
         if (bars >= MIN_PHRASE_BARS) {
+            val dims = GROUPS + 12 + 1
             val barVec = Array(bars) { b ->
-                DoubleArray(GROUPS + 1) { g ->
+                DoubleArray(dims) { g ->
                     var sum = 0.0
-                    for (k in 0 until BAR) {
-                        val i = downbeat + b * BAR + k
-                        sum += if (g < GROUPS) vec[i][g] else mid[i] * LEVEL_WEIGHT
+                    for (k in 0 until bar) {
+                        val i = downbeat + b * bar + k
+                        sum += when {
+                            g < GROUPS -> vec[i][g]
+                            g < GROUPS + 12 -> pitch[i][g - GROUPS]
+                            else -> level[i]
+                        }
                     }
-                    sum / BAR
+                    sum / bar
                 }
             }
-            val novelty = DoubleArray(bars) { b ->
-                if (b < 2 || b + 1 >= bars) {
-                    Double.NaN
-                } else {
-                    val before = DoubleArray(GROUPS + 1) { (barVec[b - 2][it] + barVec[b - 1][it]) / 2 }
-                    val after = DoubleArray(GROUPS + 1) { (barVec[b][it] + barVec[b + 1][it]) / 2 }
-                    distance(after, before)
-                }
+            // 每一维按小节间的标准差归一，再给响度加权
+            for (g in 0 until dims) {
+                val col = DoubleArray(bars) { barVec[it][g] }
+                val z = zScore(col)
+                val w = if (g == dims - 1) LEVEL_WEIGHT else 1.0
+                for (b in 0 until bars) barVec[b][g] = if (z[b].isNaN()) 0.0 else z[b] * w
             }
+            val dist = Array(bars) { i -> DoubleArray(bars) { j -> distance(barVec[i], barVec[j]) } }
+            val novelty = DoubleArray(bars) { b -> checkerboard(dist, b, bars) }
             val (p, conf) = bestPhase(zScore(novelty), PHRASE_BARS, PHRASE_MARGIN_FULL)
-            phraseStart = downbeat + p * BAR
+            phraseStart = downbeat + p * bar
             phraseConfidence = minOf(conf, downbeatConfidence)
         }
 
         val sorted = mid.sortedArray()
         val ref = sorted[((sorted.size - 1) * DENSITY_PERCENTILE).toInt()]
         val density = FloatArray(beats) { ((mid[it] - ref) * NEPER_TO_DB).toFloat() }
-        return Structure(downbeat, downbeatConfidence, phraseStart % (BAR * PHRASE_BARS), phraseConfidence, density)
+        return Structure(downbeat, downbeatConfidence, phraseStart % (bar * PHRASE_BARS), phraseConfidence, density, bar)
+    }
+
+    /**
+     * 小节 [b] 之前和之后的差别（Foote 棋盘核）：两边之间的平均距离减去两边各自内部的平均距离。
+     * 核两边各 [NOVELTY_BARS] 小节，靠近开头结尾时缩短，短于 2 小节返回 NaN
+     */
+    private fun checkerboard(dist: Array<DoubleArray>, b: Int, bars: Int): Double {
+        val w = minOf(NOVELTY_BARS, b, bars - b)
+        if (w < 2) return Double.NaN
+        var cross = 0.0
+        var within = 0.0
+        for (i in b - w until b) {
+            for (j in b until b + w) cross += dist[i][j]
+            for (j in b - w until b) within += dist[i][j]
+        }
+        for (i in b until b + w) for (j in b until b + w) within += dist[i][j]
+        return cross / (w * w) - within / (2.0 * w * w)
     }
 
     /** 每 [period] 个取一个相位，平均分最高的相位和置信度（比第二名高出 [full] 个标准差记满分） */
@@ -602,9 +888,32 @@ class BeatTracker {
         private const val HIGH_MIN_HZ = 5000.0
         private const val MID_MIN_HZ = 250.0
         private const val MID_MAX_HZ = 4000.0
-        private const val BAR = 4
-        private const val PHRASE_BARS = 4
+        /** 拿不准拍号时的默认值 */
+        const val BAR = 4
+        const val PHRASE_BARS = 4
         private const val MIN_PHRASE_BARS = 8
+
+        /** 乐句边界棋盘核两边各几小节 */
+        private const val NOVELTY_BARS = 4
+
+        /** 模型输出的概率过这个才算一个峰（beat_this 自己的后处理也是 0.5） */
+        private const val BEAT_THRESHOLD = 0.5f
+
+        /** 峰前后各几帧里是最大才算（beat_this 用 7 帧的最大池化） */
+        private const val PEAK_RADIUS = 3
+
+        /** 相邻拍点间隔和整数拍差多少还算连着（单位：拍） */
+        private const val RUN_TOLERANCE = 0.15
+
+        /** 有效区占分析窗多少算满分 */
+        private const val COVERAGE_FULL = 0.5
+
+        /** 小节第一拍的峰离网格拍点多远还算落在拍上（单位：拍） */
+        private const val METER_SNAP = 0.25
+        private const val MIN_METER = 2
+        private const val MAX_METER = 8
+        private const val MIN_METER_VOTES = 3
+        private const val METER_MIN_SHARE = 0.6
 
         /** 各相位平均 z 分数的差，到这么多算满置信度 */
         private const val DOWNBEAT_MARGIN_FULL = 1.0

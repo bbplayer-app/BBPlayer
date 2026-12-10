@@ -13,7 +13,6 @@ import expo.modules.orpheus.mixer.PcmConsumer
 import expo.modules.orpheus.telemetry.LogTags
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.log10
 
 /**
  * 给智能过渡算音量包络：用一个不出声的播放器（见 [expo.modules.orpheus.mixer.AnalysisOutputProvider]）
@@ -32,41 +31,6 @@ class TransitionAnalyzer(
     enum class Kind { TAIL, HEAD }
 
     enum class Status { NONE, PENDING, READY, FAILED }
-
-    /**
-     * 一段音频的响度包络。
-     *
-     * @param startUs 第一块的媒体时间
-     * @param blockUs 一块多长
-     * @param db 每块的均方响度（dBFS），这一块没有数据时是 NaN
-     * @param endUs 实际解码到的最后的媒体时间（结尾分析时就是这首真正的长度）
-     * @param beats 节拍网格（拍子不清楚、太短时是 null），时间换成了媒体时间
-     * @param key 这一段的调性，算不出来时是 null
-     */
-    class Envelope(
-        val startUs: Long,
-        val blockUs: Long,
-        val db: FloatArray,
-        val endUs: Long,
-        val beats: Beats?,
-        val key: KeyDetector.Key? = null,
-    ) {
-        fun blockStartUs(i: Int): Long = startUs + i * blockUs
-    }
-
-    /**
-     * 节拍网格。第 n 拍在 [firstBeatUs] + n * [periodUs]（媒体时间）。
-     *
-     * [BeatTracker] 只认一个层级，可能是真实速度的一半或两倍；比较两首时要把 2 倍关系也算作一致。
-     */
-    class Beats(
-        val bpm: Double,
-        val periodUs: Double,
-        val firstBeatUs: Long,
-        val count: Int,
-        val confidence: Double,
-        val grid: BeatTracker.Grid,
-    )
 
     private class Job(val item: MediaItem, val kind: Kind, val startUs: Long, val endUs: Long) {
         val blockUs = if (kind == Kind.HEAD) HEAD_BLOCK_US else TAIL_BLOCK_US
@@ -216,7 +180,9 @@ class TransitionAnalyzer(
                 attrs["crossfade.tempo_agreement"] = "%.2f".format(g.tempoAgreement)
                 attrs["crossfade.percussion"] = "%.3f".format(g.percussion)
                 attrs["crossfade.beat_model"] = g.model
+                attrs["crossfade.beat_valid_ms"] = "${b.validFromUs / 1000}-${if (b.validToUs == Long.MAX_VALUE) "end" else b.validToUs / 1000}"
                 g.structure?.let { st ->
+                    attrs["crossfade.bar_beats"] = st.barBeats
                     attrs["crossfade.downbeat_ms"] = (b.firstBeatUs + st.downbeat * b.periodUs).toLong() / 1000
                     attrs["crossfade.downbeat_confidence"] = "%.2f".format(st.downbeatConfidence)
                     attrs["crossfade.phrase_ms"] = (b.firstBeatUs + st.phraseStart * b.periodUs).toLong() / 1000
@@ -245,95 +211,31 @@ class TransitionAnalyzer(
         startNext()
     }
 
-    /** 在分析播放器的播放线程上收 PCM，按块累加 */
+    /** 在分析播放器的播放线程上收 PCM，交给 [SegmentAnalysis] */
     private class Collector(private val modelLoader: (() -> BeatModel)?) : PcmConsumer {
         private val lock = Any()
-        private var active = false
-        private var windowStartUs = 0L
-        private var windowEndUs = 0L
-        private var envelopeEndUs = Long.MAX_VALUE
-        private var blockUs = TAIL_BLOCK_US
-        private var beatsBeforeFade = false
-
-        /** 频谱：按第一次收到的采样率建，中途采样率变了或跳转过就放弃 */
-        private var frontend: AudioFrontend? = null
-        private var trackerRate = 0
+        private var segment: SegmentAnalysis? = null
+        private var onReachedEnd: (() -> Unit)? = null
+        private var floats = FloatArray(0)
         private var model: BeatModel? = null
         private var modelFailed = false
-        private var key: KeyDetector.Key? = null
-        private var trackerFailed = false
-        private var trackerOriginUs = C.TIME_UNSET
-        private var mono = FloatArray(0)
-        private var grid: BeatTracker.Grid? = null
-        private var gridDone = false
-        private var beatNanos = 0L
-        private var sumSq = DoubleArray(0)
-        private var counts = IntArray(0)
-        private var lastEndUs = C.TIME_UNSET
-        private var maxEndUs = C.TIME_UNSET
-        private var onReachedEnd: (() -> Unit)? = null
 
         fun begin(startUs: Long, endUs: Long, envelopeEndUs: Long, blockUs: Long, onReachedEnd: () -> Unit) {
             synchronized(lock) {
-                // 多留一点余量，实际时长可能比标称的长
-                val blocks = ((minOf(endUs, envelopeEndUs) - startUs + TAIL_SLACK_US) / blockUs).toInt()
-                active = true
-                this.blockUs = blockUs
-                beatsBeforeFade = envelopeEndUs == Long.MAX_VALUE
-                windowStartUs = startUs
-                windowEndUs = endUs
-                this.envelopeEndUs = envelopeEndUs
-                frontend = null
-                key = null
-                trackerRate = 0
-                trackerFailed = false
-                trackerOriginUs = C.TIME_UNSET
-                grid = null
-                gridDone = false
-                beatNanos = 0
-                sumSq = DoubleArray(blocks)
-                counts = IntArray(blocks)
-                lastEndUs = C.TIME_UNSET
-                maxEndUs = C.TIME_UNSET
+                segment = SegmentAnalysis(
+                    windowStartUs = startUs,
+                    windowEndUs = endUs,
+                    envelopeEndUs = envelopeEndUs,
+                    blockUs = blockUs,
+                    tail = envelopeEndUs == Long.MAX_VALUE,
+                )
                 this.onReachedEnd = onReachedEnd
             }
         }
 
-        fun beatElapsedMs(): Long = synchronized(lock) { beatNanos / 1_000_000 }
+        fun beatElapsedMs(): Long = synchronized(lock) { (segment?.beatNanos ?: lastBeatNanos) / 1_000_000 }
 
-        /**
-         * 算频谱、跑模型、找拍子、判调性（只跑一次）。在分析播放器的线程上调用，避免占主线程。
-         * [heavy] 为 false 时（超时等走主线程的收尾）直接放弃，不在主线程上跑这些
-         */
-        private fun finishBeats(heavy: Boolean = true) {
-            if (gridDone) return
-            gridDone = true
-            val fe = frontend ?: return
-            frontend = null
-            if (trackerFailed || !heavy) return
-            val start = System.nanoTime()
-            runCatching {
-                val spectra = fe.finish() ?: return@runCatching
-                val activations = beatModel()?.let { m ->
-                    runCatching { m.run(spectra) }
-                        .onFailure { NativeLog.warning(LogTags.AUDIO, "crossfade.beat_model_failed", error = it) }
-                        .getOrNull()
-                }
-                // 结尾只用渐弱开始之前的部分：渐弱里的拍子越来越弱，会把置信度拉低
-                val fadeStartUs = if (beatsBeforeFade) {
-                    buildEnvelope(null)?.let { TransitionPlanner.tailShape(it) }?.fadeStartUs
-                } else {
-                    null
-                }
-                grid = BeatTracker().analyze(
-                    spectra,
-                    activations,
-                    fadeStartUs?.let { (it - trackerOriginUs).toDouble() } ?: Double.MAX_VALUE,
-                )
-                key = KeyDetector.detect(spectra)
-            }
-            beatNanos += System.nanoTime() - start
-        }
+        private var lastBeatNanos = 0L
 
         /** 第一次用到时加载模型；失败一次就不再试 */
         private fun beatModel(): BeatModel? {
@@ -356,102 +258,50 @@ class TransitionAnalyzer(
             }
         }
 
-        fun decodedToUs(): Long = synchronized(lock) { if (maxEndUs == C.TIME_UNSET) -1 else maxEndUs }
-
-        /** 结束当前任务，返回包络（一块数据都没有时返回 null） */
-        fun end(): Envelope? {
-            synchronized(lock) {
-                if (!active) return null
-                active = false
-                onReachedEnd = null
-                finishBeats(heavy = false)
-                val g = grid
-                val beats = if (g == null || trackerOriginUs == C.TIME_UNSET) {
-                    null
-                } else {
-                    Beats(
-                        bpm = g.bpm,
-                        periodUs = g.periodUs,
-                        firstBeatUs = trackerOriginUs + g.firstBeatUs.toLong(),
-                        count = g.beatCount,
-                        confidence = g.confidence,
-                        grid = g,
-                    )
-                }
-                return buildEnvelope(beats)?.let { Envelope(it.startUs, it.blockUs, it.db, it.endUs, it.beats, key) }
-            }
+        fun decodedToUs(): Long = synchronized(lock) {
+            val end = segment?.decodedToUs ?: SegmentAnalysis.UNSET
+            if (end == SegmentAnalysis.UNSET) -1 else end
         }
 
-        /** 用目前收到的数据拼包络，调用方持有锁 */
-        private fun buildEnvelope(beats: Beats?): Envelope? {
-            var last = -1
-            for (i in counts.indices) if (counts[i] > 0) last = i
-            if (last < 0 || maxEndUs == C.TIME_UNSET) return null
-            val db = FloatArray(last + 1) { i ->
-                if (counts[i] == 0) Float.NaN else (10 * log10(sumSq[i] / counts[i] + 1e-12)).toFloat()
+        /** 结束当前任务，返回结果（一块数据都没有时返回 null）。没算完的节拍直接放弃，不在主线程上跑重活 */
+        fun end(): Envelope? {
+            synchronized(lock) {
+                val s = segment ?: return null
+                segment = null
+                onReachedEnd = null
+                s.abandonBeats()
+                lastBeatNanos = s.beatNanos
+                return s.result()
             }
-            return Envelope(windowStartUs, blockUs, db, maxEndUs, beats)
         }
 
         override fun onPcm(mediaTimeUs: Long, sampleRate: Int, channels: Int, encoding: Int, buffer: ByteBuffer) {
             synchronized(lock) {
-                if (!active) return
-                val startUs = if (mediaTimeUs != C.TIME_UNSET) mediaTimeUs else lastEndUs
-                if (startUs == C.TIME_UNSET) return
+                val s = segment ?: return
                 val isFloat = encoding == C.ENCODING_PCM_FLOAT
                 if (!isFloat && encoding != C.ENCODING_PCM_16BIT) return
                 val data = buffer.order(ByteOrder.nativeOrder())
                 val frameBytes = channels * (if (isFloat) 4 else 2)
                 val frames = data.remaining() / frameBytes
+                val samples = frames * channels
+                if (floats.size < samples) floats = FloatArray(samples)
                 val base = data.position()
-                val feedBeats = !gridDone && !trackerFailed
-                if (feedBeats && mono.size < frames) mono = FloatArray(frames)
-                var monoStart = -1
-                var monoCount = 0
-                for (f in 0 until frames) {
-                    val t = startUs + f * C.MICROS_PER_SECOND / sampleRate
-                    if (t < windowStartUs) continue
-                    var sum = 0.0
-                    var power = 0.0
-                    val off = base + f * frameBytes
-                    for (c in 0 until channels) {
-                        val v = if (isFloat) {
-                            data.getFloat(off + c * 4).toDouble()
-                        } else {
-                            data.getShort(off + c * 2) / 32768.0
+                if (isFloat) {
+                    for (i in 0 until samples) floats[i] = data.getFloat(base + i * 4)
+                } else {
+                    for (i in 0 until samples) floats[i] = data.getShort(base + i * 2) / 32768f
+                }
+                s.push(mediaTimeUs, sampleRate, channels, floats, frames)
+                if (s.reachedEnd && !s.beatsDone) {
+                    // 在分析播放器的线程上算，避免占主线程
+                    runCatching {
+                        s.finishBeats(beatModel()) {
+                            NativeLog.warning(LogTags.AUDIO, "crossfade.beat_model_failed", error = it)
                         }
-                        sum += v
-                        power += v * v
+                    }.onFailure {
+                        s.abandonBeats()
+                        NativeLog.warning(LogTags.AUDIO, "crossfade.beat_analysis_failed", error = it)
                     }
-                    if (feedBeats) {
-                        if (monoStart < 0) monoStart = f
-                        mono[monoCount++] = (sum / channels).toFloat()
-                    }
-                    if (t >= envelopeEndUs) continue
-                    val block = ((t - windowStartUs) / blockUs).toInt()
-                    if (block >= sumSq.size) continue
-                    sumSq[block] += power / channels
-                    counts[block]++
-                }
-                if (feedBeats && monoCount > 0) {
-                    val beatStart = System.nanoTime()
-                    if (frontend == null) {
-                        frontend = AudioFrontend(sampleRate)
-                        trackerRate = sampleRate
-                        trackerOriginUs = startUs + monoStart * C.MICROS_PER_SECOND / sampleRate
-                    }
-                    if (sampleRate != trackerRate) {
-                        trackerFailed = true
-                    } else {
-                        frontend?.push(mono, 0, monoCount)
-                    }
-                    beatNanos += System.nanoTime() - beatStart
-                }
-                val endUs = startUs + frames * C.MICROS_PER_SECOND / sampleRate
-                lastEndUs = endUs
-                if (maxEndUs == C.TIME_UNSET || endUs > maxEndUs) maxEndUs = endUs
-                if (endUs >= windowEndUs) {
-                    finishBeats()
                     onReachedEnd?.invoke()
                     onReachedEnd = null
                 }
@@ -459,11 +309,7 @@ class TransitionAnalyzer(
         }
 
         override fun onFlush() {
-            synchronized(lock) {
-                lastEndUs = C.TIME_UNSET
-                // 跳转过就接不上了，节拍网格不可信
-                if (frontend != null) trackerFailed = true
-            }
+            synchronized(lock) { segment?.discontinuity() }
         }
     }
 
@@ -475,8 +321,7 @@ class TransitionAnalyzer(
         const val HEAD_BLOCK_US = 10_000L
 
         /** 结尾分析最后多长 */
-        const val TAIL_WINDOW_US = 30_000_000L
-        private const val TAIL_SLACK_US = 5_000_000L
+        const val TAIL_WINDOW_US = 45_000_000L
         private const val TAIL_END_MARGIN_US = 100_000L
 
         /** 开头的响度包络最前面多长 */
