@@ -90,6 +90,36 @@ internal open class TransitionShape(
         return fromHz * Math.pow(toHz / fromHz, p)
     }
 
+    /**
+     * 三段隔离（[BandIsolator]）下，下一首第 [k] 帧各段的增益：高频一进来就在，
+     * 中频从进来到换低音那拍平滑推满，低音在换低音那拍才放出来。整体淡入另外乘 [incomingGain]
+     */
+    fun incomingBands(k: Long, dst: FloatArray) {
+        val swapStart = if (bassSwapFrames >= 0) bassSwapFrames - bassRampFrames / 2 else inOffsetFrames + inFadeFrames
+        dst[BandIsolator.LOW] = 1f - outgoingLow(k)
+        dst[BandIsolator.MID] = smoothRamp(k, inOffsetFrames, swapStart)
+        dst[BandIsolator.HIGH] = 1f
+    }
+
+    /**
+     * 三段隔离下，上一首第 [k] 帧各段的增益：低音在换低音那拍交出去，
+     * 中频从换低音起在淡出的前 [OUT_MID_SHARE] 里先收掉，高频跟着整体淡出走到最后
+     */
+    fun outgoingBands(k: Long, dst: FloatArray) {
+        val swapEnd = if (bassSwapFrames >= 0) bassSwapFrames + bassRampFrames / 2 else holdFrames
+        val end = holdFrames + fadeFrames
+        dst[BandIsolator.LOW] = outgoingLow(k)
+        dst[BandIsolator.MID] = 1f - smoothRamp(k, swapEnd, swapEnd + ((end - swapEnd) * OUT_MID_SHARE).toLong())
+        dst[BandIsolator.HIGH] = 1f
+    }
+
+    /** [from] 到 [to] 之间从 0 到 1 的等功率（sin）推子 */
+    private fun smoothRamp(k: Long, from: Long, to: Long): Float {
+        if (k <= from) return 0f
+        if (k >= to) return 1f
+        return sin(PI / 2 * (k - from) / (to - from)).toFloat()
+    }
+
     /** 上一首在第 [k] 帧的低音增益：换低音那拍前后 [bassRampFrames] 内从 1 降到 0 */
     fun outgoingLow(k: Long): Float {
         if (bassSwapFrames < 0) return 1f
@@ -106,6 +136,9 @@ internal open class TransitionShape(
 
         /** 换低音的交叉时长 */
         const val BASS_SWAP_RAMP_US = 60_000L
+
+        /** 三段隔离下，上一首的中频在换低音之后、剩下淡出时间的这个比例内收掉 */
+        const val OUT_MID_SHARE = 0.6
 
         /** 回声收尾时原声收掉的时长 = 回声间隔 / 这个数 */
         const val ECHO_DRY_FADE_FRAMES_DIVISOR = 25L
@@ -195,8 +228,9 @@ internal class MixBus(private val channels: Int, private val rate: Int) {
         pow1: Float,
         mixedDecks: Int,
         stretched: Boolean = false,
+        applyMidDip: Boolean = true,
     ) {
-        val dipDb = MID_DIP_DB * minOf(1f, minOf(outGain, inGain) / EQUAL_POWER_GAIN)
+        val dipDb = if (!applyMidDip) 0f else MID_DIP_DB * minOf(1f, minOf(outGain, inGain) / EQUAL_POWER_GAIN)
         midDip.process(mix, frames, dipDb)
         lastDipDb = dipDb
         lastPeak = 0f
@@ -540,6 +574,100 @@ internal class MidDip(private val channels: Int, private val sampleRate: Int) {
     private companion object {
         const val CENTER_HZ = 1200.0
         const val Q = 0.6
+    }
+}
+
+/**
+ * DJ 台式三段隔离：Linkwitz–Riley 四阶分频（[LOW_HZ]、[HIGH_HZ]）把信号分成低、中、高三段，各乘自己的增益再加回去。
+ * 三段增益都为 1 时输出是原信号过一个全通（幅度不变，只有相位），低段补了一个高分频点的二阶全通，三段相位一致，
+ * 推掉一段时不会在分频点附近留下凸起或凹坑。
+ *
+ * 分频点固定，系数不变，用直接型二阶节就行；增益逐块线性插值。
+ */
+internal class BandIsolator(private val channels: Int, val rate: Int) {
+    private val lowLp = arrayOf(Biquad.lowpass(LOW_HZ, rate), Biquad.lowpass(LOW_HZ, rate))
+    private val lowHp = arrayOf(Biquad.highpass(LOW_HZ, rate), Biquad.highpass(LOW_HZ, rate))
+    private val midLp = arrayOf(Biquad.lowpass(HIGH_HZ, rate), Biquad.lowpass(HIGH_HZ, rate))
+    private val highHp = arrayOf(Biquad.highpass(HIGH_HZ, rate), Biquad.highpass(HIGH_HZ, rate))
+    private val lowAp = Biquad.allpass(HIGH_HZ, rate)
+    private val filters = listOf(*lowLp, *lowHp, *midLp, *highHp, lowAp)
+    private val state = Array(filters.size) { DoubleArray(channels * 2) }
+    private val last = floatArrayOf(1f, 1f, 1f)
+
+    /**
+     * 把 [buf] 开头 [frames] 帧（交错）原地分段乘增益：每段从上一块结束时的增益线性变到 [gains]
+     * （下标 [LOW]、[MID]、[HIGH]）
+     */
+    fun process(buf: FloatArray, frames: Int, gains: FloatArray) {
+        if (frames <= 0) return
+        val lo0 = last[LOW]; val mi0 = last[MID]; val hi0 = last[HIGH]
+        val dLo = (gains[LOW] - lo0) / frames
+        val dMi = (gains[MID] - mi0) / frames
+        val dHi = (gains[HIGH] - hi0) / frames
+        var i = 0
+        for (f in 0 until frames) {
+            val gl = lo0 + dLo * f
+            val gm = mi0 + dMi * f
+            val gh = hi0 + dHi * f
+            for (c in 0 until channels) {
+                val x = buf[i].toDouble()
+                val low = run(lowAp, 8, c, run(lowLp[1], 1, c, run(lowLp[0], 0, c, x)))
+                val rest = run(lowHp[1], 3, c, run(lowHp[0], 2, c, x))
+                val mid = run(midLp[1], 5, c, run(midLp[0], 4, c, rest))
+                val high = run(highHp[1], 7, c, run(highHp[0], 6, c, rest))
+                buf[i++] = (low * gl + mid * gm + high * gh).toFloat()
+            }
+        }
+        last[LOW] = gains[LOW]; last[MID] = gains[MID]; last[HIGH] = gains[HIGH]
+    }
+
+    /** 接过 [other] 的滤波器状态和当前增益（同一段声音换到另一个 deck 上接着放） */
+    fun copyStateFrom(other: BandIsolator) {
+        if (other.channels != channels || other.rate != rate) return
+        for (i in state.indices) other.state[i].copyInto(state[i])
+        other.last.copyInto(last)
+    }
+
+    private fun run(q: Biquad, index: Int, c: Int, x: Double): Double {
+        val z = state[index]
+        val y = q.b0 * x + z[c * 2]
+        z[c * 2] = q.b1 * x - q.a1 * y + z[c * 2 + 1]
+        z[c * 2 + 1] = q.b2 * x - q.a2 * y
+        return y
+    }
+
+    /** RBJ 二阶节的归一化系数 */
+    private class Biquad(val b0: Double, val b1: Double, val b2: Double, val a1: Double, val a2: Double) {
+        companion object {
+            private fun make(hz: Double, rate: Int, kind: Int): Biquad {
+                val w0 = 2 * PI * hz / rate
+                val alpha = sin(w0) / (2 * Q)
+                val cw = cos(w0)
+                val a0 = 1 + alpha
+                return when (kind) {
+                    0 -> Biquad((1 - cw) / 2 / a0, (1 - cw) / a0, (1 - cw) / 2 / a0, -2 * cw / a0, (1 - alpha) / a0)
+                    1 -> Biquad((1 + cw) / 2 / a0, -(1 + cw) / a0, (1 + cw) / 2 / a0, -2 * cw / a0, (1 - alpha) / a0)
+                    else -> Biquad((1 - alpha) / a0, -2 * cw / a0, (1 + alpha) / a0, -2 * cw / a0, (1 - alpha) / a0)
+                }
+            }
+
+            fun lowpass(hz: Double, rate: Int) = make(hz, rate, 0)
+            fun highpass(hz: Double, rate: Int) = make(hz, rate, 1)
+            fun allpass(hz: Double, rate: Int) = make(hz, rate, 2)
+        }
+    }
+
+    companion object {
+        const val LOW = 0
+        const val MID = 1
+        const val HIGH = 2
+
+        /** 低/中、中/高的分频点 */
+        const val LOW_HZ = 200.0
+        const val HIGH_HZ = 2500.0
+
+        /** Butterworth 二阶节的 Q，两节串起来就是 Linkwitz–Riley 四阶 */
+        private const val Q = 0.7071067811865476
     }
 }
 
