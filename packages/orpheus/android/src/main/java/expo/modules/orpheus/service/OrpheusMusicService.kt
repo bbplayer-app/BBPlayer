@@ -97,6 +97,7 @@ class OrpheusMusicService : MediaLibraryService() {
     /** 主播放器和 crossfade 辅助播放器共用的混音器，随 player 一起重建 */
     private var mixer: OrpheusMixer? = null
     private var crossfadeController: CrossfadeController? = null
+    private val positionEstimator = PositionEstimator()
 
     lateinit var floatingLyricsManager: FloatingLyricsManager
     lateinit var statusBarLyricsManager: StatusBarLyricsManager
@@ -119,7 +120,8 @@ class OrpheusMusicService : MediaLibraryService() {
         override fun run() {
             player?.let { p ->
                 if (p.isPlaying) {
-                    val seconds = p.currentPosition / 1000.0
+                    val positionMs = samplePositionMs()
+                    val seconds = positionMs / 1000.0
                     lyricsManager.updateTime(seconds)
                 }
             }
@@ -129,6 +131,24 @@ class OrpheusMusicService : MediaLibraryService() {
             serviceHandler.postDelayed(this, interval)
         }
     }
+
+    /**
+     * 平滑后的播放位置。ExoPlayer 的 currentPosition 是台阶式刷新的（本机约 280ms 一级），
+     * 逐字歌词这类需要亚 200ms 精度的消费方要用这个，而不是直接读 currentPosition。
+     * 只能在主线程调用（ExoPlayer 绑定在主线程 Looper 上）。
+     */
+    fun samplePositionMs(): Long {
+        val p = player ?: return 0
+        return positionEstimator.sample(
+            rawMs = p.currentPosition,
+            playing = p.isPlaying,
+            speed = p.playbackParameters.speed,
+            mediaIndex = p.currentMediaItemIndex,
+        )
+    }
+
+    /** 读取并清除「发生过 seek / 切歌」的标记 */
+    fun consumePositionSeek(): Boolean = positionEstimator.consumeSeek()
 
     /**
      * 播放中每 5 秒保存一次逐首断点。突然终止时依靠最近一次周期保存恢复。
@@ -378,7 +398,7 @@ class OrpheusMusicService : MediaLibraryService() {
         lyricsManager = UnifiedLyricsManager(
             floatingLyricsManager = floatingLyricsManager,
             statusBarLyricsManager = statusBarLyricsManager,
-            currentPlaybackSeconds = { player?.currentPosition?.toDouble()?.div(1000.0) },
+            currentPlaybackSeconds = { player?.let { samplePositionMs() / 1000.0 } },
             onCarLyricsChanged = ::updateCurrentMetadata,
         )
 
@@ -1180,6 +1200,7 @@ class OrpheusMusicService : MediaLibraryService() {
                 mediaItem: androidx.media3.common.MediaItem?,
                 rawReason: Int
             ) {
+                positionEstimator.invalidate()
                 // crossfade 是主播放器在过渡开始时跳到下一首，对用户来说就是自然切歌
                 val reason = if (crossfadeController?.isSeekingForCrossfade == true) {
                     Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
@@ -1286,6 +1307,10 @@ class OrpheusMusicService : MediaLibraryService() {
                 newPosition: Player.PositionInfo,
                 reason: Int
             ) {
+                // 渲染器内部的 position 重置（underflow、输出重建等）音频本身是连续的，不要打断歌词时钟
+                if (reason != Player.DISCONTINUITY_REASON_INTERNAL) {
+                    positionEstimator.invalidate()
+                }
                 val isAutoTransition = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION ||
                     crossfadeController?.isSeekingForCrossfade == true
                 val isIndexChanged = oldPosition.mediaItemIndex != newPosition.mediaItemIndex

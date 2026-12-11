@@ -206,8 +206,8 @@ fun AppleLyrics(
         if (paused) return@LaunchedEffect
         val clock = PlaybackClock()
         while (true) {
-            withFrameNanos { frameNanos ->
-                val time = clock.sample(frameNanos) - currentOffset
+            withFrameNanos {
+                val time = clock.sample() - currentOffset
                 timeMs.longValue = time
                 state.onFrame(timeline.snapshotAt(time), clock.isPlaying, clock.consumeSeek(), time)
             }

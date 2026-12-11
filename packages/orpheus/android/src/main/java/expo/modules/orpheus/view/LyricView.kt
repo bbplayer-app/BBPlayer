@@ -91,8 +91,23 @@ class LyricView @JvmOverloads constructor(
     }
 
     fun updateProgress(progressMs: Long) {
-        this.lastUpdateMs = progressMs
-        this.lastSystemTime = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        // 暂停时没有外推时钟在跑，采样值就是准确值
+        if (!isPlaying || lastSystemTime == 0L) {
+            lastUpdateMs = progressMs
+            lastSystemTime = now
+            invalidate()
+            return
+        }
+        val extrapolated = lastUpdateMs + (now - lastSystemTime)
+        // 采样值只允许大范围回退（真 seek）；小幅回退说明时钟采样抖动，保持画面单调
+        val next = if (progressMs < extrapolated - SEEK_RESET_MS) {
+            progressMs
+        } else {
+            maxOf(progressMs, extrapolated)
+        }
+        this.lastUpdateMs = next
+        this.lastSystemTime = now
         invalidate()
     }
 
@@ -203,5 +218,9 @@ class LyricView @JvmOverloads constructor(
         val mainLineHeight = mainPaint.descent() - mainPaint.ascent()
         val subLineHeight = subPaint.textSize * 1.1f
         setMeasuredDimension(width, (mainLineHeight + subLineHeight + 60f).toInt())
+    }
+
+    private companion object {
+        const val SEEK_RESET_MS = 1_000L
     }
 }
