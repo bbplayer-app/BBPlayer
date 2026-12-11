@@ -758,6 +758,10 @@ private fun exportBlind(
     limit: Int,
     perPair: Int,
     seed: Long,
+    preSec: Double,
+    postSec: Double,
+    sliceIndex: Int,
+    sliceCount: Int,
 ) {
     val chosen = if (explicit.isNotEmpty()) {
         explicit.take(limit)
@@ -771,10 +775,10 @@ private fun exportBlind(
     val audio = File(dir, "audio").also { it.mkdirs() }
     val comparisons = ArrayList<Map<String, Any?>>()
     val lines = ArrayList<String>()
-    var index = 0
-    for ((slugA, slugB) in chosen) {
-        index++
-        val pid = "p_%04d".format(index)
+    for ((index, pair) in chosen.withIndex()) {
+        if (sliceCount > 1 && index % sliceCount != sliceIndex) continue
+        val (slugA, slugB) = pair
+        val pid = "p_%04d".format(index + 1)
         val a = dec.decode("tracks/$slugA.m4a")
         val b = dec.decode("tracks/$slugB.m4a", a.rate)
         val la = dec.loudness("tracks/$slugA.m4a")
@@ -800,7 +804,7 @@ private fun exportBlind(
         val sides = ArrayList<Map<String, Any?>>()
         for ((ci, plan) in picked.withIndex()) {
             val started = System.nanoTime()
-            val r = render(a, b, plan, gainA, gainB, preSec = 10.0, postSec = 10.0)
+            val r = render(a, b, plan, gainA, gainB, preSec = preSec, postSec = postSec)
             val name = "${pid}_c${ci + 1}"
             val wav = File(audio, "$name.wav")
             writeWav(wav, r.pcm, r.rate)
@@ -874,6 +878,10 @@ fun main(args: Array<String>) {
     var blindLimit = 12
     var blindPerPair = 3
     var blindSeed = 20261211L
+    var blindPre = 5.0
+    var blindPost = 5.0
+    var blindSliceIndex = 0
+    var blindSliceCount = 1
     var i = 0
     while (i < args.size) {
         when (args[i]) {
@@ -899,6 +907,14 @@ fun main(args: Array<String>) {
             "--blind-pairs" -> blindLimit = args[++i].toInt()
             "--blind-candidates" -> blindPerPair = args[++i].toInt()
             "--blind-seed" -> blindSeed = args[++i].toLong()
+            "--blind-pre" -> blindPre = args[++i].toDouble()
+            "--blind-post" -> blindPost = args[++i].toDouble()
+            // 多进程分片：i/n，按全局序号取模，配合同一个 seed 可安全合并且 pid 不冲突
+            "--blind-slice" -> {
+                val (a, b) = args[++i].split("/")
+                blindSliceIndex = a.toInt()
+                blindSliceCount = b.toInt()
+            }
             else -> error("unknown arg ${args[i]}")
         }
         i++
@@ -935,7 +951,7 @@ fun main(args: Array<String>) {
             exportBlind(
                 here, blindOut ?: File(out, "blind"), dec, analyses, tracks,
                 extraPairs.map { t -> t[0] to t[1] },
-                blindLimit, blindPerPair, blindSeed,
+                blindLimit, blindPerPair, blindSeed, blindPre, blindPost, blindSliceIndex, blindSliceCount,
             )
         } finally {
             net?.close()
