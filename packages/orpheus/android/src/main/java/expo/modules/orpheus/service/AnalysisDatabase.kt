@@ -26,7 +26,7 @@ import androidx.room.RoomDatabase
         EmbeddingRow::class,
         TagScoreRow::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class AnalysisDatabase : RoomDatabase() {

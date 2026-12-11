@@ -34,6 +34,8 @@ class AnalysisStore(
         Room.databaseBuilder(appContext, AnalysisDatabase::class.java, DB_NAME)
             // 只是缓存：降级（装回旧版本）时整个重建，不写反向迁移
             .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
+            // 只是缓存，结构变了直接重建（重新分析就行），不写迁移
+            .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
     }
     private val dao: AnalysisDao get() = database.dao()
@@ -172,7 +174,12 @@ class AnalysisStore(
                     durationMs,
                     summary.envelope,
                     payload = null,
-                    extra = { it.copyWith(summary.integratedLufs, summary.headShape, summary.tailFadeMs) },
+                    extra = {
+                        // 整首没听到开头、结尾的话，用头尾分析各自的结果
+                        val head = summary.headShape ?: dao.features(mediaId, TransitionAnalyzer.Kind.HEAD.name)?.headShape
+                        val tail = summary.tailFadeMs ?: dao.features(mediaId, TransitionAnalyzer.Kind.TAIL.name)?.tailFadeMs
+                        it.copyWith(summary.integratedLufs, head, tail)
+                    },
                 )
             }.onFailure { NativeLog.warning(LogTags.AUDIO, "analysis_store.save_full_failed", error = it) }
         }

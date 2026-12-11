@@ -56,6 +56,7 @@ class FullTrackAnalyzer(
     private var effnetFailed = false
     private var beatFailed = false
     private val beatQueue = ArrayDeque<BeatJob>()
+    private var beatQueueSubmitted = 0L
 
     /** 一块等着跑节拍模型的梅尔谱（[mel] 是 [BeatModel.FRAMES] 帧，后面不够的补 0） */
     private class BeatJob(val track: Track, val tile: Int, val mel: FloatArray, val valid: Int)
@@ -219,6 +220,91 @@ class FullTrackAnalyzer(
     private class Track(val mediaId: String, val partial: PartialAnalysis) {
         /** 上次存了以后新填的块 */
         var unsaved = 0
+
+        /**
+         * 正在攒梅尔谱的节拍块（按块号）。放在曲目上而不是播放段上：
+         * 播放断开又接上、转场时主副两个播放器各播一段，都能拼进同一个窗口
+         */
+        val pendingBeat = LinkedHashMap<Int, MelWindow>()
+    }
+
+    /** 一个节拍块的模型输入窗口：[window] 里每帧的梅尔谱，[have] 记哪些帧到了 */
+    private class MelWindow(val window: IntRange) {
+        val size = window.last - window.first + 1
+        val mel = FloatArray(BeatModel.FRAMES * AudioFrontend.MEL_BANDS)
+        val have = BooleanArray(size)
+        var count = 0
+
+        /** 缺的帧：开头那段连续缺的（贴着全曲开头时允许多一点）和其他地方缺的分开数 */
+        fun missing(): Pair<Int, Int> {
+            var lead = 0
+            while (lead < size && !have[lead]) lead++
+            return lead to (size - count - lead)
+        }
+
+        /** 中间零星缺的帧用前一帧补；开头缺的留 0（相当于静音） */
+        fun fillGaps() {
+            val bands = AudioFrontend.MEL_BANDS
+            var prev = -1
+            for (i in 0 until size) {
+                if (have[i]) {
+                    prev = i
+                } else if (prev >= 0) {
+                    System.arraycopy(mel, prev * bands, mel, i * bands, bands)
+                }
+            }
+        }
+    }
+
+    /** 第 [frame] 帧的梅尔谱到了：写进所有覆盖它的块（窗口有重叠），够了就交给模型 */
+    private fun putMel(track: Track, frame: Int, melFrame: FloatArray) {
+        val p = track.partial
+        if (frame !in 0 until p.frameCount) return
+        val center = frame / PartialAnalysis.BEAT_TILE_FRAMES
+        for (tile in center - 1..center + 1) {
+            if (tile !in 0 until p.beatTileCount || p.hasBeatTile(tile)) continue
+            val window = p.beatWindow(tile)
+            if (frame !in window) continue
+            val w = track.pendingBeat.getOrPut(tile) {
+                // 同一首里同时攒的块有上限（来回拖进度条时），丢最早开始的
+                if (track.pendingBeat.size >= MAX_PENDING_TILES) {
+                    track.pendingBeat.remove(track.pendingBeat.keys.first())
+                }
+                MelWindow(window)
+            }
+            val i = frame - window.first
+            if (!w.have[i]) {
+                w.have[i] = true
+                w.count++
+            }
+            System.arraycopy(melFrame, 0, w.mel, i * AudioFrontend.MEL_BANDS, AudioFrontend.MEL_BANDS)
+            if (frame >= window.last) tryFinishTile(track, tile, w, endSlack = false)
+        }
+    }
+
+    /**
+     * 窗口播完（或播放段结束）时看缺得多不多：断点处零星缺几帧、全曲开头缺几秒（从中间进的转场）、
+     * 全曲结尾缺一点（标称时长比实际音频长）都能接受；其余的留着等后面的播放补
+     */
+    private fun tryFinishTile(track: Track, tile: Int, w: MelWindow, endSlack: Boolean): Boolean {
+        val (lead, other) = w.missing()
+        val leadAllowed = if (w.window.first == 0) MAX_HEAD_GAP_FRAMES else 0
+        val tailAllowed = if (endSlack && w.window.last >= track.partial.frameCount - 1) END_SLACK_FRAMES else 0
+        if (lead > leadAllowed || other > MAX_GAP_FRAMES + tailAllowed) return false
+        track.pendingBeat.remove(tile)
+        w.fillGaps()
+        enqueueBeat(BeatJob(track, tile, w.mel, w.size))
+        return true
+    }
+
+    /** 播放段结束：已经播过窗口结尾（或到了全曲结尾）的块看看能不能交 */
+    private fun finishTiles(track: Track, lastFrame: Int): Int {
+        var n = 0
+        for ((tile, w) in track.pendingBeat.entries.toList()) {
+            val reached = lastFrame >= w.window.last - END_SLACK_FRAMES
+            if (reached && tryFinishTile(track, tile, w, endSlack = true)) n++
+        }
+        return n
     }
 
     private fun startRun(id: Long, mediaId: String, durationMs: Long, rate: Int, channels: Int, startUs: Long) {
@@ -375,6 +461,7 @@ class FullTrackAnalyzer(
 
     private fun enqueueBeat(job: BeatJob) {
         if (beatQueue.any { it.track === job.track && it.tile == job.tile }) return
+        beatQueueSubmitted++
         beatQueue.addLast(job)
         if (beatQueue.size >= BEAT_BATCH) runBeatBatch()
     }
@@ -421,13 +508,9 @@ class FullTrackAnalyzer(
         private val firstFrame = (nextCenter / AudioFrontend.HOP).toInt()
         private var lastFrame = firstFrame - 1
 
-        // 节拍：攒梅尔谱帧，凑够一块的窗口就交出去
+        // 节拍：梅尔谱帧交给曲目去拼窗口（见 [putMel]）
         private val beatEnabled = beatLoader != null && !beatFailed && track.partial.frameCount > 0
         private val melFrame = FloatArray(AudioFrontend.MEL_BANDS)
-        private var mel = FloatArray(0)
-        private var melStart = firstFrame
-        private var melLen = 0
-        private var nextBeatTile = firstBeatTile()
         var newBeatJobs = 0
             private set
         private var chromaBlock = -1
@@ -451,57 +534,9 @@ class FullTrackAnalyzer(
         var effnetNanos = 0L
             private set
 
-        /** 窗口整个落在这段播放里的第一个节拍块 */
-        private fun firstBeatTile(): Int {
-            val p = track.partial
-            var k = 0
-            while (k < p.beatTileCount && p.beatWindow(k).first < firstFrame) k++
-            return k
-        }
-
-        /** 段落结束：播到了结尾的话，最后不够一个窗口的块补 0 交出去 */
+        /** 段落结束：播过窗口结尾的块补上零星缺的帧交出去 */
         fun finish() {
-            if (!beatEnabled) return
-            val p = track.partial
-            while (nextBeatTile < p.beatTileCount) {
-                val w = p.beatWindow(nextBeatTile)
-                if (lastFrame < w.last - END_SLACK_FRAMES) break
-                submitTile(nextBeatTile, w)
-                nextBeatTile++
-            }
-        }
-
-        private fun submitTile(tile: Int, w: IntRange) {
-            if (track.partial.hasBeatTile(tile)) return
-            val valid = (minOf(w.last, lastFrame) - w.first + 1).coerceAtLeast(0)
-            if (valid <= 0) return
-            val out = FloatArray(BeatModel.FRAMES * AudioFrontend.MEL_BANDS)
-            System.arraycopy(mel, (w.first - melStart) * AudioFrontend.MEL_BANDS, out, 0, valid * AudioFrontend.MEL_BANDS)
-            newBeatJobs++
-            enqueueBeat(BeatJob(track, tile, out, valid))
-        }
-
-        private fun appendMel(frame: Int) {
-            val p = track.partial
-            if (frame >= p.frameCount || nextBeatTile >= p.beatTileCount) return
-            val bands = AudioFrontend.MEL_BANDS
-            if ((melLen + 1) * bands > mel.size) {
-                // 丢掉下一块窗口之前的帧
-                val keep = p.beatWindow(nextBeatTile).first
-                val drop = (keep - melStart).coerceIn(0, melLen)
-                System.arraycopy(mel, drop * bands, mel, 0, (melLen - drop) * bands)
-                melLen -= drop
-                melStart += drop
-                if ((melLen + 1) * bands > mel.size) mel = mel.copyOf(maxOf(mel.size * 2, bands * MEL_INITIAL_FRAMES))
-            }
-            System.arraycopy(melFrame, 0, mel, melLen * bands, bands)
-            melLen++
-            while (nextBeatTile < p.beatTileCount) {
-                val w = p.beatWindow(nextBeatTile)
-                if (frame < w.last) break
-                submitTile(nextBeatTile, w)
-                nextBeatTile++
-            }
+            if (beatEnabled) newBeatJobs += finishTiles(track, lastFrame)
         }
 
         /** 媒体时间 [us] 对应段内第几帧（向上取整） */
@@ -620,7 +655,9 @@ class FullTrackAnalyzer(
             lastFrame = frame
             if (beatEnabled) {
                 AudioFrontend.melFrame(mag, melFrame, 0)
-                appendMel(frame)
+                val before = beatQueueSubmitted
+                putMel(track, frame, melFrame)
+                newBeatJobs += (beatQueueSubmitted - before).toInt()
             }
             val centerUs = center * 1_000_000L / AudioFrontend.SAMPLE_RATE
             val b = (centerUs / PartialAnalysis.CHROMA_BLOCK_US).toInt()
@@ -674,7 +711,15 @@ class FullTrackAnalyzer(
 
         /** 播到离窗口结尾这么近（1 秒）也算到了结尾（标称时长和实际音频差一点） */
         private const val END_SLACK_FRAMES = 50
-        private const val MEL_INITIAL_FRAMES = 1024
+
+        /** 窗口中间零星缺这么多帧（0.5 秒，播放断开接上时丢的几帧）用前一帧补上 */
+        private const val MAX_GAP_FRAMES = 25
+
+        /** 贴着全曲开头的窗口开头可以缺这么多（5 秒：转场跳过了下一首的前奏静音或从中间进） */
+        private const val MAX_HEAD_GAP_FRAMES = 250
+
+        /** 一首歌同时攒着的节拍块上限（每块约 380KB） */
+        private const val MAX_PENDING_TILES = 4
 
         private fun ceilDiv(a: Long, b: Long) = (a + b - 1) / b
 

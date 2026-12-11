@@ -23,13 +23,12 @@ object FullTrackSummary {
     /** 响度块、节拍块都听到九成以上，开头结尾也听到了 */
     fun eligible(p: PartialAnalysis): Boolean {
         if (p.coverage < MIN_COVERAGE) return false
-        if (p.beatTileCount > 0 && p.beatCoverage < MIN_COVERAGE) return false
-        val edge = (EDGE_US / PartialAnalysis.BLOCK_US).toInt()
-        val nominal = ((p.durationMs * 1000) / PartialAnalysis.BLOCK_US).toInt().coerceAtMost(p.blocks)
-        if (nominal < edge * 2) return false
-        fun filled(from: Int, to: Int) = (from until to).count { !p.db[it].isNaN() } >= (to - from) * MIN_EDGE_FILL
-        return filled(0, edge) && filled(nominal - edge, nominal)
+        return p.beatTileCount == 0 || p.beatCoverage >= MIN_BEAT_COVERAGE
     }
+
+    /** [from, to) 这些响度块听到的够不够 */
+    private fun filled(p: PartialAnalysis, from: Int, to: Int) =
+        to > from && (from until to).count { !p.db[it].isNaN() } >= (to - from) * MIN_EDGE_FILL
 
     fun summarize(p: PartialAnalysis): Summary {
         val frameUs = PartialAnalysis.FRAME_US.toDouble()
@@ -54,7 +53,13 @@ object FullTrackSummary {
 
         val headBlocks = (HEAD_US / PartialAnalysis.BLOCK_US).toInt().coerceAtMost(p.blocks)
         val headEnv = Envelope(0L, PartialAnalysis.BLOCK_US, p.db.copyOfRange(0, headBlocks), headBlocks * PartialAnalysis.BLOCK_US, null, null, null)
-        val headShape = runCatching { TransitionPlanner.head(headEnv)?.shape?.name }.getOrNull()
+        val edge = (EDGE_US / PartialAnalysis.BLOCK_US).toInt()
+        // 开头、结尾没听到（比如转场从中间进、提前切走）就不算，存的时候用头尾分析的
+        val headShape = if (filled(p, 0, minOf(edge, headBlocks))) {
+            runCatching { TransitionPlanner.head(headEnv)?.shape?.name }.getOrNull()
+        } else {
+            null
+        }
 
         val nominal = (endUs / PartialAnalysis.BLOCK_US).toInt().coerceAtMost(p.blocks)
         val tailFrom = (nominal - (TAIL_US / PartialAnalysis.BLOCK_US).toInt()).coerceAtLeast(0)
@@ -67,9 +72,13 @@ object FullTrackSummary {
             null,
             null,
         )
-        val tailFadeMs = runCatching {
-            TransitionPlanner.tailShape(tailEnv, p.durationMs)?.let { ((it.audioEndUs - it.fadeStartUs) / 1000).coerceAtLeast(0) }
-        }.getOrNull()
+        val tailFadeMs = if (filled(p, (nominal - edge).coerceAtLeast(0), nominal)) {
+            runCatching {
+                TransitionPlanner.tailShape(tailEnv, p.durationMs)?.let { ((it.audioEndUs - it.fadeStartUs) / 1000).coerceAtLeast(0) }
+            }.getOrNull()
+        } else {
+            null
+        }
 
         return Summary(envelope, integratedLufs(p), headShape, tailFadeMs)
     }
@@ -101,7 +110,10 @@ object FullTrackSummary {
 
     private const val MIN_COVERAGE = 0.9
 
-    /** 开头结尾各看这么长，至少要听到 [MIN_EDGE_FILL] */
+    /** 节拍块少一两块（断点、转场切走的尾巴）不影响整首网格 */
+    private const val MIN_BEAT_COVERAGE = 0.8
+
+    /** 开头起音、结尾渐弱要求开头结尾各这么长至少听到 [MIN_EDGE_FILL] */
     private const val EDGE_US = 5_000_000L
     private const val MIN_EDGE_FILL = 0.8
 
