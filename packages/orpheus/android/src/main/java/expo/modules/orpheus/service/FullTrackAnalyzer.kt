@@ -128,6 +128,11 @@ class FullTrackAnalyzer(
         private var runActive = false
         private var expectedUs = 0L
 
+        // 攒够 [BATCH_US] 再交给分析线程，不然每个 PCM 块唤醒一次分析线程（每秒二三十次）
+        private var stage = FloatArray(0)
+        private var stageSamples = 0
+        private var stageFrames = 0
+
         override fun onConfigure(sampleRate: Int, channels: Int, pcmEncoding: Int, encoderDelayFrames: Int) {
             closeRun()
             supported = sampleRate > 0 && channels > 0 && pcmEncoding in SUPPORTED_ENCODINGS
@@ -167,25 +172,41 @@ class FullTrackAnalyzer(
             if (!runActive) return
             val outChannels = min(channels, 2)
             val n = used * outChannels
-            if (pendingSamples.get() + n > MAX_PENDING_SAMPLES) {
+            if (pendingSamples.get() + stageSamples + n > MAX_PENDING_SAMPLES) {
                 // 分析跟不上：丢掉这块，下一块重新开一段
                 closeRun()
                 return
             }
-            val pcm = FloatArray(n)
+            if (stageSamples + n > stage.size) stage = stage.copyOf(maxOf(stageSamples + n, batchSamples(outChannels)))
             val src = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
             src.position(src.position() + skip * depth * channels)
-            var k = 0
+            var k = stageSamples
             for (f in 0 until used) {
                 val base = src.position()
-                for (c in 0 until outChannels) pcm[k++] = readSample(src, base + c * depth)
+                for (c in 0 until outChannels) stage[k++] = readSample(src, base + c * depth)
                 src.position(base + depth * channels)
             }
+            stageSamples = k
+            stageFrames += used
+            if (stageFrames.toLong() * 1_000_000L >= BATCH_US * sampleRate) flushStage()
+        }
+
+        private fun batchSamples(outChannels: Int) = (BATCH_US * sampleRate / 1_000_000L).toInt() * outChannels * 2
+
+        /** 把攒着的交给分析线程（段落结束前也要先交） */
+        private fun flushStage() {
+            if (stageFrames == 0) return
+            val pcm = stage.copyOf(stageSamples)
+            val frames = stageFrames
+            val n = stageSamples
+            stageSamples = 0
+            stageFrames = 0
+            if (!runActive) return
             pendingSamples.addAndGet(n.toLong())
             val id = runId
             post {
                 pendingSamples.addAndGet(-n.toLong())
-                runs[id]?.push(pcm, used)
+                runs[id]?.push(pcm, frames)
                 handler.removeCallbacks(idleSave)
                 handler.postDelayed(idleSave, IDLE_SAVE_MS)
             }
@@ -217,6 +238,7 @@ class FullTrackAnalyzer(
         }
 
         private fun closeRun() {
+            flushStage()
             if (runId != 0L && runActive) {
                 val id = runId
                 post { endRun(id) }
@@ -725,6 +747,9 @@ class FullTrackAnalyzer(
             C.ENCODING_PCM_32BIT,
             C.ENCODING_PCM_FLOAT,
         )
+
+        /** 播放线程攒这么长（200ms）的 PCM 才交给分析线程一次 */
+        private const val BATCH_US = 200_000L
 
         /** 时间戳和按帧数推算的差这么多就当作接不上 */
         private const val JUMP_TOLERANCE_US = 200_000L
