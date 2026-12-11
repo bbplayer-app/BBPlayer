@@ -155,9 +155,20 @@
     try {
       const raw = JSON.parse(localStorage.getItem(STORE) || "null");
       if (raw && Array.isArray(raw.order) && raw.order.length === ids.length &&
-          raw.order.every((id, i) => id === ids[i])) return raw;
+          raw.order.every((id, i) => id === ids[i])) {
+        Object.values(raw.votes || {}).forEach(normalizeVote);
+        return raw;
+      }
     } catch (_) {}
     return { order: ids.slice(), index: 0, votes: {}, swaps: {} };
+  }
+
+  // verdict 只认 tie / both_bad；left/right 一律以 label 为准（兼容旧版交换左右时写反的数据）
+  function normalizeVote(v) {
+    if (v.label === 1) v.verdict = "left";
+    else if (v.label === -1) v.verdict = "right";
+    else v.verdict = v.verdict === "both_bad" ? "both_bad" : "tie";
+    return v;
   }
   function save() { localStorage.setItem(STORE, JSON.stringify(state)); }
 
@@ -218,21 +229,19 @@
     if (!byId.has(id)) return;
     const s = sides(id);
     let label = null;
-    let verdict = null;
-    if (choice === "A") { label = s.swapped ? -1 : 1; verdict = "left"; }
-    else if (choice === "B") { label = s.swapped ? 1 : -1; verdict = "right"; }
-    else if (choice === "T") { label = 0; verdict = "tie"; }
-    else if (choice === "X") { label = 0; verdict = "both_bad"; }
+    if (choice === "A") label = s.swapped ? -1 : 1;
+    else if (choice === "B") label = s.swapped ? 1 : -1;
+    else if (choice === "T") label = 0;
+    else if (choice === "X") label = 0;
     else return;
-    state.votes[id] = {
+    state.votes[id] = normalizeVote({
       pair_id: id,
       label,
-      verdict,
       left_cand_id: byId.get(id).left.cand_id,
       right_cand_id: byId.get(id).right.cand_id,
       swapped: s.swapped,
       voted_at: new Date().toISOString(),
-    };
+    });
     next();
   }
 
@@ -251,11 +260,7 @@
   }
 
   function exportJsonl() {
-    // 旧数据只有 label：0 视为 tie，±1 视为对应一侧；新数据带 verdict
-    const rows = state.order.map((id) => state.votes[id]).filter(Boolean).map((r) => ({
-      ...r,
-      verdict: r.verdict || (r.label === 1 ? "left" : r.label === -1 ? "right" : "tie"),
-    }));
+    const rows = state.order.map((id) => state.votes[id]).filter(Boolean).map((r) => normalizeVote({ ...r }));
     const text = rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : "");
     const blob = new Blob([text], { type: "application/x-ndjson" });
     const a = document.createElement("a");
@@ -287,6 +292,7 @@
       const data = JSON.parse(await file.text());
       if (data.votes && typeof data.votes === "object") Object.assign(state.votes, data.votes);
       if (data.swaps && typeof data.swaps === "object") Object.assign(state.swaps, data.swaps);
+      Object.values(state.votes).forEach(normalizeVote);
       const next = state.order.findIndex((id) => !state.votes[id]);
       state.index = next < 0 ? state.order.length : next;
       save(); render();
