@@ -296,6 +296,9 @@ export interface AnalysisStats {
 	features: number
 	/** EffNet embedding / 风格向量条数 */
 	embeddings: number
+	/** embedding 向量总字节数 */
+	embeddingBytes: number
+	embeddingCapBytes: number
 	/** 风格标签条数 */
 	tagScores: number
 	detailBytes: number

@@ -20,7 +20,7 @@ object FullTrackSummary {
         val tailFadeMs: Long?,
     )
 
-    /** 响度块、节拍块都听到九成以上，开头结尾也听到了 */
+    /** 响度块听到九成以上、节拍块听到八成以上（没有节拍块时不看）；不要求开头结尾都听到 */
     fun eligible(p: PartialAnalysis): Boolean {
         if (p.coverage < MIN_COVERAGE) return false
         return p.beatTileCount == 0 || p.beatCoverage >= MIN_BEAT_COVERAGE

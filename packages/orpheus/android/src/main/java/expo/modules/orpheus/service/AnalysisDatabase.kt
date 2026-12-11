@@ -165,10 +165,25 @@ class StoredPayload(
     @ColumnInfo(name = "duration_ms") val durationMs: Long,
 )
 
+class StoredSegmentInfo(
+    @ColumnInfo(name = "analyzer_version") val analyzerVersion: Int,
+    @ColumnInfo(name = "duration_ms") val durationMs: Long,
+    @ColumnInfo(name = "has_payload") val hasPayload: Boolean,
+)
+
 class SegmentSize(
     @ColumnInfo(name = "media_id") val mediaId: String,
     @ColumnInfo(name = "kind") val kind: String,
     @ColumnInfo(name = "payload_bytes") val payloadBytes: Long,
+    @ColumnInfo(name = "last_used_at") val lastUsedAt: Long,
+)
+
+class EmbeddingSize(
+    @ColumnInfo(name = "media_id") val mediaId: String,
+    @ColumnInfo(name = "model") val model: String,
+    @ColumnInfo(name = "start_us") val startUs: Long,
+    @ColumnInfo(name = "bytes") val bytes: Long,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
 )
 
 class KindStats(
@@ -186,6 +201,12 @@ interface AnalysisDao {
             "JOIN track t ON t.media_id = s.media_id WHERE s.media_id = :mediaId AND s.kind = :kind AND s.status = :status",
     )
     fun payload(mediaId: String, kind: String, status: String): StoredPayload?
+
+    @Query(
+        "SELECT s.analyzer_version, t.duration_ms, s.payload IS NOT NULL AS has_payload FROM analysis_segment s " +
+            "JOIN track t ON t.media_id = s.media_id WHERE s.media_id = :mediaId AND s.kind = :kind AND s.status = :status",
+    )
+    fun segmentInfo(mediaId: String, kind: String, status: String): StoredSegmentInfo?
 
     @Query("UPDATE track SET last_used_at = :now WHERE media_id = :mediaId")
     fun touchTrack(mediaId: String, now: Long)
@@ -212,11 +233,14 @@ interface AnalysisDao {
     @Query("SELECT COALESCE(SUM(payload_bytes), 0) FROM analysis_segment")
     fun detailBytes(): Long
 
-    @Query("SELECT media_id, kind, payload_bytes FROM analysis_segment ORDER BY last_used_at ASC")
+    @Query("SELECT media_id, kind, payload_bytes, last_used_at FROM analysis_segment ORDER BY last_used_at ASC")
     fun segmentsByAge(): List<SegmentSize>
 
     @Query("DELETE FROM analysis_segment WHERE media_id = :mediaId AND kind = :kind")
     fun deleteSegment(mediaId: String, kind: String)
+
+    @Query("DELETE FROM analysis_segment WHERE analyzer_version != :version")
+    fun deleteStaleSegments(version: Int): Int
 
     @Query("SELECT COUNT(*) FROM track")
     fun trackCount(): Long
@@ -248,14 +272,46 @@ interface AnalysisDao {
     @Query("SELECT COUNT(*) FROM tag_score")
     fun tagScoreCount(): Long
 
-    @Query("SELECT media_id, vector FROM embedding WHERE model = :model AND dtype = :dtype")
-    fun vectors(model: String, dtype: String): List<StoredVector>
+    @Query("SELECT media_id, vector FROM embedding WHERE model = :model AND dtype = :dtype AND start_us = :startUs")
+    fun vectors(model: String, dtype: String, startUs: Long): List<StoredVector>
 
-    @Query("SELECT media_id, vector FROM embedding WHERE media_id = :mediaId AND model = :model AND dtype = :dtype LIMIT 1")
-    fun vector(mediaId: String, model: String, dtype: String): StoredVector?
+    @Query(
+        "SELECT media_id, vector FROM embedding WHERE media_id = :mediaId AND model = :model AND dtype = :dtype " +
+            "AND start_us = :startUs LIMIT 1",
+    )
+    fun vector(mediaId: String, model: String, dtype: String, startUs: Long): StoredVector?
 
     @Query("SELECT label, score FROM tag_score WHERE media_id = :mediaId AND model = :model ORDER BY score DESC LIMIT :limit")
     fun topTags(mediaId: String, model: String, limit: Int): List<TagScore>
+
+    @Query("SELECT COALESCE(SUM(length(vector)), 0) FROM embedding")
+    fun embeddingBytes(): Long
+
+    @Query("DELETE FROM embedding WHERE model NOT IN (:models)")
+    fun deleteEmbeddingsExcept(models: List<String>): Int
+
+    @Query("DELETE FROM embedding WHERE model IN (:models) AND start_us >= 0")
+    fun deleteWindowRowsForModels(models: List<String>): Int
+
+    @Query("DELETE FROM tag_score WHERE model NOT IN (:models)")
+    fun deleteTagScoresExcept(models: List<String>): Int
+
+    @Query(
+        "SELECT e.media_id, e.model, e.start_us, length(e.vector) AS bytes, e.updated_at FROM embedding e " +
+            "WHERE e.start_us >= 0 AND EXISTS (" +
+            "SELECT 1 FROM analysis_segment s WHERE s.media_id = e.media_id AND s.kind = 'FULL' AND s.analyzer_version = :version" +
+            ") ORDER BY e.updated_at ASC",
+    )
+    fun redundantWindowEmbeddings(version: Int): List<EmbeddingSize>
+
+    @Query(
+        "SELECT e.media_id, e.model, e.start_us, length(e.vector) AS bytes, e.updated_at FROM embedding e " +
+            "JOIN track t ON t.media_id = e.media_id WHERE e.start_us = -1 ORDER BY t.last_used_at ASC",
+    )
+    fun fullEmbeddingsByTrackAge(): List<EmbeddingSize>
+
+    @Query("DELETE FROM embedding WHERE media_id = :mediaId AND model = :model AND start_us = :startUs")
+    fun deleteEmbedding(mediaId: String, model: String, startUs: Long)
 }
 
 class TagScore(

@@ -332,7 +332,7 @@ function AnalysisCache({
 			))}
 			<Row
 				label='音色向量'
-				value={`${stats.embeddings} 条 · 风格标签 ${stats.tagScores} 条`}
+				value={`${stats.embeddings} 条 · ${formatBytes(stats.embeddingBytes)} / 上限 ${formatBytes(stats.embeddingCapBytes)} · 风格标签 ${stats.tagScores} 条`}
 				theme={theme}
 			/>
 			<Row

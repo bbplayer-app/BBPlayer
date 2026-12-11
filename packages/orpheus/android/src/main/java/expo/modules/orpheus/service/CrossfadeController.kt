@@ -108,6 +108,12 @@ class CrossfadeController(
     private var ownSeekIndex = C.INDEX_UNSET
     private var ownSeekAtMs = 0L
 
+    private fun durationOf(index: Int): Long {
+        if (index == C.INDEX_UNSET) return C.TIME_UNSET
+        return runCatching { mainPlayer.currentTimeline.getWindow(index, Timeline.Window()).durationMs }
+            .getOrDefault(C.TIME_UNSET)
+    }
+
     private val pollRunnable = object : Runnable {
         override fun run() {
             poll()
@@ -229,27 +235,30 @@ class CrossfadeController(
         val positionMs = p.currentPosition
         val nextIndex = p.nextMediaItemIndex
         val nextItem = if (nextIndex != C.INDEX_UNSET) p.getMediaItemAt(nextIndex) else null
+        val nextDurationMs = durationOf(nextIndex)
 
         if (positionMs >= durationMs - ANALYZE_LEAD_MS) {
             analyzer.request(item, TransitionAnalyzer.Kind.TAIL, durationMs)
             nextItem?.let { analyzer.request(it, TransitionAnalyzer.Kind.HEAD) }
+            analyzer.requestFull(item.mediaId, durationMs)
+            nextItem?.let { analyzer.requestFull(it.mediaId, nextDurationMs) }
         }
         val fixed = TransitionPlanner.fixed(durationMs, maxFadeMs)
         val choice = userChoice?.takeIf { it.first == key }?.second
         // 下一首的开头通常比结尾先分析完；还没好就按普通开头处理，交接时再取一次起点
-        val head = nextItem?.let { TransitionPlanner.head(analyzer.envelope(it.mediaId, TransitionAnalyzer.Kind.HEAD)) }
-        val plan = when (analyzer.status(item.mediaId, TransitionAnalyzer.Kind.TAIL)) {
-            TransitionAnalyzer.Status.READY ->
-                analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.TAIL)
-                    ?.let { TransitionPlanner.plan(it, durationMs, maxFadeMs, head) }
+        val headEnv = nextItem?.let { analyzer.headEnvelope(it.mediaId) }
+        val head = TransitionPlanner.head(headEnv)
+        val tailEnv = analyzer.tailEnvelope(item.mediaId, durationMs)
+        val tailStatus = analyzer.status(item.mediaId, TransitionAnalyzer.Kind.TAIL)
+        val plan = when {
+            tailEnv != null ->
+                tailEnv
+                    .let { TransitionPlanner.plan(it, durationMs, maxFadeMs, head) }
                     ?.let {
                         // 用户选了普通过渡就不对拍
                         if (choice == Choice.PLAIN) {
                             it.copy(beatSkip = "user")
                         } else {
-                            val tailEnv = analyzer.envelope(item.mediaId, TransitionAnalyzer.Kind.TAIL)
-                            val headEnv = nextItem?.let { n -> analyzer.envelope(n.mediaId, TransitionAnalyzer.Kind.HEAD) }
-
                             TransitionPlanner.alignBeats(
                                 it,
                                 tailEnv?.beats,
@@ -264,19 +273,18 @@ class CrossfadeController(
                     ?: fixed
 
             // 分析还在跑，固定切点还没到准备的时候就再等等
-            TransitionAnalyzer.Status.PENDING, TransitionAnalyzer.Status.NONE ->
+            tailStatus == TransitionAnalyzer.Status.PENDING || tailStatus == TransitionAnalyzer.Status.NONE ->
                 if (positionMs < fixed.cutMs - PREPARE_LEAD_MS) return else fixed
 
-            TransitionAnalyzer.Status.FAILED -> fixed
+            else -> fixed
         }
         val cutMs = plan.cutMs
         // 下一首的开头还在分析：先不发计划，免得界面先画上一首、几秒后再补下一首（还会多一次重排）。
         // 到了该准备的时候就不等了
-        val headPending = nextItem?.let {
-            analyzer.status(it.mediaId, TransitionAnalyzer.Kind.HEAD).let { st ->
+        val headPending = nextItem != null && headEnv == null &&
+            analyzer.status(nextItem.mediaId, TransitionAnalyzer.Kind.HEAD).let { st ->
                 st == TransitionAnalyzer.Status.PENDING || st == TransitionAnalyzer.Status.NONE
             }
-        } == true
         if (headPending && positionMs < cutMs - PREPARE_LEAD_MS) return
         if (positionMs < cutMs - PREPARE_LEAD_MS) {
             when {
@@ -430,14 +438,14 @@ class CrossfadeController(
                 "crossfade.head_beat_ms" to plan.beats?.headBeatMs,
                 "track.duration_ms" to durationMs,
                 "player.position_ms" to positionMs,
-            ) + beatAttrs(item.mediaId, nextItem?.mediaId),
+            ) + beatAttrs(item.mediaId, nextItem?.mediaId, durationMs),
         )
     }
 
     /** automix 前期只记日志：两首的速度、置信度和速度差（把 2 倍关系当作同一速度） */
-    private fun beatAttrs(tailId: String, nextId: String?): Map<String, Any?> {
-        val tailEnv = analyzer.envelope(tailId, TransitionAnalyzer.Kind.TAIL)
-        val headEnv = nextId?.let { analyzer.envelope(it, TransitionAnalyzer.Kind.HEAD) }
+    private fun beatAttrs(tailId: String, nextId: String?, tailDurationMs: Long): Map<String, Any?> {
+        val tailEnv = analyzer.tailEnvelope(tailId, tailDurationMs)
+        val headEnv = nextId?.let { analyzer.headEnvelope(it) }
         val tail = tailEnv?.beats
         val head = headEnv?.beats
         val diff = if (tail != null && head != null) {
@@ -485,7 +493,7 @@ class CrossfadeController(
                 val nextId = p.getMediaItemAt(next).mediaId
                 armedTo = p.getMediaItemAt(next)
                 nextStartMs = plannedNextStartMs.takeIf { nextId == armedNextId }
-                    ?: TransitionPlanner.head(analyzer.envelope(nextId, TransitionAnalyzer.Kind.HEAD))?.startMs
+                    ?: TransitionPlanner.head(analyzer.headEnvelope(nextId))?.startMs
                     ?: 0
                 // 起点由混音器精确裁剪（精确到帧，对拍要靠它）；主播放器 seek 到前面一点，免得 seek 落点偏后
                 mixer.setIncomingStart(nextStartMs * 1000)

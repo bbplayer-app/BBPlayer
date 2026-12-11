@@ -250,7 +250,7 @@ class FullTrackAnalyzer(
 
     // ---- 分析线程 ----
 
-    private class Track(val mediaId: String, val partial: PartialAnalysis) {
+    private class Track(val mediaId: String, val partial: PartialAnalysis, var promoted: Boolean = false) {
         /** 上次存了以后新填的块 */
         var unsaved = 0
 
@@ -291,6 +291,7 @@ class FullTrackAnalyzer(
 
     /** 第 [frame] 帧的梅尔谱到了：写进所有覆盖它的块（窗口有重叠），够了就交给模型 */
     private fun putMel(track: Track, frame: Int, melFrame: FloatArray) {
+        if (track.promoted) return
         val p = track.partial
         if (frame !in 0 until p.frameCount) return
         val center = frame / PartialAnalysis.BEAT_TILE_FRAMES
@@ -342,6 +343,7 @@ class FullTrackAnalyzer(
 
     private fun startRun(id: Long, mediaId: String, durationMs: Long, rate: Int, channels: Int, startUs: Long) {
         val track = trackFor(mediaId, durationMs)
+        if (track.promoted) return
         track.partial.sampleRate = rate
         track.partial.channels = channels
         runs[id] = Run(track, rate, channels, startUs)
@@ -378,11 +380,17 @@ class FullTrackAnalyzer(
             if (abs(t.partial.durationMs - durationMs) <= DURATION_TOLERANCE_MS) return t
             tracks.remove(mediaId)
         }
-        val loaded = runCatching { store.loadPartial(mediaId) }
-            .onFailure { NativeLog.warning(LogTags.AUDIO, "fulltrack.load_failed", error = it) }
-            .getOrNull()
-            ?.takeIf { abs(it.durationMs - durationMs) <= DURATION_TOLERANCE_MS }
-        val track = Track(mediaId, loaded ?: PartialAnalysis(durationMs))
+        val promoted = runCatching { store.hasFull(mediaId, durationMs) }
+            .onFailure { NativeLog.warning(LogTags.AUDIO, "fulltrack.full_lookup_failed", error = it) }
+            .getOrDefault(false)
+        val track = if (promoted) {
+            Track(mediaId, PartialAnalysis(durationMs), promoted = true)
+        } else {
+            val loaded = runCatching { store.loadPartial(mediaId, durationMs) }
+                .onFailure { NativeLog.warning(LogTags.AUDIO, "fulltrack.load_failed", error = it) }
+                .getOrNull()
+            Track(mediaId, loaded ?: PartialAnalysis(durationMs))
+        }
         tracks[mediaId] = track
         // 内存里最多留几首，旧的先存再丢（正在用的不丢）
         if (tracks.size > MAX_TRACKS) {
@@ -401,6 +409,7 @@ class FullTrackAnalyzer(
     }
 
     private fun save(t: Track, reason: String) {
+        if (t.promoted) return
         val p = t.partial
         val payload = runCatching { p.encode() }
             .onFailure { NativeLog.warning(LogTags.AUDIO, "fulltrack.encode_failed", error = it) }
@@ -421,13 +430,24 @@ class FullTrackAnalyzer(
         if (FullTrackSummary.eligible(p)) promote(t)
     }
 
-    /** 晋升：整首的结果存成 FULL（每次有新数据存盘时重算，听得越全越准） */
+    /** 晋升：整首的结果存成 FULL，成功后删掉 PARTIAL；之后这首歌不再继续流式分析 */
     private fun promote(t: Track) {
         val t0 = System.nanoTime()
         val summary = runCatching { FullTrackSummary.summarize(t.partial) }
             .onFailure { NativeLog.warning(LogTags.AUDIO, "fulltrack.promote_failed", error = it) }
             .getOrNull() ?: return
-        store.saveFull(t.mediaId, t.partial.durationMs, summary)
+        t.promoted = true
+        t.unsaved = 0
+        t.pendingBeat.clear()
+        store.saveFull(t.mediaId, t.partial.durationMs, summary) { ok ->
+            if (!ok) {
+                post {
+                    t.promoted = false
+                    t.unsaved = maxOf(t.unsaved, 1)
+                }
+                NativeLog.warning(LogTags.AUDIO, "fulltrack.promote_save_failed", mapOf("track.id" to t.mediaId))
+            }
+        }
         val e = summary.envelope
         NativeLog.info(
             LogTags.AUDIO,
@@ -459,7 +479,7 @@ class FullTrackAnalyzer(
             beatQueue.clear()
             return
         }
-        val jobs = beatQueue.filter { !it.track.partial.hasBeatTile(it.tile) }
+        val jobs = beatQueue.filter { !it.track.promoted && !it.track.partial.hasBeatTile(it.tile) }
         beatQueue.clear()
         if (jobs.isEmpty()) return
         beatRunning = true
@@ -497,6 +517,7 @@ class FullTrackAnalyzer(
                 }
                 val touched = LinkedHashSet<Track>()
                 for ((job, out) in results) {
+                    if (job.track.promoted) continue
                     if (job.track.partial.fillBeatTile(job.tile, out.first, out.second)) {
                         job.track.unsaved++
                         touched.add(job.track)
@@ -516,6 +537,7 @@ class FullTrackAnalyzer(
     }
 
     private fun enqueueBeat(job: BeatJob) {
+        if (job.track.promoted) return
         if (beatQueue.any { it.track === job.track && it.tile == job.tile }) return
         beatQueueSubmitted++
         beatQueue.addLast(job)
@@ -602,6 +624,7 @@ class FullTrackAnalyzer(
         }
 
         fun push(pcm: FloatArray, n: Int) {
+            if (track.promoted) return
             if (mono.size < n) mono = FloatArray(n)
             for (f in 0 until n) {
                 val off = f * channels
@@ -627,6 +650,7 @@ class FullTrackAnalyzer(
         }
 
         private fun appendEffnet(v: Float) {
+            if (track.promoted) return
             if (vbufLen == vbuf.size) {
                 // 丢掉下一块之前的
                 val drop = (nextTile.toLong() * TILE_STRIDE - vbufStart).toInt().coerceIn(0, vbufLen)

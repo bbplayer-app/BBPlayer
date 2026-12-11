@@ -79,6 +79,13 @@ class TransitionAnalyzer(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, Envelope?>?) = size > MAX_RESULTS
     }
 
+    /** 磁盘里的整首结果，只用于头尾结果缺失时兜底 */
+    private val fullResults = object : LinkedHashMap<String, Envelope?>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Envelope?>?) = size > MAX_RESULTS
+    }
+    private val fullPending = HashSet<String>()
+    private val fullMissAt = HashMap<String, Long>()
+
     private val timeoutRunnable = Runnable {
         running?.let { job ->
             val p = player
@@ -152,6 +159,44 @@ class TransitionAnalyzer(
 
     fun envelope(mediaId: String, kind: Kind): Envelope? = results[Key(mediaId, kind)]
 
+    fun fullEnvelope(mediaId: String): Envelope? = fullResults[mediaId]
+
+    /** 上一首结尾：优先 TAIL 的 50ms 包络，缺失时从 FULL 的整首包络切最后 45 秒 */
+    fun tailEnvelope(mediaId: String, durationMs: Long): Envelope? {
+        results[Key(mediaId, Kind.TAIL)]?.let { return it }
+        return fullResults[mediaId]?.let { tailWindow(it, durationMs) }
+    }
+
+    /** 下一首开头：优先 HEAD 的 10ms 包络，缺失时从 FULL 的整首包络切最前 30 秒 */
+    fun headEnvelope(mediaId: String): Envelope? {
+        results[Key(mediaId, Kind.HEAD)]?.let { return it }
+        return fullResults[mediaId]?.let { headWindow(it) }
+    }
+
+    /** 异步读磁盘里的 FULL 明细；没有就留空，不触发任何解码分析 */
+    fun requestFull(mediaId: String, durationMs: Long) {
+        if (released || fullResults.containsKey(mediaId) || mediaId in fullPending) return
+        val now = System.currentTimeMillis()
+        if (now - (fullMissAt[mediaId] ?: 0L) < FULL_RETRY_MS) return
+        fullPending.add(mediaId)
+        val s = store
+        if (s == null) {
+            fullPending.remove(mediaId)
+            return
+        }
+        val e = epoch
+        s.loadFull(mediaId, durationMs) { envelope ->
+            if (released || e != epoch) return@loadFull
+            fullPending.remove(mediaId)
+            if (envelope != null) {
+                fullResults[mediaId] = envelope
+                fullMissAt.remove(mediaId)
+            } else {
+                fullMissAt[mediaId] = System.currentTimeMillis()
+            }
+        }
+    }
+
     /**
      * 排队分析。已经有结果或在排队的不重复做。
      *
@@ -195,6 +240,9 @@ class TransitionAnalyzer(
     fun clearResults() {
         epoch++
         results.clear()
+        fullResults.clear()
+        fullPending.clear()
+        fullMissAt.clear()
         // 还在等磁盘的那些不会再回来了，让下次 request 重新发
         val waiting = pending.filter { k -> running?.key != k && queue.none { it.key == k } }
         pending.removeAll(waiting.toSet())
@@ -219,6 +267,9 @@ class TransitionAnalyzer(
         handler.removeCallbacksAndMessages(null)
         queue.clear()
         pending.clear()
+        fullResults.clear()
+        fullPending.clear()
+        fullMissAt.clear()
         running = null
         collector.end()
         // 模型可能正在 finisher 上推理，排在它后面释放
@@ -229,6 +280,30 @@ class TransitionAnalyzer(
             it.release()
         }
         player = null
+    }
+
+    private fun tailWindow(full: Envelope, durationMs: Long): Envelope? {
+        val endUs = if (durationMs > 0) minOf(full.endUs, durationMs * 1000) else full.endUs
+        if (endUs <= full.startUs || full.blockUs <= 0) return null
+        val from = ((endUs - TAIL_WINDOW_US - full.startUs) / full.blockUs).toInt().coerceAtLeast(0)
+        if (from >= full.db.size) return null
+        return Envelope(
+            full.startUs + from * full.blockUs,
+            full.blockUs,
+            full.db.copyOfRange(from, full.db.size),
+            endUs,
+            full.beats,
+            full.key,
+            full.vocal,
+        )
+    }
+
+    private fun headWindow(full: Envelope): Envelope? {
+        if (full.blockUs <= 0) return null
+        val count = ((HEAD_BEAT_WINDOW_US + full.blockUs - 1) / full.blockUs).toInt().coerceAtMost(full.db.size)
+        if (count <= 0) return null
+        val endUs = minOf(full.endUs, full.startUs + count * full.blockUs)
+        return Envelope(full.startUs, full.blockUs, full.db.copyOfRange(0, count), endUs, full.beats, full.key, full.vocal)
     }
 
     private fun startNext() {
@@ -515,8 +590,10 @@ class TransitionAnalyzer(
          * 分析算法的版本，存进 [AnalysisStore]。模型、块长、节拍或调性算法变了就加一，旧结果自动作废。
          * 2：分析用原样的 PCM（不再带响度增益、均衡器），加了全曲分析的 PARTIAL 段
          * 3：人声模型带出 EffNet embedding 和风格分数，头尾、全曲都写进 embedding 表
+         * 4：全曲追加 PARTIAL 段
+         * 5：FULL 带整首明细并在晋升后删掉 PARTIAL；全曲 embedding 的 start_us 改为 -1
          */
-        const val ANALYZER_VERSION = 4
+        const val ANALYZER_VERSION = 5
 
         /** 结尾包络一块的长度 */
         const val TAIL_BLOCK_US = 50_000L
@@ -547,6 +624,7 @@ class TransitionAnalyzer(
 
         /** 解码停在离标称结尾这么近以内，才当成“音频比标称短”按已收到的算 */
         private const val STALL_TOLERANCE_US = 3_000_000L
+        private const val FULL_RETRY_MS = 3_000L
         private const val MAX_RESULTS = 32
     }
 }
