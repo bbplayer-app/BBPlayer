@@ -3,6 +3,10 @@ project(orpheus_tags LANGUAGES CXX)
 
 include(FetchContent)
 
+# Android 15 的 16 KB page size 设备要求 .so 的 LOAD 段按 16 KB 对齐。
+# NDK r28 起才默认开启，这里用的 r27 需要显式传给链接器。
+set(ORPHEUS_16KB_ALIGN "-Wl,-z,max-page-size=16384")
+
 # 只编我们要用的格式：B 站下载都是 MP4（AAC / 杜比 ec-3），Hi-Res 导出为 FLAC
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
@@ -38,7 +42,7 @@ target_include_directories(orpheus_tags PRIVATE
 )
 target_compile_options(orpheus_tags PRIVATE -Os -fvisibility=hidden)
 target_link_libraries(orpheus_tags PRIVATE tag log)
-target_link_options(orpheus_tags PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+target_link_options(orpheus_tags PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL ${ORPHEUS_16KB_ALIGN})
 
 # 变速不变调：Signalsmith Stretch（MIT，只有头文件），依赖它的 Signalsmith Linear（MIT，FFT 等）
 FetchContent_Declare(
@@ -70,4 +74,4 @@ target_include_directories(orpheus_stretch PRIVATE
 # 算量大，Debug 包也要开优化，否则慢近十倍
 target_compile_options(orpheus_stretch PRIVATE -O3 -fvisibility=hidden)
 target_link_libraries(orpheus_stretch PRIVATE log)
-target_link_options(orpheus_stretch PRIVATE -Wl,--gc-sections)
+target_link_options(orpheus_stretch PRIVATE -Wl,--gc-sections ${ORPHEUS_16KB_ALIGN})
