@@ -13,6 +13,7 @@ import expo.modules.orpheus.telemetry.LogTags
 import expo.modules.orpheus.util.GeneralStorage
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -28,7 +29,7 @@ import kotlin.math.sqrt
  * 听够了（见 [FullTrackSummary.eligible]）就晋升：算出整首的速度、调性、响度等，存成 FULL 段和 FULL 摘要。
  *
  * EffNet 每块只算一次（库里已经有的块重听时跳过），模型用到时才加载、空闲 [MODEL_IDLE_MS] 后释放。
- * 节拍模型大（约 200MB），攒够 [BEAT_BATCH] 块（约一分钟）或一段播放结束时才加载一次、跑完马上释放。
+ * 节拍模型大（约 200MB），攒够 [BEAT_BATCH] 块（约一分钟）或一段播放结束时才在单独的线程上加载一次、跑完马上释放。
  *
  * 播放线程上只做格式转换和一次拷贝，排队的数据超过 [MAX_PENDING_SAMPLES] 就丢掉并当作断点，不会拖慢播放。
  * 每段连续播放（同一首、中间没有跳转、时间戳接得上）单独算，段首段尾不完整的块不要。
@@ -57,6 +58,15 @@ class FullTrackAnalyzer(
     private var beatFailed = false
     private val beatQueue = ArrayDeque<BeatJob>()
     private var beatQueueSubmitted = 0L
+    private var beatRunning = false
+
+    /** 节拍模型单独一个线程（见 [runBeatBatch]） */
+    private val beatThread = Executors.newSingleThreadExecutor { r ->
+        Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            r.run()
+        }, "orpheus-fulltrack-beat")
+    }
 
     /** 一块等着跑节拍模型的梅尔谱（[mel] 是 [BeatModel.FRAMES] 帧，后面不够的补 0） */
     private class BeatJob(val track: Track, val tile: Int, val mel: FloatArray, val valid: Int)
@@ -83,6 +93,7 @@ class FullTrackAnalyzer(
         }
         thread.quitSafely()
         runCatching { thread.join(RELEASE_WAIT_MS) }
+        beatThread.shutdown()
     }
 
     private fun post(r: () -> Unit) {
@@ -414,49 +425,72 @@ class FullTrackAnalyzer(
         )
     }
 
-    /** 加载节拍模型、跑完排队的块、马上释放（分析线程上） */
+    /**
+     * 把排队的块交给节拍线程：加载模型、跑完、马上释放，结果再回到分析线程填进去。
+     * 模型一批要跑几秒，放在分析线程上会让播放那边排队的 PCM 溢出被丢掉（实测每批丢 3 秒左右，
+     * 跨过去的节拍块全作废），所以单独一个线程；同时只跑一批
+     */
     private fun runBeatBatch() {
-        if (beatQueue.isEmpty()) return
+        if (beatQueue.isEmpty() || beatRunning) return
         val loader = beatLoader
         if (loader == null || beatFailed) {
             beatQueue.clear()
             return
         }
-        val t0 = System.nanoTime()
-        val net = runCatching(loader)
-            .onFailure {
-                beatFailed = true
-                NativeLog.warning(LogTags.AUDIO, "fulltrack.beat_load_failed", error = it)
+        val jobs = beatQueue.filter { !it.track.partial.hasBeatTile(it.tile) }
+        beatQueue.clear()
+        if (jobs.isEmpty()) return
+        beatRunning = true
+        beatThread.execute {
+            val t0 = System.nanoTime()
+            val results = ArrayList<Pair<BeatJob, Pair<FloatArray, FloatArray>>>()
+            var error: Throwable? = null
+            var loadFailed = false
+            val net = runCatching(loader).onFailure {
+                error = it
+                loadFailed = true
+            }.getOrNull()
+            if (net != null) {
+                try {
+                    for (job in jobs) {
+                        if (released) break
+                        val beat = FloatArray(BeatModel.FRAMES)
+                        val down = FloatArray(BeatModel.FRAMES)
+                        net.infer(job.mel, job.valid, beat, down)
+                        results.add(job to (beat to down))
+                    }
+                } catch (e: Throwable) {
+                    error = e
+                } finally {
+                    net.close()
+                }
             }
-            .getOrNull()
-        if (net == null) {
-            beatQueue.clear()
-            return
-        }
-        val count = beatQueue.size
-        val beat = FloatArray(BeatModel.FRAMES)
-        val down = FloatArray(BeatModel.FRAMES)
-        try {
-            while (beatQueue.isNotEmpty()) {
-                val job = beatQueue.removeFirst()
-                if (job.track.partial.hasBeatTile(job.tile)) continue
-                beat.fill(0f)
-                down.fill(0f)
-                net.infer(job.mel, job.valid, beat, down)
-                if (job.track.partial.fillBeatTile(job.tile, beat, down)) job.track.unsaved++
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            handler.post {
+                beatRunning = false
+                error?.let {
+                    beatFailed = true
+                    beatQueue.clear()
+                    NativeLog.warning(LogTags.AUDIO, if (loadFailed) "fulltrack.beat_load_failed" else "fulltrack.beat_failed", error = it)
+                }
+                val touched = LinkedHashSet<Track>()
+                for ((job, out) in results) {
+                    if (job.track.partial.fillBeatTile(job.tile, out.first, out.second)) {
+                        job.track.unsaved++
+                        touched.add(job.track)
+                    }
+                }
+                NativeLog.debug(
+                    LogTags.AUDIO,
+                    "fulltrack.beat_batch",
+                    mapOf("batch.count" to jobs.size, "batch.done" to results.size, "batch.ms" to ms),
+                )
+                // 没在播的曲目马上存（在播的等段落结束或空闲时存）
+                val busy = runs.values.mapTo(HashSet()) { it.track }
+                for (t in touched) if (t !in busy && tracks[t.mediaId] === t) save(t, "beat_batch")
+                if (beatQueue.size >= BEAT_BATCH || (beatQueue.isNotEmpty() && runs.isEmpty())) runBeatBatch()
             }
-        } catch (e: Throwable) {
-            beatFailed = true
-            beatQueue.clear()
-            NativeLog.warning(LogTags.AUDIO, "fulltrack.beat_failed", error = e)
-        } finally {
-            net.close()
         }
-        NativeLog.debug(
-            LogTags.AUDIO,
-            "fulltrack.beat_batch",
-            mapOf("batch.count" to count, "batch.ms" to (System.nanoTime() - t0) / 1_000_000),
-        )
     }
 
     private fun enqueueBeat(job: BeatJob) {
