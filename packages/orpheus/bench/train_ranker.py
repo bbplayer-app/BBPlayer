@@ -39,7 +39,20 @@ def fail(msg: str) -> None:
     sys.exit(f"错误：{msg}")
 
 
-def load_pairs(path: str) -> dict[str, dict]:
+def load_schema(path: str) -> dict:
+    if not os.path.exists(path):
+        fail(f"找不到 feature_schema.json：{path}")
+    with open(path, encoding="utf-8") as f:
+        schema = json.load(f)
+    if "feature_version" not in schema or "feature_count" not in schema:
+        fail(f"{path} 缺少 feature_version / feature_count")
+    names = schema.get("names") or []
+    if names and len(names) != int(schema["feature_count"]):
+        fail(f"{path} names 长度 {len(names)} 和 feature_count {schema['feature_count']} 不一致")
+    return schema
+
+
+def load_pairs(path: str, version: int, count: int) -> dict[str, dict]:
     pairs = {}
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -47,12 +60,12 @@ def load_pairs(path: str) -> dict[str, dict]:
             if not line:
                 continue
             rec = json.loads(line)
-            if rec.get("feature_version") != FEATURE_VERSION:
+            if rec.get("feature_version") != version:
                 fail(f"{rec.get('pair_id')} feature_version={rec.get('feature_version')}")
-            if rec.get("feature_count") != FEATURE_COUNT:
+            if rec.get("feature_count") != count:
                 fail(f"{rec.get('pair_id')} feature_count={rec.get('feature_count')}")
             for side in ("left", "right"):
-                if len(rec[side]["features"]) != FEATURE_COUNT:
+                if len(rec[side]["features"]) != count:
                     fail(f"{rec['pair_id']} {side} 只有 {len(rec[side]['features'])} 维")
             pairs[rec["pair_id"]] = rec
     return pairs
@@ -78,6 +91,8 @@ def verdict_of(vote: dict) -> str:
 
 def vector(rec: dict, side: str) -> np.ndarray:
     xs = rec[side]["features"]
+    if len(xs) != FEATURE_COUNT:
+        fail(f"{rec['pair_id']} {side} 特征维度 {len(xs)} != {FEATURE_COUNT}")
     return np.array([math.nan if x is None else float(x) for x in xs], dtype=np.float64)
 
 
@@ -292,7 +307,11 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
-    pairs = load_pairs(args.pairs)
+    global FEATURE_VERSION, FEATURE_COUNT
+    schema = load_schema(args.schema)
+    FEATURE_VERSION = int(schema["feature_version"])
+    FEATURE_COUNT = int(schema["feature_count"])
+    pairs = load_pairs(args.pairs, FEATURE_VERSION, FEATURE_COUNT)
     votes = load_votes(args.progress)
     groups, review, missing = build_groups(pairs, votes)
     if missing:
@@ -339,9 +358,7 @@ def main() -> None:
     print(f"歌对 {len(song_pairs)}，曲目 {len(tracks)}；LOLO 折数 {sum(1 for _ in lolo_tracks(groups))}")
 
     x_all, _, _, _ = stack(groups)
-    names = [f"f{i}" for i in range(FEATURE_COUNT)]
-    if os.path.exists(args.schema):
-        names = json.load(open(args.schema, encoding="utf-8")).get("names", names)
+    names = schema.get("names") or [f"f{i}" for i in range(FEATURE_COUNT)]
     all_nan = [names[i] for i in range(FEATURE_COUNT) if np.isnan(x_all[:, i]).all()]
     partial_nan = [
         (names[i], float(np.isnan(x_all[:, i]).mean()))
@@ -363,10 +380,6 @@ def main() -> None:
 
     if args.dry_run:
         return
-
-    schema = {}
-    if os.path.exists(args.schema):
-        schema = json.load(open(args.schema, encoding="utf-8"))
 
     print("跑 LR baseline ...")
     lr_acc, lr_n, coef = cv_logistic(groups)
