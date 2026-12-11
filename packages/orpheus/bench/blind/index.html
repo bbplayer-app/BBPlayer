@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoMix 盲测</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #111317;
+    --panel: #1b1f26;
+    --line: #2c333d;
+    --text: #e8edf4;
+    --muted: #8d98a8;
+    --accent: #6ea8fe;
+    --good: #50c878;
+    --warn: #e0a458;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  }
+  main { max-width: 860px; margin: 0 auto; padding: 28px 20px 64px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+  h1 { font-size: 20px; margin: 0; font-weight: 650; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  .bar { height: 4px; background: var(--line); border-radius: 999px; overflow: hidden; margin: 10px 0 24px; }
+  .bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+    padding: 18px; display: flex; flex-direction: column; gap: 14px;
+  }
+  .card h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--muted); letter-spacing: .08em; }
+  .card.playing { border-color: var(--accent); }
+  button {
+    appearance: none; border: 1px solid var(--line); background: #232932; color: var(--text);
+    border-radius: 10px; padding: 10px 14px; font: inherit; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .play { width: 100%; padding: 16px; font-size: 16px; }
+  .vote { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; margin-top: 18px; }
+  .vote button { padding: 16px 10px; font-weight: 600; }
+  .vote button:hover { background: #2a3340; }
+  .vote .tie { color: var(--muted); }
+  .row { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-top: 16px; }
+  .keys { color: var(--muted); font-size: 12.5px; }
+  kbd {
+    border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px;
+    padding: 1px 6px; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--text); background: #171b21;
+  }
+  .done { text-align: center; padding: 60px 20px; }
+  .done h2 { font-size: 22px; }
+  a { color: var(--accent); }
+  @media (max-width: 620px) {
+    .pair { grid-template-columns: 1fr; }
+    .vote { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>AutoMix 过渡盲测</h1>
+    <span class="muted small" id="progress"></span>
+  </header>
+  <div class="bar"><i id="progressBar"></i></div>
+
+  <section id="stage" hidden>
+    <div class="pair">
+      <article class="card" id="cardA">
+        <h2>版本 A</h2>
+        <button class="play" data-play="A">▶ 播放 A</button>
+      </article>
+      <article class="card" id="cardB">
+        <h2>版本 B</h2>
+        <button class="play" data-play="B">▶ 播放 B</button>
+      </article>
+    </div>
+
+    <div class="vote">
+      <button data-vote="A">A 更自然 <kbd>1</kbd></button>
+      <button class="tie" data-vote="T">差不多 <kbd>3</kbd></button>
+      <button data-vote="B">B 更自然 <kbd>2</kbd></button>
+    </div>
+
+    <div class="row">
+      <span class="keys">
+        <kbd>Space</kbd> 播 A · <kbd>B</kbd> 播 B · <kbd>S</kbd> 跳过 · <kbd>⌫</kbd> 撤销
+      </span>
+      <span class="keys">
+        <label><input type="checkbox" id="autoplay" checked> 自动播放 A</label>
+      </span>
+    </div>
+  </section>
+
+  <section id="done" class="done" hidden>
+    <h2>标注完成 🎉</h2>
+    <p class="muted" id="doneText"></p>
+    <p>
+      <button id="export">导出 labels.jsonl</button>
+      <button id="reset">重新开始</button>
+    </p>
+    <p class="small muted">把导出的文件放到 <code>automix-golden</code> 旁边，训练脚本会按 <code>pair_id</code> 合并特征。</p>
+  </section>
+
+  <p class="small muted" id="hint"></p>
+</main>
+
+<audio id="audioA" preload="auto"></audio>
+<audio id="audioB" preload="auto"></audio>
+
+<script src="pairs.js"></script>
+<script>
+(() => {
+  const PAIRS = window.PAIRS || [];
+  const STORE = "automix-blind-v1";
+  const $ = (s) => document.querySelector(s);
+  const stage = $("#stage"), done = $("#done");
+  const audio = { A: $("#audioA"), B: $("#audioB") };
+  const cards = { A: $("#cardA"), B: $("#cardB") };
+  const bar = $("#progressBar"), progress = $("#progress");
+  const hint = $("#hint");
+
+  if (PAIRS.length === 0) {
+    hint.textContent = "pairs.js 里没有数据。先运行 bench 的 --blind 导出。";
+  }
+
+  const ids = PAIRS.map((p) => p.pair_id);
+  const byId = new Map(PAIRS.map((p) => [p.pair_id, p]));
+  let state = load();
+
+  function load() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORE) || "null");
+      if (raw && Array.isArray(raw.order) && raw.order.length === ids.length &&
+          raw.order.every((id, i) => id === ids[i])) return raw;
+    } catch (_) {}
+    return { order: ids.slice(), index: 0, votes: {}, swaps: {} };
+  }
+  function save() { localStorage.setItem(STORE, JSON.stringify(state)); }
+
+  function current() { return state.order[state.index]; }
+  function swapFor(id) {
+    if (!(id in state.swaps)) state.swaps[id] = Math.random() < 0.5;
+    return state.swaps[id];
+  }
+  function sides(id) {
+    const rec = byId.get(id);
+    const swapped = swapFor(id);
+    return swapped ? { A: rec.right, B: rec.left, swapped } : { A: rec.left, B: rec.right, swapped };
+  }
+
+  function render() {
+    const total = state.order.length;
+    const voted = Object.keys(state.votes).length;
+    progress.textContent = voted + " / " + total;
+    bar.style.width = (total ? (voted / total) * 100 : 0) + "%";
+    if (state.index >= total) {
+      stage.hidden = true; done.hidden = false;
+      $("#doneText").textContent = "已标注 " + voted + " 组，可以导出给训练脚本。";
+      return;
+    }
+    stage.hidden = false; done.hidden = true;
+    const id = current();
+    const s = sides(id);
+    for (const k of ["A", "B"]) {
+      const el = audio[k];
+      el.src = s[k].audio_path;
+      el.load();
+      cards[k].classList.remove("playing");
+    }
+    hint.textContent = `${id} · ${byId.get(id).track_a_id} → ${byId.get(id).track_b_id}`;
+    if ($("#autoplay").checked) setTimeout(() => play("A"), 250);
+  }
+
+  function play(which) {
+    const other = which === "A" ? "B" : "A";
+    audio[other].pause();
+    cards[other].classList.remove("playing");
+    const el = audio[which];
+    if (el.paused) {
+      el.currentTime = 0;
+      el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
+    cards[which].classList.toggle("playing", !el.paused);
+  }
+
+  function vote(choice) {
+    const id = current();
+    if (!byId.has(id)) return;
+    const s = sides(id);
+    let label = null;
+    if (choice === "A") label = s.swapped ? -1 : 1;
+    else if (choice === "B") label = s.swapped ? 1 : -1;
+    else if (choice === "T") label = 0;
+    else return;
+    state.votes[id] = {
+      pair_id: id,
+      label,
+      left_cand_id: byId.get(id).left.cand_id,
+      right_cand_id: byId.get(id).right.cand_id,
+      swapped: s.swapped,
+      voted_at: new Date().toISOString(),
+    };
+    next();
+  }
+
+  function next() {
+    audio.A.pause(); audio.B.pause();
+    state.index++;
+    save(); render();
+  }
+
+  function undo() {
+    if (state.index <= 0) return;
+    state.index--;
+    const id = current();
+    delete state.votes[id];
+    save(); render();
+  }
+
+  function exportJsonl() {
+    const rows = state.order.map((id) => state.votes[id]).filter(Boolean);
+    const text = rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : "");
+    const blob = new Blob([text], { type: "application/x-ndjson" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "labels.jsonl";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  document.querySelectorAll("[data-play]").forEach((b) =>
+    b.addEventListener("click", () => play(b.dataset.play)));
+  document.querySelectorAll("[data-vote]").forEach((b) =>
+    b.addEventListener("click", () => vote(b.dataset.vote)));
+  $("#export").addEventListener("click", exportJsonl);
+  $("#reset").addEventListener("click", () => {
+    if (!confirm("清空本机标注进度？")) return;
+    state = { order: ids.slice(), index: 0, votes: {}, swaps: {} };
+    save(); render();
+  });
+  audio.A.addEventListener("play", () => { audio.B.pause(); cards.B.classList.remove("playing"); cards.A.classList.add("playing"); });
+  audio.B.addEventListener("play", () => { audio.A.pause(); cards.A.classList.remove("playing"); cards.B.classList.add("playing"); });
+  audio.A.addEventListener("ended", () => cards.A.classList.remove("playing"));
+  audio.B.addEventListener("ended", () => cards.B.classList.remove("playing"));
+
+  document.addEventListener("keydown", (e) => {
+    if (stage.hidden) return;
+    if (e.key === "1") { e.preventDefault(); vote("A"); }
+    else if (e.key === "2") { e.preventDefault(); vote("B"); }
+    else if (e.key === "3") { e.preventDefault(); vote("T"); }
+    else if (e.key === " ") { e.preventDefault(); play("A"); }
+    else if (e.key.toLowerCase() === "b") { e.preventDefault(); play("B"); }
+    else if (e.key.toLowerCase() === "s") { e.preventDefault(); next(); }
+    else if (e.key === "Backspace") { e.preventDefault(); undo(); }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

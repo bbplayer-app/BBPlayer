@@ -16,8 +16,10 @@ import expo.modules.orpheus.service.BeatNetwork
 import expo.modules.orpheus.service.BeatTracker
 import expo.modules.orpheus.service.KeyDetector
 import expo.modules.orpheus.service.Envelope
+import expo.modules.orpheus.service.FeatureSchema
 import expo.modules.orpheus.service.SegmentAnalysis
 import expo.modules.orpheus.service.TransitionPlanner
+import expo.modules.orpheus.service.TransitionFeatureResolver
 import expo.modules.orpheus.service.VocalCurve
 import expo.modules.orpheus.service.VocalDetector
 import expo.modules.orpheus.service.VocalNetwork
@@ -78,7 +80,7 @@ private fun fmt(x: Double?, digits: Int = 1) = x?.let { "%.${digits}f".format(it
 private fun json(v: Any?, indent: String = ""): String = when (v) {
     null -> "null"
     is String -> "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
-    is Double -> if (v.isFinite()) "%.4f".format(v).trimEnd('0').trimEnd('.') else "null"
+    is Double -> if (v.isFinite()) v.toString() else "null"
     is Float -> json(v.toDouble(), indent)
     is Number, is Boolean -> v.toString()
     is Map<*, *> -> if (v.isEmpty()) "{}" else v.entries.joinToString(",\n", "{\n", "\n$indent}") {
@@ -347,12 +349,20 @@ private fun inputToOutput(input: Double, target: Double, ramp: Double): Double {
     }
 }
 
-private fun render(a: Audio, b: Audio, plan: TransitionPlanner.Plan, gainA: Float, gainB: Float): Render {
+private fun render(
+    a: Audio,
+    b: Audio,
+    plan: TransitionPlanner.Plan,
+    gainA: Float,
+    gainB: Float,
+    preSec: Double = PRE_SEC,
+    postSec: Double = POST_SEC,
+): Render {
     val rate = a.rate
     require(b.rate == rate)
     fun msToFrames(ms: Long) = ms * rate / 1000
     val cut = msToFrames(plan.cutMs).toInt().coerceIn(0, a.frames)
-    val pre = (PRE_SEC * rate).toInt().coerceAtMost(cut)
+    val pre = (preSec * rate).toInt().coerceAtMost(cut)
     val byMedia = plan.mode == TransitionPlanner.Mode.BEAT_MIX
     val target = plan.auxSpeed
     val ramp = (TEMPO_RAMP_MS * rate / 1000).toDouble()
@@ -373,7 +383,7 @@ private fun render(a: Audio, b: Audio, plan: TransitionPlanner.Plan, gainA: Floa
     val echo = if (shape.echoDelayFrames > 0) EchoOut(CHANNELS, rate, shape.echoDelayFrames.toInt()) else null
     val outEnd = shape.holdFrames + shape.fadeFrames
     val inStart = msToFrames(plan.inStartMs).toInt().coerceIn(0, b.frames)
-    val total = (max(outEnd, shape.inOffsetFrames + shape.inFadeFrames) + (POST_SEC * rate).toLong()).toInt()
+    val total = (max(outEnd, shape.inOffsetFrames + shape.inFadeFrames) + (postSec * rate).toLong()).toInt()
     val out = FloatArray((pre + total) * CHANNELS)
 
     // 切点前：上一首单独放
@@ -690,6 +700,161 @@ private fun beatsInfo(e: Envelope?): Map<String, Any?> {
     )
 }
 
+// ---------- 盲测导出：每对歌渲染 2–3 个差异明显的候选，交给本地页面打标 ----------
+
+private fun loadTracks(golden: File): List<Pair<String, String>> {
+    val script = """
+import json, sys
+for t in json.load(open(sys.argv[1])):
+    print(t['slug'] + '\t' + t['file'])
+"""
+    return run("python3", "-c", script, File(golden, "tracks.json").path)
+        .lines().filter { it.isNotBlank() }.map {
+            val f = it.split("\t")
+            f[0] to f[1]
+        }
+}
+
+private fun planSummary(p: TransitionPlanner.Plan): Map<String, Any?> = linkedMapOf(
+    "mode" to p.mode.name,
+    "cut_ms" to p.cutMs, "out_hold_ms" to p.outHoldMs, "out_fade_ms" to p.outFadeMs,
+    "in_offset_ms" to p.inOffsetMs, "in_fade_ms" to p.inFadeMs, "in_start_ms" to p.inStartMs,
+    "mix_beats" to p.mixBeats, "aux_speed" to p.auxSpeed, "bass_swap_ms" to p.bassSwapMs,
+    "tail_grid" to p.tailGrid, "head_grid" to p.headGrid, "halved" to p.halved,
+    "cost" to p.cost, "vocal_clash" to p.vocalClash, "wash" to p.wash,
+)
+
+/** 只保留差异足够大的候选：模式、变速、交接长度、切点、B 起点至少一项明显不同 */
+private fun pickDiverse(plans: List<TransitionPlanner.Plan>, n: Int): List<TransitionPlanner.Plan> {
+    val out = ArrayList<TransitionPlanner.Plan>()
+    // 先保证每种模式各有一个：对拍 vs 交叉淡化/回声，盲测才有意义
+    for (p in plans) {
+        if (out.size >= n) break
+        if (out.any { it.mode == p.mode }) continue
+        out += p
+    }
+    for (p in plans) {
+        if (out.size >= n) break
+        val duplicate = out.any { q ->
+            q.mode == p.mode &&
+                abs(q.auxSpeed - p.auxSpeed) < 0.001 &&
+                q.mixBeats == p.mixBeats &&
+                abs(q.cutMs - p.cutMs) < 800 &&
+                q.inStartMs == p.inStartMs
+        }
+        if (duplicate) continue
+        out += p
+    }
+    return out
+}
+
+private fun exportBlind(
+    here: File,
+    dir: File,
+    dec: Decoder,
+    analyses: Analyses,
+    tracks: List<Pair<String, String>>,
+    explicit: List<Pair<String, String>>,
+    limit: Int,
+    perPair: Int,
+    seed: Long,
+) {
+    val chosen = if (explicit.isNotEmpty()) {
+        explicit.take(limit)
+    } else {
+        val all = ArrayList<Pair<String, String>>()
+        for (i in tracks.indices) for (j in i + 1 until tracks.size) all += tracks[i].first to tracks[j].first
+        java.util.Collections.shuffle(all, java.util.Random(seed))
+        all.take(limit)
+    }
+    dir.mkdirs()
+    val audio = File(dir, "audio").also { it.mkdirs() }
+    val comparisons = ArrayList<Map<String, Any?>>()
+    val lines = ArrayList<String>()
+    var index = 0
+    for ((slugA, slugB) in chosen) {
+        index++
+        val pid = "p_%04d".format(index)
+        val a = dec.decode("tracks/$slugA.m4a")
+        val b = dec.decode("tracks/$slugB.m4a", a.rate)
+        val la = dec.loudness("tracks/$slugA.m4a")
+        val lb = dec.loudness("tracks/$slugB.m4a")
+        val gainA = dbToLinear(calculateLoudnessGainDb(la.integrated, la.truePeak))
+        val gainB = dbToLinear(calculateLoudnessGainDb(lb.integrated, lb.truePeak))
+        val tailEnv = analyses.tail(a)
+        val headEnv = analyses.head(b)
+        val durationMs = a.durationUs / 1000
+        val head = TransitionPlanner.head(headEnv)
+        val raw = tailEnv?.let { TransitionPlanner.plan(it, durationMs, MAX_FADE_MS, head) }
+            ?: TransitionPlanner.fixed(durationMs, MAX_FADE_MS)
+        val picked = pickDiverse(
+            TransitionPlanner.candidates(
+                raw, tailEnv?.beats, headEnv?.beats, tailEnv?.key, headEnv?.key, tailEnv?.vocal, headEnv?.vocal,
+            ),
+            perPair,
+        )
+        if (picked.size < 2) {
+            println("%s %s→%s 只有 ${picked.size} 个候选，跳过".format(pid, slugA, slugB))
+            continue
+        }
+        val sides = ArrayList<Map<String, Any?>>()
+        for ((ci, plan) in picked.withIndex()) {
+            val started = System.nanoTime()
+            val r = render(a, b, plan, gainA, gainB, preSec = 10.0, postSec = 10.0)
+            val name = "${pid}_c${ci + 1}"
+            val wav = File(audio, "$name.wav")
+            writeWav(wav, r.pcm, r.rate)
+            encode(wav, File(audio, "$name.m4a"))
+            val features = TransitionFeatureResolver.resolve(
+                plan,
+                TransitionFeatureResolver.SideProfile(tailEnv, la.integrated),
+                TransitionFeatureResolver.SideProfile(headEnv, lb.integrated),
+            )
+            sides += linkedMapOf(
+                "cand_id" to name,
+                "audio_path" to "audio/$name.m4a",
+                "duration_ms" to (r.pcm.size / CHANNELS * 1000.0 / r.rate),
+                "features" to features.toList().map { if (it.isFinite()) it else null },
+                "plan" to planSummary(plan),
+            )
+            println("%s %s→%s 候选 %d/%d %s cut %dms %.2fs".format(
+                pid, slugA, slugB, ci + 1, picked.size, plan.mode.name, plan.cutMs,
+                (System.nanoTime() - started) / 1e9,
+            ))
+        }
+        for (i in sides.indices) for (j in i + 1 until sides.size) {
+            val rec = linkedMapOf<String, Any?>(
+                "pair_id" to "${pid}_${i + 1}_${j + 1}",
+                "feature_version" to FeatureSchema.VERSION,
+                "feature_count" to FeatureSchema.COUNT,
+                "track_a_id" to slugA,
+                "track_b_id" to slugB,
+                "left" to sides[i],
+                "right" to sides[j],
+                "label" to null,
+                "meta" to linkedMapOf("mode" to "natural", "candidate_count" to sides.size),
+            )
+            comparisons += rec
+            lines += json(rec).lines().joinToString(" ") { it.trim() }
+        }
+    }
+    File(dir, "pairs.jsonl").writeText(lines.joinToString("\n", postfix = if (lines.isEmpty()) "" else "\n"))
+    File(dir, "pairs.js").writeText("window.PAIRS = " + json(comparisons) + ";\n")
+    File(dir, "feature_schema.json").writeText(
+        json(
+            mapOf(
+                "feature_version" to FeatureSchema.VERSION,
+                "feature_count" to FeatureSchema.COUNT,
+                "names" to FeatureSchema.NAMES.toList(),
+            ),
+        ) + "\n",
+    )
+    val page = File(here, "blind/index.html")
+    if (page.exists()) page.copyTo(File(dir, "index.html"), overwrite = true)
+    println("\n盲测导出完成：${comparisons.size} 组对比，${chosen.size} 对歌 → ${dir.absolutePath}")
+    println("打开：cd ${dir.absolutePath} && python3 -m http.server 8765  然后访问 http://localhost:8765/")
+}
+
 
 /** 交接用三段隔离（和混音器一致）；--no-lr4 换回旧的高通扫频 + 换低音 */
 private var useLr4 = true
@@ -704,6 +869,11 @@ fun main(args: Array<String>) {
     var renderAudio = true
     val only = ArrayList<String>()
     val fullTrack = ArrayList<String>()
+    var blind = false
+    var blindOut: File? = null
+    var blindLimit = 12
+    var blindPerPair = 3
+    var blindSeed = 20261211L
     var i = 0
     while (i < args.size) {
         when (args[i]) {
@@ -723,6 +893,12 @@ fun main(args: Array<String>) {
             "--pair" -> extraPairs.add(args[++i].split(","))
             // 全曲分析对照：分 10 秒块跑模型拼起来（和手机上一样）vs 整段一次跑，例如 --fulltrack clocks,someone_like_you
             "--fulltrack" -> fullTrack.addAll(args[++i].split(","))
+            // 盲测导出：每对歌渲染 2–3 个候选（10s + 过渡 + 10s），写 pairs.jsonl / pairs.js / 页面
+            "--blind" -> blind = true
+            "--blind-out" -> blindOut = File(args[++i])
+            "--blind-pairs" -> blindLimit = args[++i].toInt()
+            "--blind-candidates" -> blindPerPair = args[++i].toInt()
+            "--blind-seed" -> blindSeed = args[++i].toLong()
             else -> error("unknown arg ${args[i]}")
         }
         i++
@@ -753,6 +929,20 @@ fun main(args: Array<String>) {
     val vocalFile = vocalModel ?: File(here, "../android/src/main/assets/vocal_effnet.int8.tflite")
     val vocalNet = if (vocalFile.path.isEmpty()) null else PyVocal(vocalFile, File(here, "vocal_net.py"))
     val analyses = Analyses(net, vocalNet)
+    if (blind) {
+        try {
+            val tracks = loadTracks(golden)
+            exportBlind(
+                here, blindOut ?: File(out, "blind"), dec, analyses, tracks,
+                extraPairs.map { t -> t[0] to t[1] },
+                blindLimit, blindPerPair, blindSeed,
+            )
+        } finally {
+            net?.close()
+            vocalNet?.close()
+        }
+        return
+    }
     val results = ArrayList<Map<String, Any?>>()
     val rows = ArrayList<String>()
     val skipCounts = HashMap<String, Int>()

@@ -290,31 +290,14 @@ object TransitionPlanner {
         val diff = abs(next.bpm * ratio / tail.bpm - 1)
         if (diff > MAX_STRETCH) return echoOut(plan, tail, bar, tailVocal, "tempo_diff")
         // 代价寻优：交接长度 × 变不变速 × 上一首的出点往前退几小节，全部试一遍，取代价最小的
-        val matched = next.bpm * ratio / tail.bpm
         val skips = ArrayList<String>()
         var best: Plan? = null
         if (meterClash) {
             skips.add("meter_clash")
         } else {
-            val clash = keyClash(tailKey, headKey)
-            if (clash) skips.add("key_clash")
-            // 调性打架时不做长交接（两首长时间叠在一起会打架）
-            // 快歌（两首都快）叠 16 拍太乱，也只做短交接
-            val fast = minOf(tail.bpm, next.bpm * ratio) >= FAST_BPM
-            val lengths = if (clash || fast) listOf(shortBeats) else listOf(longBeats, shortBeats)
-            val speeds = if (diff > MIN_STRETCH) listOf(1.0, matched) else listOf(1.0)
-            // 下一首前奏没拍子（清唱、铺底）时，也试试从拍子可信处开始放，跳过前奏（代价里扣分）
-            val introSkipMs = next.validFromUs / 1000 - plan.inStartMs
-            val starts = if (allowIntroSkip && introSkipMs > next.periodUs / 1000 && introSkipMs <= MAX_INTRO_SKIP_MS) {
-                listOf(plan, plan.copy(inStartMs = next.validFromUs / 1000))
-            } else {
-                listOf(plan)
-            }
-            for (start in starts) for (beats in lengths) for (speed in speeds) for (backBars in 0..MAX_BACK_BARS) {
-                val p = beatMix(start, tail, next, ratio, beats, speed, backBars * bar, longBeats, skips, tailVocal, headVocal) ?: continue
-                val cost = p.cost!! + if (start === plan) 0.0 else INTRO_SKIP_COST
-                if (best == null || cost < best.cost!!) best = p.copy(cost = cost)
-            }
+            best = mixCandidates(
+                plan, tail, next, ratio, bar, longBeats, shortBeats, skips, tailKey, headKey, tailVocal, headVocal,
+            ).minByOrNull { it.cost!! }
         }
         best?.let { return it }
         val mixSkip = skips.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key?.let { "mix_$it" }
@@ -375,6 +358,132 @@ object TransitionPlanner {
             Mode.FADE_IN, Mode.BEAT_MIX, Mode.ECHO_OUT -> p
         }
     }
+
+    private fun mixCandidates(
+        plan: Plan,
+        tail: Beats,
+        next: Beats,
+        ratio: Double,
+        bar: Int,
+        longBeats: Int,
+        shortBeats: Int,
+        skips: MutableList<String>,
+        tailKey: KeyDetector.Key?,
+        headKey: KeyDetector.Key?,
+        tailVocal: VocalCurve?,
+        headVocal: VocalCurve?,
+    ): List<Plan> {
+        val matched = next.bpm * ratio / tail.bpm
+        val clash = keyClash(tailKey, headKey)
+        if (clash) skips.add("key_clash")
+        // 调性打架时不做长交接（两首长时间叠在一起会打架）
+        // 快歌（两首都快）叠 16 拍太乱，也只做短交接
+        val fast = minOf(tail.bpm, next.bpm * ratio) >= FAST_BPM
+        val lengths = if (clash || fast) listOf(shortBeats) else listOf(longBeats, shortBeats)
+        val speeds = if (abs(next.bpm * ratio / tail.bpm - 1) > MIN_STRETCH) listOf(1.0, matched) else listOf(1.0)
+        // 下一首前奏没拍子（清唱、铺底）时，也试试从拍子可信处开始放，跳过前奏（代价里扣分）
+        val introSkipMs = next.validFromUs / 1000 - plan.inStartMs
+        val starts = if (allowIntroSkip && introSkipMs > next.periodUs / 1000 && introSkipMs <= MAX_INTRO_SKIP_MS) {
+            listOf(plan, plan.copy(inStartMs = next.validFromUs / 1000))
+        } else {
+            listOf(plan)
+        }
+        val out = ArrayList<Plan>()
+        for (start in starts) for (beats in lengths) for (speed in speeds) for (backBars in 0..MAX_BACK_BARS) {
+            val p = beatMix(start, tail, next, ratio, beats, speed, backBars * bar, longBeats, skips, tailVocal, headVocal) ?: continue
+            val cost = p.cost!! + if (start === plan) 0.0 else INTRO_SKIP_COST
+            out += p.copy(cost = cost)
+        }
+        return out
+    }
+
+    /**
+     * 枚举同一对歌所有合法的过渡候选（硬护栏已经在 [beatMix] / [echoOut] 里拦掉），按代价从低到高。
+     *
+     * 盲测导出和模型打分共用这一个入口；没有 FULL、只有 HEAD/TAIL 时也能正常返回候选。
+     * 结果确定性：同样的输入得到同样的顺序。
+     */
+    fun candidates(
+        plan: Plan,
+        tailBeats: Beats?,
+        nextBeats: Beats?,
+        tailKey: KeyDetector.Key? = null,
+        headKey: KeyDetector.Key? = null,
+        tailVocal: VocalCurve? = null,
+        headVocal: VocalCurve? = null,
+        limit: Int = 16,
+    ): List<Plan> {
+        if (plan.source != "analyzed") return listOf(plan)
+        val out = LinkedHashMap<String, Plan>()
+        fun add(p: Plan) {
+            out.putIfAbsent(signature(p), p)
+        }
+        add(alignBeats(plan, tailBeats, nextBeats, tailKey, headKey, tailVocal, headVocal))
+        add(plan)
+
+        val tailClear = tailBeats != null && tailBeats.confidence >= MIN_BEAT_CONFIDENCE
+        val headClear = nextBeats != null && nextBeats.confidence >= MIN_BEAT_CONFIDENCE
+        if (tailClear && headClear) {
+            val tb = tailBeats!!
+            val nb = nextBeats!!
+            val tailHalved = suspectDoubled(tb)
+            val headHalved = suspectDoubled(nb)
+            val tail = if (tailHalved) tb.halved() else tb
+            val next = if (headHalved) nb.halved() else nb
+            val halved = when {
+                tailHalved && headHalved -> "both"
+                tailHalved -> "tail"
+                headHalved -> "head"
+                else -> null
+            }
+            val tailBar = tail.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats
+            val headBar = next.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats
+            val meterClash = tailBar != null && headBar != null && maxOf(tailBar, headBar) % minOf(tailBar, headBar) != 0
+            val bar = if (tailBar != null && headBar != null) maxOf(tailBar, headBar) else tailBar ?: headBar ?: BeatTracker.BAR
+            val ratio = listOf(0.5, 1.0, 2.0).minBy { abs(next.bpm * it / tail.bpm - 1) }
+            val diff = abs(next.bpm * ratio / tail.bpm - 1)
+            if (!meterClash && diff <= MAX_STRETCH) {
+                val skips = ArrayList<String>()
+                val mix = mixCandidates(
+                    plan, tail, next, ratio, bar, barMultiple(MIX_BEATS_LONG, bar), barMultiple(MIX_BEATS_SHORT, bar),
+                    skips, tailKey, headKey, tailVocal, headVocal,
+                )
+                for (p in mix) add(if (halved == null) p else p.copy(halved = halved))
+            }
+            // 节奏差太大时回声是独立于对拍的一档候选
+            if (diff > MAX_TEMPO_DIFF) {
+                val echo = echoOut(plan, tail, bar, tailVocal, "tempo_diff")
+                add(if (halved == null) echo else echo.copy(halved = halved))
+            }
+        }
+        // 节拍不可靠时至少给一个更短的普通交叉，保证盲测里总有第二个可听的方案
+        if (out.size < 2) {
+            val end = plan.audioEndMs
+            if (end != null) {
+                val fade = minOf(ALT_CROSSFADE_MS, end)
+                if (end - fade > 0) {
+                    add(
+                        plan.copy(
+                            cutMs = end - fade, outHoldMs = 0, outFadeMs = fade, inOffsetMs = 0, inFadeMs = fade,
+                            mode = Mode.CROSSFADE, beats = null, beatSkip = "alt_crossfade",
+                            bassSwapMs = null, mixBeats = null, auxSpeed = 1.0,
+                            tailGrid = null, headGrid = null, wash = false, cost = null,
+                        ),
+                    )
+                }
+            }
+        }
+        // 有代价的候选按代价排；原始方案和回声方案没有代价，始终保留在末尾
+        val scored = out.values.filter { it.cost != null }.sortedBy { it.cost }
+        val rest = out.values.filter { it.cost == null }
+        return (scored.take((limit - rest.size).coerceAtLeast(0)) + rest).take(limit)
+    }
+
+    private fun signature(p: Plan): String = listOf(
+        p.mode.name, p.cutMs, p.outHoldMs, p.outFadeMs, p.inOffsetMs, p.inFadeMs,
+        p.inStartMs, p.bassSwapMs ?: -1, (p.auxSpeed * 1_000_000).roundToLong(), p.mixBeats ?: -1,
+        p.wash, p.echoDelayMs ?: -1,
+    ).joinToString(":")
 
     /**
      * DJ 式的对拍交接，一共 [beats] 拍（上一首的拍子），在上一首开始渐弱的地方结束：
@@ -748,6 +857,9 @@ object TransitionPlanner {
 
     /** 再短的交叉也至少这么久，免得听起来像硬切（硬切和淡出后进入除外） */
     private const val MIN_OVERLAP_MS = 1500L
+
+    /** 候选枚举用：节拍不可靠时补一个这个长度的普通交叉 */
+    private const val ALT_CROSSFADE_MS = 3000L
 
     /** 两首直接接上时防爆音的极短交叉 */
     private const val MICRO_FADE_MS = 10L
