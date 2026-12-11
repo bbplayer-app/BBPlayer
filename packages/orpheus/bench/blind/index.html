@@ -69,6 +69,14 @@
     <span class="muted small" id="progress"></span>
   </header>
   <div class="bar"><i id="progressBar"></i></div>
+  <div class="row" style="margin-top:-8px">
+    <span class="keys">进度存在当前浏览器的 localStorage，换地址或换设备不会自动同步。</span>
+    <span>
+      <button id="exportProgress">导出进度</button>
+      <button id="importProgressBtn">导入进度</button>
+      <input type="file" id="importProgress" accept="application/json,.json" hidden>
+    </span>
+  </div>
 
   <section id="stage" hidden>
     <div class="pair">
@@ -237,11 +245,48 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
 
+  function download(name, text, type) {
+    const blob = new Blob([text], { type });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  function exportProgress() {
+    download(
+      "blind-progress.json",
+      JSON.stringify({ version: 1, order: state.order, index: state.index, votes: state.votes, swaps: state.swaps }),
+      "application/json",
+    );
+  }
+
+  async function importProgress(file) {
+    try {
+      const data = JSON.parse(await file.text());
+      if (data.votes && typeof data.votes === "object") Object.assign(state.votes, data.votes);
+      if (data.swaps && typeof data.swaps === "object") Object.assign(state.swaps, data.swaps);
+      const next = state.order.findIndex((id) => !state.votes[id]);
+      state.index = next < 0 ? state.order.length : next;
+      save(); render();
+      alert("已导入 " + Object.keys(data.votes || {}).length + " 条标注");
+    } catch (e) {
+      alert("导入失败：" + e.message);
+    }
+  }
+
   document.querySelectorAll("[data-play]").forEach((b) =>
     b.addEventListener("click", () => play(b.dataset.play)));
   document.querySelectorAll("[data-vote]").forEach((b) =>
     b.addEventListener("click", () => vote(b.dataset.vote)));
   $("#export").addEventListener("click", exportJsonl);
+  $("#exportProgress").addEventListener("click", exportProgress);
+  $("#importProgressBtn").addEventListener("click", () => $("#importProgress").click());
+  $("#importProgress").addEventListener("change", (e) => {
+    if (e.target.files[0]) importProgress(e.target.files[0]);
+    e.target.value = "";
+  });
   $("#reset").addEventListener("click", () => {
     if (!confirm("清空本机标注进度？")) return;
     state = { order: ids.slice(), index: 0, votes: {}, swaps: {} };
