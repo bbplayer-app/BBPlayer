@@ -279,9 +279,9 @@ class AudioFrontend(private val inputRate: Int) {
         /** 谱峰离最近半音超过这么多（半音）就不算 */
         private const val CHROMA_SIGMA = 0.5
 
-        private val WINDOW = DoubleArray(N_FFT) { 0.5 - 0.5 * cos(2 * PI * it / N_FFT) }
-        private val WINDOW_NORM = 1.0 / sqrt(N_FFT.toDouble())
-        private val FFT = Fft(N_FFT)
+        internal val WINDOW = DoubleArray(N_FFT) { 0.5 - 0.5 * cos(2 * PI * it / N_FFT) }
+        internal val WINDOW_NORM = 1.0 / sqrt(N_FFT.toDouble())
+        internal val FFT = Fft(N_FFT)
 
         private fun hzToMelSlaney(hz: Double): Double {
             val fSp = 200.0 / 3
@@ -325,7 +325,12 @@ class AudioFrontend(private val inputRate: Int) {
          * 直接按 bin 折叠不行：21.5Hz 的 bin 间隔在低频比半音还宽，固定几个音级会系统性地多拿能量。
          * 权重随频率略降，压低高次泛音。
          */
-        private fun addChroma(mag: FloatArray, dst: FloatArray, offset: Int) {
+        /** 一帧的对数梅尔谱，和 [finish] 里的一样（全曲分析逐帧算时用） */
+        internal fun melFrame(mag: FloatArray, dst: FloatArray, offset: Int) {
+            MEL.apply(mag, dst, offset) { ln(1 + LOG_MULTIPLIER * it) }
+        }
+
+        internal fun addChroma(mag: FloatArray, dst: FloatArray, offset: Int) {
             for (k in CHROMA_MIN_BIN..CHROMA_MAX_BIN) {
                 val m = mag[k]
                 if (m <= mag[k - 1] || m < mag[k + 1] || m <= 0f) continue

@@ -294,12 +294,45 @@ export interface AnalysisStats {
 	segments: Record<string, { count: number; bytes: number; current: number }>
 	/** 摘要行数 */
 	features: number
+	/** EffNet embedding / 风格向量条数 */
+	embeddings: number
+	/** 风格标签条数 */
+	tagScores: number
 	detailBytes: number
 	detailCapBytes: number
 	/** 数据库文件（含 WAL）大小 */
 	fileBytes: number
 	analyzerVersion: number
 	schemaVersion: number
+}
+
+/** 一首歌的 EffNet 结果（只在全曲分析听过一部分以后才有） */
+export interface SoundProfile {
+	/** Discogs 风格前几名，形如 `Electronic---House`，分数 0–1 */
+	styles: { label: string; score: number }[]
+	/** 整首 embedding 余弦相似度最高的几首 */
+	similar: { mediaId: string; score: number }[]
+	/** 全曲分析听够后晋升出的整首摘要；还没晋升时为 null */
+	full: FullTrackFeatures | null
+}
+
+/** 整首摘要（全曲分析） */
+export interface FullTrackFeatures {
+	bpm: number | null
+	beatConfidence: number | null
+	barBeats: number | null
+	/** Camelot 记号，如 `8A` */
+	camelot: string | null
+	keyConfidence: number | null
+	/** 积分响度（LUFS） */
+	integratedLufs: number | null
+	loudnessMedianDb: number | null
+	/** 有人声的比例 0–1 */
+	vocalRatio: number | null
+	/** 开头起音：SHARP / NORMAL / SLOW */
+	headAttack: string | null
+	/** 结尾自然渐弱长度（毫秒） */
+	tailFadeMs: number | null
 }
 
 /** 一条过渡历史 */
@@ -464,6 +497,8 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	clearTransitionHistory(): Promise<void>
 	/** 仅 Android：分析结果磁盘缓存的统计 */
 	getAnalysisStats(): Promise<AnalysisStats>
+	/** 仅 Android：一首歌的风格和最像的歌，各取前 limit 个 */
+	getSoundProfile(mediaId: string, limit: number): Promise<SoundProfile>
 	/** 仅 Android：清空分析结果（内存和磁盘），之后的歌重新分析 */
 	clearAnalysisCache(): Promise<void>
 

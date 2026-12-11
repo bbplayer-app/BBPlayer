@@ -55,11 +55,11 @@ class BeatModel private constructor(private val interpreter: Interpreter) : Beat
         private const val THREADS = 2
 
         /** 从 assets 读进一块直接内存（2.7MB）；不用 mmap，免得依赖 App 给 tflite 配 noCompress */
-        fun load(context: Context): BeatModel {
+        fun load(context: Context, threads: Int = THREADS): BeatModel {
             val bytes = context.assets.open(ASSET).use { it.readBytes() }
             val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
             buffer.put(bytes).rewind()
-            val options = Interpreter.Options().setNumThreads(THREADS)
+            val options = Interpreter.Options().setNumThreads(threads)
             return BeatModel(Interpreter(buffer, options))
         }
     }

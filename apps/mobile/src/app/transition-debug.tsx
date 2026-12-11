@@ -1,6 +1,9 @@
 import {
 	Orpheus,
 	type AnalysisStats,
+	type FullTrackFeatures,
+	type SoundProfile,
+	type Track,
 	type TransitionHistoryRecord,
 	type TransitionOutcome,
 } from '@bbplayer/orpheus'
@@ -36,6 +39,8 @@ const OUTCOME_LABELS: Record<TransitionOutcome, string> = {
 }
 
 type Filter = 'all' | TransitionOutcome
+
+const PROFILE_LIMIT = 8
 
 const OUTCOME_LABEL_MAP = new Map<string, string>(
 	Object.entries(OUTCOME_LABELS),
@@ -202,7 +207,99 @@ const SEGMENT_LABELS = new Map<string, string>([
 	['TAIL', '结尾'],
 	['HEAD', '开头'],
 	['FULL', '全曲'],
+	['PARTIAL', '全曲（听过的部分）'],
 ])
+
+/** Discogs 风格 `Genre---Style` 只显示后半 */
+function styleName(label: string): string {
+	const i = label.indexOf('---')
+
+	return i >= 0 ? label.slice(i + 3) : label
+}
+
+const ATTACK_LABELS = new Map([
+	['SHARP', '猛起'],
+	['NORMAL', '正常起'],
+	['SLOW', '渐起'],
+])
+
+function fullSummary(f: FullTrackFeatures | null): string {
+	if (!f) return '还没晋升（全曲听够九成后才有）'
+	const parts: string[] = []
+
+	if (f.bpm != null)
+		parts.push(
+			`${f.bpm.toFixed(1)} BPM（${Math.round((f.beatConfidence ?? 0) * 100)}%，${f.barBeats ?? '?'} 拍）`,
+		)
+
+	if (f.camelot)
+		parts.push(
+			`调 ${f.camelot}（${Math.round((f.keyConfidence ?? 0) * 100)}%）`,
+		)
+
+	if (f.integratedLufs != null)
+		parts.push(`${f.integratedLufs.toFixed(1)} LUFS`)
+
+	if (f.vocalRatio != null)
+		parts.push(`人声 ${Math.round(f.vocalRatio * 100)}%`)
+
+	if (f.headAttack) parts.push(ATTACK_LABELS.get(f.headAttack) ?? f.headAttack)
+
+	if (f.tailFadeMs != null)
+		parts.push(`尾渐弱 ${(f.tailFadeMs / 1000).toFixed(1)}s`)
+
+	return parts.join(' · ')
+}
+
+function SoundProfileSection({
+	track,
+	profile,
+	titles,
+	theme,
+}: {
+	track: Track | null
+	profile: SoundProfile | null
+	titles: Map<string, string>
+	theme: MD3Theme
+}) {
+	if (!track || !profile) return null
+
+	return (
+		<Section
+			title={`音色 · ${track.title ?? track.id}`}
+			theme={theme}
+		>
+			{profile.styles.length === 0 ? (
+				<Row
+					label='风格'
+					value='还没听够（全曲分析写入后才有）'
+					theme={theme}
+				/>
+			) : (
+				<Row
+					label='风格'
+					value={profile.styles
+						.map((s) => `${styleName(s.label)} ${Math.round(s.score * 100)}%`)
+						.join(' · ')}
+					theme={theme}
+				/>
+			)}
+			<Row
+				label='整首'
+				value={fullSummary(profile.full)}
+				theme={theme}
+			/>
+			{profile.similar.map((s) => (
+				<Row
+					key={s.mediaId}
+					label={`相似 ${s.score.toFixed(3)}`}
+					value={titles.get(s.mediaId) ?? s.mediaId}
+					theme={theme}
+				/>
+			))}
+		</Section>
+	)
+}
 
 function AnalysisCache({
 	stats,
@@ -233,6 +330,11 @@ function AnalysisCache({
 					theme={theme}
 				/>
 			))}
+			<Row
+				label='音色向量'
+				value={`${stats.embeddings} 条 · 风格标签 ${stats.tagScores} 条`}
+				theme={theme}
+			/>
 			<Row
 				label='明细'
 				value={`${formatBytes(stats.detailBytes)} / 上限 ${formatBytes(stats.detailCapBytes)}`}
@@ -678,6 +780,8 @@ export default function TransitionDebugScreen() {
 	const [filter, setFilter] = useState<Filter>('all')
 	const [showStats, setShowStats] = useState(true)
 	const [cache, setCache] = useState<AnalysisStats | null>(null)
+	const [track, setTrack] = useState<Track | null>(null)
+	const [profile, setProfile] = useState<SoundProfile | null>(null)
 
 	const load = useCallback(async () => {
 		if (Platform.OS !== 'android') return
@@ -686,6 +790,18 @@ export default function TransitionDebugScreen() {
 			setCache(await Orpheus.getAnalysisStats())
 		} catch (error) {
 			toast.error('读取分析缓存失败', { description: String(error) })
+		}
+
+		try {
+			const current = await Orpheus.getCurrentTrack()
+			setTrack(current)
+			setProfile(
+				current
+					? await Orpheus.getSoundProfile(current.id, PROFILE_LIMIT)
+					: null,
+			)
+		} catch (error) {
+			toast.error('读取音色失败', { description: String(error) })
 		}
 
 		try {
@@ -726,6 +842,20 @@ export default function TransitionDebugScreen() {
 			filter === 'all' ? records : records.filter((r) => r.outcome === filter),
 		[records, filter],
 	)
+
+	// 相似歌只有 id：用过渡历史里见过的歌名
+	const titles = useMemo(() => {
+		const map = new Map<string, string>()
+
+		for (const r of records) {
+			for (const t of [r.from, r.to]) {
+				if (t?.title)
+					map.set(t.id, t.artist ? `${t.title} - ${t.artist}` : t.title)
+			}
+		}
+
+		return map
+	}, [records])
 
 	const filters: Filter[] = [
 		'all',
@@ -775,6 +905,12 @@ export default function TransitionDebugScreen() {
 						</Pressable>
 						{showStats ? (
 							<>
+								<SoundProfileSection
+									track={track}
+									profile={profile}
+									titles={titles}
+									theme={theme}
+								/>
 								<AnalysisCache
 									stats={cache}
 									theme={theme}

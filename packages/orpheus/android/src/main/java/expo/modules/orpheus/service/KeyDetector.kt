@@ -38,6 +38,11 @@ object KeyDetector {
             if (total <= 1e-9) continue
             for (p in 0 until 12) sum[p] += sqrt(c[f * 12 + p] / total)
         }
+        return fromSum(sum)
+    }
+
+    /** 已经按 [detect] 的方式累加好的 12 维音级和（全曲分析把各块的和再加起来） */
+    fun fromSum(sum: DoubleArray): Key? {
         if (sum.all { it <= 0.0 }) return null
         val scores = DoubleArray(24) { k ->
             val minor = k >= 12

@@ -14,12 +14,26 @@ import kotlin.math.min
  */
 interface VocalNetwork {
     fun infer(mel: FloatArray): Float
+
+    /** 上一次 [infer] 那块的 EffNet embedding（[VocalDetector.EMBEDDING_DIM] 维）；模型不带这个输出时为 null。紧接着读，别存引用 */
+    val lastEmbedding: FloatArray? get() = null
+
+    /** 上一次 [infer] 那块的 Discogs 风格分数（[VocalDetector.STYLE_COUNT] 个，各自 0–1）；同上 */
+    val lastStyles: FloatArray? get() = null
 }
 
 /**
  * 一段里每隔 [hopUs] 判一次的人声概率。第 i 个值看的是以 [centerUs] (i) 为中心、约 2 秒长的一块。
  */
-class VocalCurve(val firstCenterUs: Long, val hopUs: Long, val probs: FloatArray) {
+class VocalCurve(
+    val firstCenterUs: Long,
+    val hopUs: Long,
+    val probs: FloatArray,
+    /** 这一段各块 embedding 的平均（模型带这个输出时才有；不进 [AnalysisCodec]，只写进库的 embedding 表） */
+    val embedding: FloatArray? = null,
+    /** 这一段各块风格分数的平均，同上 */
+    val styles: FloatArray? = null,
+) {
     fun centerUs(i: Int): Long = firstCenterUs + i * hopUs
 
     /** 离 [us] 最近那块的概率；[us] 不在这段里（差出半个间隔以上）时返回 null */
@@ -55,8 +69,12 @@ object VocalDetector {
     const val SAMPLE_RATE = 16000
     const val MEL_BANDS = 96
     const val PATCH_FRAMES = 128
-    private const val N_FFT = 512
-    private const val HOP = 256
+    const val N_FFT = 512
+    const val HOP = 256
+
+    /** EffNet embedding 的维数、Discogs 风格的类数（模型的另外两个输出，见 [VocalModel]） */
+    const val EMBEDDING_DIM = 1280
+    const val STYLE_COUNT = 400
     private const val BINS = N_FFT / 2 + 1
 
     /** 相邻两次推理隔多少帧（约 0.5 秒） */
@@ -87,11 +105,48 @@ object VocalDetector {
         val frames = if (n < N_FFT) 0 else 1 + (n - N_FFT) / HOP
         if (frames < PATCH_FRAMES) return null
         val mel = FloatArray(frames * MEL_BANDS)
-        val re = DoubleArray(N_FFT)
-        val im = DoubleArray(N_FFT)
-        val power = DoubleArray(BINS)
-        for (f in 0 until frames) {
-            val start = f * HOP
+        val frontend = MelFrontend()
+        for (f in 0 until frames) frontend.frame(pcm, f * HOP, mel, f * MEL_BANDS)
+        val patches = 1 + (frames - PATCH_FRAMES) / PATCH_HOP
+        val probs = FloatArray(patches)
+        val patch = FloatArray(PATCH_FRAMES * MEL_BANDS)
+        var embSum: DoubleArray? = null
+        var styleSum: DoubleArray? = null
+        for (p in 0 until patches) {
+            System.arraycopy(mel, p * PATCH_HOP * MEL_BANDS, patch, 0, patch.size)
+            probs[p] = net.infer(patch)
+            net.lastEmbedding?.let { e -> accumulate(embSum ?: DoubleArray(e.size).also { embSum = it }, e) }
+            net.lastStyles?.let { e -> accumulate(styleSum ?: DoubleArray(e.size).also { styleSum = it }, e) }
+        }
+        // 第 p 块的中心：第 p*PATCH_HOP 帧开头 + 一块总长的一半
+        val frameUs = HOP * 1_000_000.0 / SAMPLE_RATE
+        val patchUs = ((PATCH_FRAMES - 1) * HOP + N_FFT) * 1_000_000.0 / SAMPLE_RATE
+        val first = originUs + fromUs + (patchUs / 2).toLong()
+        return VocalCurve(
+            first,
+            (PATCH_HOP * frameUs).toLong(),
+            probs,
+            embedding = embSum?.let { mean(it, patches) },
+            styles = styleSum?.let { mean(it, patches) },
+        )
+    }
+
+    private fun accumulate(sum: DoubleArray, v: FloatArray) {
+        for (i in sum.indices) sum[i] += v[i]
+    }
+
+    private fun mean(sum: DoubleArray, n: Int) = FloatArray(sum.size) { (sum[it] / n).toFloat() }
+
+    /**
+     * 一帧梅尔谱：16kHz 的 [pcm] 从 [start] 起 [N_FFT] 个采样，96 个值写进 [out] 的 [outOff] 起。
+     * 自带临时数组，一个线程一个实例（全曲分析流式地一帧帧算）。
+     */
+    class MelFrontend {
+        private val re = DoubleArray(N_FFT)
+        private val im = DoubleArray(N_FFT)
+        private val power = DoubleArray(BINS)
+
+        fun frame(pcm: FloatArray, start: Int, out: FloatArray, outOff: Int) {
             for (i in 0 until N_FFT) {
                 re[i] = pcm[start + i] * WINDOW[i]
                 im[i] = 0.0
@@ -102,21 +157,9 @@ object VocalDetector {
                 val w = MEL[b]
                 var sum = 0.0
                 for (k in w.indices) sum += w[k] * power[k]
-                mel[f * MEL_BANDS + b] = log10(1 + LOG_MULTIPLIER * sum).toFloat()
+                out[outOff + b] = log10(1 + LOG_MULTIPLIER * sum).toFloat()
             }
         }
-        val patches = 1 + (frames - PATCH_FRAMES) / PATCH_HOP
-        val probs = FloatArray(patches)
-        val patch = FloatArray(PATCH_FRAMES * MEL_BANDS)
-        for (p in 0 until patches) {
-            System.arraycopy(mel, p * PATCH_HOP * MEL_BANDS, patch, 0, patch.size)
-            probs[p] = net.infer(patch)
-        }
-        // 第 p 块的中心：第 p*PATCH_HOP 帧开头 + 一块总长的一半
-        val frameUs = HOP * 1_000_000.0 / SAMPLE_RATE
-        val patchUs = ((PATCH_FRAMES - 1) * HOP + N_FFT) * 1_000_000.0 / SAMPLE_RATE
-        val first = originUs + fromUs + (patchUs / 2).toLong()
-        return VocalCurve(first, (PATCH_HOP * frameUs).toLong(), probs)
     }
 
     private const val LOG_MULTIPLIER = 10000.0

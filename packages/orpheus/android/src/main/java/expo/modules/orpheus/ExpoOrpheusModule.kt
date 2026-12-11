@@ -501,6 +501,33 @@ class ExpoOrpheusModule : Module() {
                 .let { store -> withContext(Dispatchers.IO) { store.stats() } }
         }
 
+        // 一首歌的 EffNet 结果：整首的风格前几名、听起来最像的歌（调试页用；还没听够时为空）
+        AsyncFunction("getSoundProfile") Coroutine { mediaId: String, limit: Int ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.analysisStore }
+                .let { store ->
+                    withContext(Dispatchers.IO) {
+                        mapOf(
+                            "styles" to store.topStyles(mediaId, limit).map { mapOf("label" to it.first, "score" to it.second) },
+                            "similar" to store.similar(mediaId, limit).map { mapOf("mediaId" to it.first, "score" to it.second) },
+                            "full" to store.fullFeatures(mediaId)?.let { f ->
+                                mapOf(
+                                    "bpm" to f.bpm,
+                                    "beatConfidence" to f.beatConfidence,
+                                    "barBeats" to f.barBeats,
+                                    "camelot" to f.camelotNumber?.let { n -> "$n${if (f.camelotMinor == true) "A" else "B"}" },
+                                    "keyConfidence" to f.keyConfidence,
+                                    "integratedLufs" to f.integratedLufs,
+                                    "loudnessMedianDb" to f.loudnessMedianDb,
+                                    "vocalRatio" to f.vocalRatio,
+                                    "headAttack" to f.headShape,
+                                    "tailFadeMs" to f.tailFadeMs,
+                                )
+                            },
+                        )
+                    }
+                }
+        }
+
         // 清空分析结果（内存和磁盘），之后的歌重新分析
         AsyncFunction("clearAnalysisCache") Coroutine { ->
             withServiceAndPlayerOnMainThread { service, _ ->

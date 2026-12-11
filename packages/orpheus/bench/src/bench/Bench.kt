@@ -11,7 +11,10 @@ import expo.modules.orpheus.mixer.addFrames
 import expo.modules.orpheus.mixer.fadeInGain
 import expo.modules.orpheus.service.AnalysisCodec
 import expo.modules.orpheus.service.AudioFrontend
+import expo.modules.orpheus.service.BeatChunks
 import expo.modules.orpheus.service.BeatNetwork
+import expo.modules.orpheus.service.BeatTracker
+import expo.modules.orpheus.service.KeyDetector
 import expo.modules.orpheus.service.Envelope
 import expo.modules.orpheus.service.SegmentAnalysis
 import expo.modules.orpheus.service.TransitionPlanner
@@ -700,6 +703,7 @@ fun main(args: Array<String>) {
     var ignoreVocal = false
     var renderAudio = true
     val only = ArrayList<String>()
+    val fullTrack = ArrayList<String>()
     var i = 0
     while (i < args.size) {
         when (args[i]) {
@@ -717,6 +721,8 @@ fun main(args: Array<String>) {
             "--case" -> only.addAll(args[++i].split(","))
             // 临时拼一对（不在清单里），例如 --pair clocks,someone_like_you
             "--pair" -> extraPairs.add(args[++i].split(","))
+            // 全曲分析对照：分 10 秒块跑模型拼起来（和手机上一样）vs 整段一次跑，例如 --fulltrack clocks,someone_like_you
+            "--fulltrack" -> fullTrack.addAll(args[++i].split(","))
             else -> error("unknown arg ${args[i]}")
         }
         i++
@@ -736,6 +742,14 @@ fun main(args: Array<String>) {
     }
     val dec = Decoder(golden, File(out, "cache"))
     val net = if (modelFile.path.isEmpty()) null else PyNet(modelFile, File(here, "beat_net.py"))
+    if (fullTrack.isNotEmpty()) {
+        try {
+            for (name in fullTrack) compareFullTrack(dec.decode("tracks/$name.m4a"), name, net ?: error("--fulltrack 要模型"))
+        } finally {
+            net?.close()
+        }
+        return
+    }
     val vocalFile = vocalModel ?: File(here, "../android/src/main/assets/vocal_effnet.int8.tflite")
     val vocalNet = if (vocalFile.path.isEmpty()) null else PyVocal(vocalFile, File(here, "vocal_net.py"))
     val analyses = Analyses(net, vocalNet)
@@ -895,3 +909,60 @@ fun main(args: Array<String>) {
 
 /** 解码缓存最多留几首 */
 private const val MEMO_TRACKS = 4
+
+
+/** 全曲：10 秒一块、窗口 15 秒（前后各多 2.5 秒），只留块自己的帧，量化成 u8；和整段一次跑比 */
+private fun compareFullTrack(a: Audio, name: String, net: BeatNetwork) {
+    val fe = AudioFrontend(a.rate)
+    val mono = FloatArray(a.frames) { (a.pcm[it * CHANNELS] + a.pcm[it * CHANNELS + 1]) / 2 }
+    fe.push(mono, 0, mono.size)
+    val sp = fe.finish() ?: return
+    val n = sp.frames
+    val tile = 500
+    val size = net.frames
+    val ctx = (size - tile) / 2
+    val beat = FloatArray(n)
+    val down = FloatArray(n)
+    val mel = FloatArray(size * AudioFrontend.MEL_BANDS)
+    val bo = FloatArray(size)
+    val dout = FloatArray(size)
+    var k = 0
+    while (k * tile < n) {
+        val first = (k * tile - ctx).coerceAtMost(n - size).coerceAtLeast(0)
+        val valid = minOf(size, n - first)
+        mel.fill(0f)
+        System.arraycopy(sp.mel, first * AudioFrontend.MEL_BANDS, mel, 0, valid * AudioFrontend.MEL_BANDS)
+        bo.fill(0f)
+        dout.fill(0f)
+        net.infer(mel, valid, bo, dout)
+        for (f in k * tile until minOf((k + 1) * tile, n)) {
+            beat[f] = Math.round(bo[f - first].coerceIn(0f, 1f) * 255) / 255f
+            down[f] = Math.round(dout[f - first].coerceIn(0f, 1f) * 255) / 255f
+        }
+        k++
+    }
+    val tiled = BeatTracker().analyzeActivations(BeatTracker.Activations(beat, down), n) { sp.frameToUs(it) }
+    val ref = BeatTracker().analyze(sp, BeatChunks.run(sp, net), a.durationUs.toDouble())
+    val keyRef = KeyDetector.detect(sp)
+    // 全曲那边是 0.5 秒块的和再相加，等价于所有帧相加
+    val sum = DoubleArray(12)
+    for (f in 0 until n) {
+        var norm = 0.0
+        for (p in 0 until 12) norm += sp.chroma[f * 12 + p]
+        if (norm <= 1e-9) continue
+        for (p in 0 until 12) sum[p] += kotlin.math.sqrt(sp.chroma[f * 12 + p] / norm)
+    }
+    val keyTiled = KeyDetector.fromSum(sum)
+    fun g(x: BeatTracker.Grid?) = x?.let { "bpm %.2f conf %.2f bar %s drift %.2f%%".format(it.bpm, it.confidence, it.structure?.barBeats, it.driftPercent) } ?: "-"
+    var maxDiff = 0.0
+    if (tiled != null && ref != null) {
+        // 两条网格在整首上的最大偏差
+        for (b in 0 until ref.beatCount) {
+            val t = ref.beatUs(b)
+            val j = Math.round((t - tiled.firstBeatUs).toDouble() / tiled.periodUs)
+            maxDiff = maxOf(maxDiff, kotlin.math.abs(t - tiled.beatUs(j.toInt())) / 1000.0)
+        }
+    }
+    println("%-34s tiled  %s  key %s/%.2f".format(name, g(tiled), keyTiled?.name, keyTiled?.confidence ?: 0.0))
+    println("%-34s whole  %s  key %s/%.2f  grid_max_diff %.1fms".format("", g(ref), keyRef?.name, keyRef?.confidence ?: 0.0, maxDiff))
+}

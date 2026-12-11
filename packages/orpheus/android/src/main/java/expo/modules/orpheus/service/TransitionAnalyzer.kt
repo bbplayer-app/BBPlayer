@@ -512,9 +512,11 @@ class TransitionAnalyzer(
 
     companion object {
         /**
-         * 分析算法的版本，存进 [AnalysisStore]。模型、块长、节拍或调性算法变了就加一，旧结果自动作废
+         * 分析算法的版本，存进 [AnalysisStore]。模型、块长、节拍或调性算法变了就加一，旧结果自动作废。
+         * 2：分析用原样的 PCM（不再带响度增益、均衡器），加了全曲分析的 PARTIAL 段
+         * 3：人声模型带出 EffNet embedding 和风格分数，头尾、全曲都写进 embedding 表
          */
-        const val ANALYZER_VERSION = 1
+        const val ANALYZER_VERSION = 4
 
         /** 结尾包络一块的长度 */
         const val TAIL_BLOCK_US = 50_000L

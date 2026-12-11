@@ -66,6 +66,18 @@ class LoudnessStreamTracker {
         return timeline.getWindow(windowIndex, Timeline.Window()).mediaItem.localConfiguration?.uri?.toString()
     }
 
+    /** 该流对应的歌曲（mediaId）和时长（毫秒，未知时是 [C.TIME_UNSET]），全曲分析用 */
+    fun trackFor(offsetUs: Long): Pair<String, Long>? {
+        val periodUid = synchronized(lock) { streams[offsetUs] }?.periodUid ?: return null
+        val timeline = timeline
+        val periodIndex = timeline.getIndexOfPeriod(periodUid)
+        if (periodIndex == C.INDEX_UNSET) return null
+        val windowIndex = timeline.getPeriod(periodIndex, Timeline.Period()).windowIndex
+        val window = timeline.getWindow(windowIndex, Timeline.Window())
+        val mediaId = window.mediaItem.mediaId.takeIf { it.isNotEmpty() } ?: return null
+        return mediaId to window.durationMs
+    }
+
     /**
      * 该流是不是杜比音轨。B 站只给一份响度数据，是按 AAC 测的；杜比音轨是另外混的，
      * 实测和这份数据差 -12 到 +3 LU，套用上去会太小声，或者提升后削波，所以杜比音轨不做响度均衡。
@@ -131,7 +143,11 @@ class LoudnessTrackingRenderer(
  * 超过满刻度的部分交给链尾的 [PcmOutputLimiter]。
  */
 @UnstableApi
-class LoudnessGainProcessor(private val tracker: LoudnessStreamTracker) : BaseAudioProcessor() {
+class LoudnessGainProcessor(
+    private val tracker: LoudnessStreamTracker,
+    /** false 时只转成浮点，不乘增益 */
+    private val applyGain: Boolean = true,
+) : BaseAudioProcessor() {
     // 以下字段只在播放线程访问
     private var pendingStreamOffsetUs = C.TIME_UNSET
     private var streamGain = 1f
@@ -223,7 +239,7 @@ class LoudnessGainProcessor(private val tracker: LoudnessStreamTracker) : BaseAu
         rampFramesLeft = 0
     }
 
-    private fun targetGain() = if (GeneralStorage.isLoudnessNormalizationEnabled()) streamGain else 1f
+    private fun targetGain() = if (applyGain && GeneralStorage.isLoudnessNormalizationEnabled()) streamGain else 1f
 
     /** 播放中途开关均衡时平滑过渡，避免爆音 */
     private fun startRamp(target: Float) {

@@ -345,6 +345,7 @@ class OrpheusMusicService : MediaLibraryService() {
             loudnessTracker,
             testForceMediaCodec,
             captureSpectrum = true,
+            fullTrackTap = true,
         )
 
         player = ExoPlayer.Builder(this, renderersFactory)
@@ -458,6 +459,17 @@ class OrpheusMusicService : MediaLibraryService() {
 
     private var transitionAnalyzer: TransitionAnalyzer? = null
 
+    private var fullTrackAnalyzerInstance: FullTrackAnalyzer? = null
+
+    /** 正常播放时顺带做的全曲分析（见 [FullTrackAnalyzer]） */
+    @OptIn(UnstableApi::class)
+    private val fullTrackAnalyzer: FullTrackAnalyzer
+        get() = fullTrackAnalyzerInstance ?: FullTrackAnalyzer(
+                analysisStore,
+                effnetLoader = { VocalModel.load(this, threads = 1) },
+                beatLoader = { BeatModel.load(this, threads = 1) },
+            ).also { fullTrackAnalyzerInstance = it }
+
     /** 清掉内存里的分析结果（主线程）；磁盘那份另外调 [AnalysisStore.clear] */
     fun clearAnalysisResults() {
         transitionAnalyzer?.clearResults()
@@ -483,6 +495,7 @@ class OrpheusMusicService : MediaLibraryService() {
             LoudnessStreamTracker(),
             testForceMediaCodec,
             captureSpectrum = false,
+            fullTrackTap = true,
         )
         return ExoPlayer.Builder(this, renderersFactory)
             .experimentalSetDynamicSchedulingEnabled(true)
@@ -507,6 +520,7 @@ class OrpheusMusicService : MediaLibraryService() {
             LoudnessStreamTracker(),
             testForceMediaCodec,
             captureSpectrum = false,
+            cleanPcm = true,
         )
         // 分析播放器一直停在缓冲状态、播放位置不动，解码过的样本也就一直留在缓冲里不释放。默认的缓冲按字节封顶
         // （音频约 13MB），Hi-Res FLAC 这种 2Mbps 以上的流装不下整段结尾窗口，加载停下后只能等超时。
@@ -535,6 +549,10 @@ class OrpheusMusicService : MediaLibraryService() {
         loudnessTracker: LoudnessStreamTracker,
         testForceMediaCodec: Boolean,
         captureSpectrum: Boolean,
+        /** 不做响度增益、均衡器和限制器（分析用） */
+        cleanPcm: Boolean = false,
+        /** 处理之前的 PCM 抄给全曲分析 */
+        fullTrackTap: Boolean = false,
     ): DefaultRenderersFactory =
         object : DefaultRenderersFactory(this) {
             private var enableFloatOutput = false
@@ -560,8 +578,11 @@ class OrpheusMusicService : MediaLibraryService() {
                 val audioSink = builder.build()
                 val pcmSink = PcmProcessingAudioSink(
                     audioSink,
-                    LoudnessGainProcessor(loudnessTracker),
+                    LoudnessGainProcessor(loudnessTracker, applyGain = !cleanPcm),
                     EqualizerAudioProcessor(EqualizerConfigHolder),
+                    clean = cleanPcm,
+                    // 每个 sink 一个 tap：MediaCodec 和 FFmpeg 渲染器各有自己的 sink
+                    tap = if (fullTrackTap) fullTrackAnalyzer.newTap(loudnessTracker) else null,
                 )
                 // 包一层，让频谱可以直接拿到播放器自己的 PCM
                 return if (captureSpectrum) SpectrumCaptureAudioSink(pcmSink) else pcmSink
@@ -846,6 +867,9 @@ class OrpheusMusicService : MediaLibraryService() {
         crossfadeController?.release()
         crossfadeController = null
         transitionAnalyzer = null
+        // 先把没存的中间结果交给库，再关库
+        fullTrackAnalyzerInstance?.release()
+        fullTrackAnalyzerInstance = null
         analysisStoreInstance?.close()
         analysisStoreInstance = null
         mediaSession?.run {

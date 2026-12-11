@@ -196,6 +196,7 @@ class BeatTracker {
             env[f] = flux.toFloat()
         }
         frameUs = { spectra.frameToUs(it) }
+        spectral = true
         fromModel = false
         if (activations != null && activations.beat.size >= n && activations.downbeat.size >= n) {
             beatAct = activations.beat
@@ -207,6 +208,32 @@ class BeatTracker {
     }
 
     private var frameUs: (Double) -> Double = { 0.0 }
+
+    /** 有频谱（[load] 过）；只有模型输出时（[analyzeActivations]）不算结构和打击乐比例 */
+    private var spectral = true
+
+    /**
+     * 只用模型输出算网格（全曲分析：整首的频谱不存，只存了逐帧的拍点概率）。
+     * 结构只有拍号（[Structure.barBeats]，其余置信度为 0），[Grid.percussion] 为 NaN。
+     *
+     * @param frameUs 第 i 帧（可以是小数）的媒体时间
+     */
+    fun analyzeActivations(activations: Activations, n: Int, frameUs: (Double) -> Double): Grid? {
+        if (n < MIN_SEC * frameRate || activations.beat.size < n || activations.downbeat.size < n) return null
+        frames = n
+        env = FloatArray(0)
+        lowEnv = FloatArray(0)
+        highEnv = FloatArray(0)
+        midEnv = FloatArray(0)
+        groupEnv = FloatArray(0)
+        levelEnv = FloatArray(0)
+        chroma = FloatArray(0)
+        this.frameUs = frameUs
+        beatAct = activations.beat
+        downbeatAct = activations.downbeat
+        spectral = false
+        return modelGrid(n)
+    }
 
     /**
      * 第 i 帧（可以是小数）对应的起音时间，相对第一个采样。
@@ -375,9 +402,14 @@ class BeatTracker {
             contrast = contrast,
             jitterMs = fit.rmsFrames * 1000.0 / frameRate,
             driftPercent = drift,
-            structure = runCatching { structure(period, phase, beats, n, meter(period, phase, n)) }.getOrNull(),
+            structure = if (spectral) {
+                runCatching { structure(period, phase, beats, n, meter(period, phase, n)) }.getOrNull()
+            } else {
+                // 只有模型输出：只知道拍号，小节第一拍、乐句都不知道（置信度 0）
+                Structure(0, 0.0, 0, 0.0, FloatArray(0), meter(period, phase, n))
+            },
             tempoAgreement = coverage,
-            percussion = percussion(n),
+            percussion = if (spectral) percussion(n) else Double.NaN,
             model = true,
             validFromUs = frameToUs(fromFrame),
             validToUs = frameToUs(toFrame),
