@@ -41,6 +41,8 @@
   }
   button:hover { border-color: var(--accent); }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:disabled { opacity: .35; cursor: default; }
+  button:disabled:hover { border-color: var(--line); }
   .play { width: 100%; padding: 16px; font-size: 16px; }
   .vote { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 18px; }
   .vote button { padding: 16px 10px; font-weight: 600; }
@@ -99,6 +101,10 @@
     </div>
 
     <div class="row">
+      <span>
+        <button id="undo">↶ 撤销</button>
+        <button id="skip">跳过</button>
+      </span>
       <span class="keys">
         <kbd>1</kbd> A · <kbd>2</kbd> B · <kbd>3</kbd> 差不多/都行 · <kbd>4</kbd> 都烂 · <kbd>Space</kbd> 播 A · <kbd>B</kbd> 播 B · <kbd>S</kbd> 跳过 · <kbd>⌫</kbd> 撤销
       </span>
@@ -113,6 +119,7 @@
     <p class="muted" id="doneText"></p>
     <p>
       <button id="export">导出 labels.jsonl</button>
+      <button id="undoDone">撤销最后一条</button>
       <button id="reset">重新开始</button>
     </p>
     <p class="small muted">把导出的文件放到 <code>automix-golden</code> 旁边，训练脚本会按 <code>pair_id</code> 合并特征。</p>
@@ -173,9 +180,13 @@
     if (state.index >= total) {
       stage.hidden = true; done.hidden = false;
       $("#doneText").textContent = "已标注 " + voted + " 组，可以导出给训练脚本。";
+      $("#undo").disabled = true;
+      $("#undoDone").disabled = Object.keys(state.votes).length === 0;
       return;
     }
     stage.hidden = false; done.hidden = true;
+    $("#undo").disabled = state.index <= 0;
+    $("#undoDone").disabled = Object.keys(state.votes).length === 0;
     const id = current();
     const s = sides(id);
     for (const k of ["A", "B"]) {
@@ -290,6 +301,9 @@
   document.querySelectorAll("[data-vote]").forEach((b) =>
     b.addEventListener("click", () => vote(b.dataset.vote)));
   $("#export").addEventListener("click", exportJsonl);
+  $("#undo").addEventListener("click", undo);
+  $("#undoDone").addEventListener("click", undo);
+  $("#skip").addEventListener("click", next);
   $("#exportProgress").addEventListener("click", exportProgress);
   $("#importProgressBtn").addEventListener("click", () => $("#importProgress").click());
   $("#importProgress").addEventListener("change", (e) => {
