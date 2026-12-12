@@ -6,7 +6,6 @@ import type {
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
-	createAudioQualityReadVersion,
 	formatActualAudioQuality,
 	formatAudioQualityLabel,
 	resolveAudioQualityEventOutcome,
@@ -23,12 +22,6 @@ import {
 } from './audioQualityModalState'
 
 export const QUALITY_CONFIRM_TIMEOUT_MS = 3_000
-
-/**
- * 等原生回答 reload 的上限。iOS 要取到新的流、加载好以后才回答，回答之后再给
- * QUALITY_CONFIRM_TIMEOUT_MS 等新的流开始播放；Android 立刻回答，等于没有这一段
- */
-export const QUALITY_RELOAD_TIMEOUT_MS = 15_000
 
 const SWITCH_IN_PROGRESS_MESSAGE = {
 	message: '正在切换，请稍等',
@@ -63,9 +56,6 @@ export function useAudioQualitySwitch({
 	const switchTimerRef = useRef<PendingSwitchTimer | null>(null)
 
 	const pendingRef = useRef<AudioQualityPreference | null>(null)
-	// 每次切换领一个版本号。前一次切换超时放开后又发起新的，前一次的结果迟到时只能丢掉，
-	// 不然会把新切换的计时和等待状态一起清掉
-	const [switchVersion] = useState(createAudioQualityReadVersion)
 
 	const clearPendingSwitch = useCallback(() => {
 		switchTimerRef.current?.settle()
@@ -94,7 +84,7 @@ export function useAudioQualitySwitch({
 		pendingRef.current = target
 		switchingRef.current = true
 		setPendingTarget(target)
-		switchTimerRef.current?.start(QUALITY_RELOAD_TIMEOUT_MS)
+		switchTimerRef.current?.start()
 	}, [])
 
 	useEffect(() => {
@@ -172,8 +162,6 @@ export function useAudioQualitySwitch({
 			return
 		}
 
-		const switchToken = switchVersion.begin()
-
 		switchingRef.current = true
 		enterPendingSwitch(next)
 
@@ -193,14 +181,7 @@ export function useAudioQualitySwitch({
 		try {
 			const result = await Orpheus.reloadCurrentTrackForQualityChange()
 
-			if (!switchVersion.isCurrent(switchToken)) {
-				return
-			}
-
 			if (result.reloaded) {
-				// 新的流已经换上，从现在起给它确认的时间；事件先到、切换已结束时 restart 什么也不做
-				switchTimerRef.current?.restart(QUALITY_CONFIRM_TIMEOUT_MS)
-
 				return
 			}
 
@@ -212,25 +193,12 @@ export function useAudioQualitySwitch({
 				showQualityMessage(QUALITY_MESSAGES.setDefault(label))
 			} else if (result.reason === 'no_track') {
 				showQualityMessage(QUALITY_MESSAGES.setDefaultNoTrack(label))
-			} else if (result.reason === 'spectrum') {
-				showQualityMessage(QUALITY_MESSAGES.setDefaultSpectrum(label))
-			} else if (result.reason === 'not_loaded') {
-				showQualityMessage(
-					QUALITY_MESSAGES.setDefaultNotLoaded(
-						label,
-						Orpheus.isSpectrumVisualizerEnabled,
-					),
-				)
 			} else {
 				toast.error(QUALITY_MESSAGES.switchFailed.message, {
 					description: QUALITY_MESSAGES.switchFailed.description,
 				})
 			}
 		} catch (error) {
-			if (!switchVersion.isCurrent(switchToken)) {
-				return
-			}
-
 			clearPendingSwitch()
 			toastAndLogError(
 				QUALITY_MESSAGES.switchFailed.message,

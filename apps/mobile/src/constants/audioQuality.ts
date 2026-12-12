@@ -188,9 +188,6 @@ const NORMAL_STREAM_PREFERENCES = new Map<number, AudioQualityPreference>([
 
 const FALLBACK_HINT = '这首没有所选音质，已自动换成能用的最高档'
 
-const SPECTRUM_HINT =
-	'开着频谱时只能放普通音质，关掉频谱后下一首起按所选音质播放'
-
 interface ActualKindDescription {
 	title: string
 	detail?: string
@@ -303,12 +300,10 @@ function describeDownloaded(
 /**
  * @param currentPreference 当前的音质偏好。音质按曲目固定在开始加载时的偏好上，
  * 在设置页改了默认档位后，正在播放的这首仍是旧档位，需要说明一下
- * @param spectrumEnabled 现在是否开着频谱。iOS 开着频谱时放的是 MP4，关掉后这首仍是 MP4，说明要跟着变
  */
 export function formatActualAudioQuality(
 	info: AudioQualityInfo | null,
 	currentPreference?: AudioQualityPreference,
-	spectrumEnabled = true,
 ): ActualAudioQualityDescription | null {
 	if (info === null) {
 		return null
@@ -316,24 +311,6 @@ export function formatActualAudioQuality(
 
 	if (info.actualKind === 'local' || info.isFromDownloadCache) {
 		return describeDownloaded(info)
-	}
-
-	// iOS 的频谱只能从 MP4 里取音频数据，这时不是视频没有所选音质。
-	// 原因是加载这首时定下的，频谱之后关掉了，这首照旧是 MP4，下一首才换
-	if (info.fallbackReason === 'spectrum') {
-		if (spectrumEnabled) {
-			return { title: '普通音质', subtitle: SPECTRUM_HINT }
-		}
-
-		const next =
-			currentPreference === undefined
-				? '所选音质'
-				: `「${getAudioQualityOption(currentPreference).label}」`
-
-		return {
-			title: '普通音质',
-			subtitle: `这首是开着频谱时加载的，只能放普通音质，下一首起用${next}`,
-		}
 	}
 
 	const detail = describeActualKind(info)

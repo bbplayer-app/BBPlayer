@@ -126,6 +126,7 @@ class ExpoOrpheusModule : Module() {
     private var lastMediaId: String? = null
 
     private var audioQualityListener: OrpheusMusicService.AudioQualityEventListener? = null
+    private var transitionListener: ((String, Map<String, Any?>) -> Unit)? = null
 
     val json = Json { ignoreUnknownKeys = true }
 
@@ -324,7 +325,8 @@ class ExpoOrpheusModule : Module() {
             "onQueueChanged",
             "onAudioQualityChanged",
             "onEqualizerChanged",
-            "onControllerConnectFailed"
+            "onControllerConnectFailed",
+            "onTransitionChanged"
         )
 
         RegisterActivityContracts {
@@ -401,6 +403,13 @@ class ExpoOrpheusModule : Module() {
                     audioQualityListener = qualityListener
                     service.addAudioQualityEventListener(qualityListener)
 
+                    transitionListener?.let { service.removeTransitionEventListener(it) }
+                    val onTransition: (String, Map<String, Any?>) -> Unit = { name, body ->
+                        runCatching { sendEvent(name, body) }
+                    }
+                    transitionListener = onTransition
+                    service.addTransitionEventListener(onTransition)
+
                     service.addLyricEventListener(object : OrpheusMusicService.LyricEventListener {
                         override fun onLyricCleared(trackId: String) {
                             sendEvent(
@@ -443,6 +452,8 @@ class ExpoOrpheusModule : Module() {
                     OrpheusMusicService.instance?.removeAudioQualityEventListener(listener)
                 }
                 audioQualityListener = null
+                transitionListener?.let { OrpheusMusicService.instance?.removeTransitionEventListener(it) }
+                transitionListener = null
                 OrpheusMusicService.removeOnServiceReadyListener { }
                 player = null
                 SpectrumAnalyzer.isCapturing = false
@@ -472,6 +483,67 @@ class ExpoOrpheusModule : Module() {
             .get { GeneralStorage.isCrossfadeEnabled() }
             // 过渡控制器每次判断时读取，写入即生效
             .set { enabled: Boolean -> GeneralStorage.setCrossfadeEnabled(enabled) }
+
+        // 当前这首结尾的过渡：{ phase: idle|planned|armed|mixing|done|skipped, plan?, 包络, 节拍 }
+        AsyncFunction("getTransitionHistory") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.transitionHistory }
+                .let { history -> withContext(Dispatchers.IO) { history.json() } }
+        }
+
+        AsyncFunction("clearTransitionHistory") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.transitionHistory }
+                .let { history -> withContext(Dispatchers.IO) { history.clear() } }
+        }
+
+        // 分析结果磁盘缓存的统计（调试页用）
+        AsyncFunction("getAnalysisStats") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.analysisStore }
+                .let { store -> withContext(Dispatchers.IO) { store.stats() } }
+        }
+
+        // 一首歌的 EffNet 结果：整首的风格前几名、听起来最像的歌（调试页用；还没听够时为空）
+        AsyncFunction("getSoundProfile") Coroutine { mediaId: String, limit: Int ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.analysisStore }
+                .let { store ->
+                    withContext(Dispatchers.IO) {
+                        mapOf(
+                            "styles" to store.topStyles(mediaId, limit).map { mapOf("label" to it.first, "score" to it.second) },
+                            "similar" to store.similar(mediaId, limit).map { mapOf("mediaId" to it.first, "score" to it.second) },
+                            "full" to store.fullFeatures(mediaId)?.let { f ->
+                                mapOf(
+                                    "bpm" to f.bpm,
+                                    "beatConfidence" to f.beatConfidence,
+                                    "barBeats" to f.barBeats,
+                                    "camelot" to f.camelotNumber?.let { n -> "$n${if (f.camelotMinor == true) "A" else "B"}" },
+                                    "keyConfidence" to f.keyConfidence,
+                                    "integratedLufs" to f.integratedLufs,
+                                    "loudnessMedianDb" to f.loudnessMedianDb,
+                                    "vocalRatio" to f.vocalRatio,
+                                    "headAttack" to f.headShape,
+                                    "tailFadeMs" to f.tailFadeMs,
+                                )
+                            },
+                        )
+                    }
+                }
+        }
+
+        // 清空分析结果（内存和磁盘），之后的歌重新分析
+        AsyncFunction("clearAnalysisCache") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ ->
+                service.clearAnalysisResults()
+                service.analysisStore
+            }.let { store -> withContext(Dispatchers.IO) { store.clear() } }
+        }
+
+        AsyncFunction("getTransitionInfo") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.transitionInfo }
+        }
+
+        // 用户对这次过渡的选择：skip 这次不过渡，plain 普通淡化，auto 恢复默认。过渡已经开始时返回 false
+        AsyncFunction("setTransitionChoice") Coroutine { choice: String ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.setTransitionChoice(choice) }
+        }
 
         Property("crossfadeDurationMs")
             .get { GeneralStorage.getCrossfadeDurationMs() }

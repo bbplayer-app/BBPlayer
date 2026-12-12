@@ -35,9 +35,14 @@ class PcmProcessingAudioSink(
     sink: AudioSink,
     private val loudness: LoudnessGainProcessor,
     equalizer: EqualizerAudioProcessor,
+    /** 只转成浮点，不做响度增益、均衡器和限制器（分析用的播放器要原样的 PCM） */
+    clean: Boolean = false,
+    /** 处理之前的 PCM 抄一份给它（全曲分析），见 [PcmTap] */
+    private val tap: PcmTap? = null,
 ) : ForwardingAudioSink(sink) {
     private val limiter = PcmOutputLimiter()
-    private val processors = arrayOf<AudioProcessor>(loudness, equalizer, limiter)
+    private val processors =
+        if (clean) arrayOf<AudioProcessor>(loudness) else arrayOf<AudioProcessor>(loudness, equalizer, limiter)
 
     // 以下字段只在播放线程访问
     private var processing = false
@@ -51,6 +56,11 @@ class PcmProcessingAudioSink(
         limiter.setPeakChannels(outputChannels)
         limiter.ignorePeaksForFrames(inputFormat.encoderDelay)
         processing = inputFormat.sampleMimeType == MimeTypes.AUDIO_RAW && configureProcessors(inputFormat)
+        if (processing) {
+            tap?.onConfigure(inputFormat.sampleRate, inputFormat.channelCount, inputFormat.pcmEncoding, inputFormat.encoderDelay)
+        } else {
+            tap?.onUnsupported()
+        }
         NativeLog.debug(
             LogTags.LOUDNESS,
             "audio.pcm_processing.sink_configured",
@@ -85,7 +95,11 @@ class PcmProcessingAudioSink(
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
         if (!processing) return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         // 返回 false 时渲染器会用同一个 buffer 再调用，这时 buffer 已经处理过了，接着交上次的结果
-        val output = pendingOutput ?: process(buffer).also { pendingOutput = it }
+        val output = pendingOutput ?: run {
+            // 抄的是处理之前的数据；process 会把 buffer 读完，所以先抄
+            tap?.onBuffer(buffer, presentationTimeUs)
+            process(buffer).also { pendingOutput = it }
+        }
         if (!super.handleBuffer(output, presentationTimeUs, encodedAccessUnitCount)) return false
         pendingOutput = null
         return true
@@ -109,6 +123,7 @@ class PcmProcessingAudioSink(
         super.setOutputStreamOffsetUs(outputStreamOffsetUs)
         // 渲染器只在旧流的 buffer 全部交完之后才切换，所以从下一个 buffer 起就是新流
         loudness.onStreamStarted(outputStreamOffsetUs)
+        tap?.onStreamStarted(outputStreamOffsetUs)
         processorsNeedFlush = true
     }
 
@@ -117,6 +132,7 @@ class PcmProcessingAudioSink(
         pendingOutput = null
         // configure 之后还没送过数据时里面的 sink 仍会裁编码器延迟；否则是 seek，之后不再裁
         if (!configuredSinceLastBuffer) limiter.ignorePeaksForFrames(0)
+        tap?.onFlush(keepEncoderDelay = configuredSinceLastBuffer)
         processorsNeedFlush = true
     }
 
@@ -125,6 +141,7 @@ class PcmProcessingAudioSink(
         pendingOutput = null
         processing = false
         for (processor in processors) processor.reset()
+        tap?.onUnsupported()
     }
 
     // 解码器只有在 sink 能直接接收浮点时才输出浮点

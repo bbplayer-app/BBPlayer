@@ -11,10 +11,6 @@ jobs:
       SENTRY_ORG: roitium
       SENTRY_PROJECT: bbplayer
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # 热更新包会携带发布时的 public config（extra），必须和官方原生包一致，
-      # 否则 OTA 之后客户端会认为自己不是官方构建，更新检查和遥测都会静默停掉。
-      # fingerprint 步骤也依赖这个变量，保证和基线 tag 的计算结果可比。
-      BBPLAYER_OFFICIAL_BUILD: 1
     steps:
       - name: 🏗 Setup repo
         uses: actions/checkout@v5

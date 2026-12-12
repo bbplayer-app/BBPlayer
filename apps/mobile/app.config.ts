@@ -18,11 +18,6 @@ import { version } from './package.json'
 
 const IS_DEV = process.env.APP_VARIANT === 'development'
 const IS_PREVIEW = process.env.APP_VARIANT === 'preview'
-
-// 只有官方构建才连接 BBPlayer 的更新服务。从源码直接构建（包括下游二次开发）
-// 时默认关闭，避免官方 OTA 把别人的 JS 覆盖掉，也避免请求官方接口。
-// 官方打包流程在 eas.json 和热更新发布脚本里显式注入该变量。
-const IS_OFFICIAL_BUILD = process.env.BBPLAYER_OFFICIAL_BUILD === '1'
 const UPDATE_SERVER_URL = 'https://updates.bbplayer.roitium.com'
 const APP_ICON = './assets/images/icon.png'
 
@@ -31,27 +26,6 @@ const UPDATE_CHANNEL = IS_DEV
 	: IS_PREVIEW
 		? 'preview'
 		: 'production'
-
-type ExpoExtra = {
-	eas: {
-		projectId: string
-	}
-	updateManifestUrl?: string
-	updateServerUrl?: string
-	updateChannel?: string
-}
-
-const EXPO_EXTRA: ExpoExtra = {
-	eas: {
-		projectId: '1cbd8d50-e322-4ead-98b6-4ee8b6f2a707',
-	},
-}
-
-if (IS_OFFICIAL_BUILD) {
-	EXPO_EXTRA.updateManifestUrl = 'https://be.bbplayer.roitium.com/update.json'
-	EXPO_EXTRA.updateServerUrl = UPDATE_SERVER_URL
-	EXPO_EXTRA.updateChannel = UPDATE_CHANNEL
-}
 
 // 使用 git commit 数量作为 versionCode
 const getVersionCode = (): number => {
@@ -306,7 +280,14 @@ export default ({ config }: ConfigContext): ExpoConfig => {
 			reactCompiler: true,
 			typedRoutes: true,
 		},
-		extra: EXPO_EXTRA,
+		extra: {
+			eas: {
+				projectId: '1cbd8d50-e322-4ead-98b6-4ee8b6f2a707',
+			},
+			updateManifestUrl: 'https://be.bbplayer.roitium.com/update.json',
+			updateServerUrl: UPDATE_SERVER_URL,
+			updateChannel: UPDATE_CHANNEL,
+		},
 		owner: 'roitium',
 		ios: {
 			icon: { light: APP_ICON, dark: APP_ICON },
@@ -326,7 +307,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
 			},
 		},
 		updates: {
-			enabled: IS_OFFICIAL_BUILD,
+			enabled: true,
 			url: `${UPDATE_SERVER_URL}/api/manifest`,
 			requestHeaders: {
 				'expo-channel-name': UPDATE_CHANNEL,

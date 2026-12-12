@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router'
 import { useRef, useState, useSyncExternalStore } from 'react'
-import { ScrollView, StyleSheet, View } from 'react-native'
+import { Platform, ScrollView, StyleSheet, View } from 'react-native'
 import { Appbar, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
@@ -13,10 +13,7 @@ import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import { useMenuActions } from '@/hooks/ui/useMenuActions'
-import {
-	checkForAppUpdate,
-	isAppUpdateCheckAvailable,
-} from '@/lib/services/updateService'
+import { checkForAppUpdate } from '@/lib/services/updateService'
 import { toastAndLogError } from '@/utils/error-handling'
 import { shareTodayLogFile } from '@/utils/shareLog'
 import {
@@ -61,12 +58,6 @@ export default function GeneralSettingsPage() {
 	const [isCheckingForUpdate, setIsCheckingForUpdate] = useState(false)
 
 	const handleCheckForUpdate = async () => {
-		if (!isAppUpdateCheckAvailable()) {
-			toast.info('当前构建未启用官方更新检查')
-
-			return
-		}
-
 		setIsCheckingForUpdate(true)
 
 		try {
@@ -225,6 +216,16 @@ export default function GeneralSettingsPage() {
 						onPress={() => router.navigate('/performance')}
 					/>
 				</View>
+				{Platform.OS === 'android' ? (
+					<View style={styles.settingRow}>
+						<Text>过渡调试</Text>
+						<IconButton
+							icon='chart-timeline-variant'
+							size={20}
+							onPress={() => router.navigate('/transition-debug')}
+						/>
+					</View>
+				) : null}
 			</ScrollView>
 		</View>
 	)

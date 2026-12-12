@@ -87,12 +87,6 @@ export type AudioQualityActualKind =
 	| 'local'
 	| 'unknown'
 
-/**
- * 没按所选音质播放、又不是因为视频没有这一档时的原因，在加载这首时定下。
- * - spectrum：iOS 加载这首时开着频谱，选了 MP4（频谱只能从 MP4 里取音频数据）。之后关掉频谱，这首仍是 MP4
- */
-export type AudioQualityFallbackReason = 'spectrum'
-
 export interface AudioQualityInfo {
 	preferredQuality: AudioQualityPreference
 	actualKind: AudioQualityActualKind
@@ -102,7 +96,6 @@ export interface AudioQualityInfo {
 	isFallback: boolean
 	isFromDownloadCache: boolean
 	availableQualities?: AudioQuality[]
-	fallbackReason?: AudioQualityFallbackReason
 	/** 当前曲目各档音质 B 站标注的平均码率（bps），用于估算大小；没有的档位不出现 */
 	qualityBandwidths?: Partial<Record<AudioQuality, number>>
 }
@@ -126,20 +119,7 @@ export interface DolbySupportInfo {
 
 export interface ReloadAudioQualityResult {
 	reloaded: boolean
-	/**
-	 * spectrum：iOS 开着频谱，这首放的是或马上会是频谱用的 MP4，不重新加载，所选音质在关掉频谱后生效。
-	 * 换 MP4 没成功、还在放 HLS 的曲目照常切档
-	 * failed：iOS 取新音质的流失败或没有可用链接，这首接着放原来的流
-	 * not_loaded：iOS 这首还没加载（恢复会话后还没按播放，或取流失败），按播放时用新音质加载
-	 */
-	reason:
-		| 'reloaded'
-		| 'downloaded'
-		| 'not_bilibili'
-		| 'no_track'
-		| 'spectrum'
-		| 'failed'
-		| 'not_loaded'
+	reason: 'reloaded' | 'downloaded' | 'not_bilibili' | 'no_track'
 }
 
 export interface AndroidPlaybackErrorEvent {
@@ -161,6 +141,222 @@ export interface IosPlaybackErrorEvent {
 export type PlaybackErrorEvent =
 	| AndroidPlaybackErrorEvent
 	| IosPlaybackErrorEvent
+
+/** 过渡方式，见原生 TransitionPlanner.Mode */
+export type TransitionMode =
+	| 'crossfade'
+	| 'fade_then_cut'
+	| 'hard_cut'
+	| 'fade_in'
+	| 'beat_mix'
+	| 'echo_out'
+
+export type TransitionPhase =
+	| 'idle'
+	| 'planned'
+	| 'armed'
+	| 'mixing'
+	| 'done'
+	| 'skipped'
+
+export type TransitionChoice = 'skip' | 'plain' | 'auto'
+
+export interface TransitionPlan {
+	mode: TransitionMode
+	/** analyzed：按分析结果安排；fallback：分析没完成，按默认时长 */
+	source: string
+	/** 没做成对拍混音的原因（tempo_diff、low_confidence、mix_meter_clash、user 等），做成了为 null */
+	beatSkip: string | null
+	/** 上一首开始淡出/切换的时间（上一首的媒体时间，毫秒） */
+	cutMs: number
+	/**
+	 * 切点之后上一首保持多久再淡出。对拍混音（beat_mix）时是上一首的媒体时间，
+	 * 上一首变速时实际听到的时长要按 auxSpeed 换算；其他模式就是实际时长
+	 */
+	outHoldMs: number
+	/** 淡出时长（实际听到的时长） */
+	outFadeMs: number
+	/** 下一首在 cutMs 之后多久开始淡入，时间基准同 outHoldMs */
+	inOffsetMs: number
+	/** 淡入时长（实际听到的时长） */
+	inFadeMs: number
+	/** 下一首从哪里开始放（下一首的媒体时间） */
+	inStartMs: number
+	/** 对拍混音时换低音的时间（切点之后多久，时间基准同 outHoldMs） */
+	bassSwapMs: number | null
+	mixBeats: number | null
+	/** 对拍混音时上一首的变速倍率 */
+	auxSpeed: number | null
+	/** 上一首变速时倍率从 1 线性变到 auxSpeed 用的时长（实际时长），不变速时为 null */
+	auxRampMs: number | null
+	tempoDiffPct: number | null
+	tailGrid: string | null
+	headGrid: string | null
+	/** 怀疑认成两倍速、按一半速度对拍的一侧：tail、head、both */
+	halved: string | null
+	/** 对拍方案的代价，各候选里选最小 */
+	cost: number | null
+	/** 对拍交接里两首人声叠在一起的程度（0–1），没有人声数据时为 null */
+	vocalClash: number | null
+	/** 回声收尾的回声间隔（上一首的一拍或两拍），不是回声收尾时为 null */
+	echoDelayMs: number | null
+	/** 想回声收尾但没做的原因：vocal、no_vocal_data、long_fade、fade_in、no_end、outside_valid、too_early */
+	echoSkip: string | null
+	/** 回声点附近的人声概率（没做时是找过的里面最大的） */
+	echoVocal: number | null
+	/** 为了避开人声，回声点比渐弱前最后一个小节提前了多久 */
+	echoBackMs: number | null
+	/** 淡出后切换时用滤波冲刷：下一首进来前 washBeforeMs 起上一首先收低音再收中频，进来后 washAfterMs 收完 */
+	wash: boolean
+	washBeforeMs: number | null
+	washAfterMs: number | null
+}
+
+/** 响度包络：第 i 个点对应 startMs + i * stepMs，单位 dB */
+export interface TransitionEnvelope {
+	startMs: number
+	stepMs: number
+	db: number[]
+}
+
+export interface TransitionBeats {
+	firstBeatMs: number
+	periodMs: number
+	bpm: number
+	count: number
+	/** 某个小节首拍的时间，不可信时为 null */
+	downbeatMs: number | null
+	/** 一小节几拍，小节不可信时为 null */
+	barBeats: number | null
+	confidence: number
+	/** 是按一半速度的网格（对拍时当成认成了两倍速） */
+	halved: boolean
+}
+
+export interface TransitionInfo {
+	phase: TransitionPhase
+	/** 上一首（当前这首） */
+	fromId?: string | null
+	toId?: string | null
+	/** phase 为 skipped 时的原因 */
+	skipReason?: string | null
+	userChoice?: TransitionChoice | null
+	plan?: TransitionPlan
+	tail?: TransitionEnvelope | null
+	head?: TransitionEnvelope | null
+	tailBeats?: TransitionBeats | null
+	headBeats?: TransitionBeats | null
+}
+
+/** 过渡结果：done 完成；skipped 没做（reason 见 skipReason）；aborted 没接上；cancelled 接上前取消；interrupted 接上后被打断 */
+export type TransitionOutcome =
+	| 'done'
+	| 'skipped'
+	| 'aborted'
+	| 'cancelled'
+	| 'interrupted'
+
+/** 过渡时混音器的诊断数据 */
+export interface TransitionMixerStats {
+	reason?: string
+	alignError?: number | null
+	alignOffsetMs?: number | null
+	lateMs?: number | null
+	peakDb?: number
+	limitedMs?: number
+	clippedSamples?: number
+	inGapMs?: number
+	inGaps?: number
+	inJumps?: number
+	outJumps?: number
+	maxJumpMs?: number
+	outRate?: number | null
+	sampleRate?: number
+}
+
+export interface TransitionHistoryTrack {
+	id: string
+	title?: string | null
+	artist?: string | null
+}
+
+export interface TransitionKey {
+	name: string
+	camelot: string
+	confidence: number
+}
+
+/** 分析结果磁盘缓存的统计 */
+export interface AnalysisStats {
+	/** 有记录的歌数 */
+	tracks: number
+	/** 按段（TAIL、HEAD、FULL）：条数、明细字节、当前算法版本的条数 */
+	segments: Record<string, { count: number; bytes: number; current: number }>
+	/** 摘要行数 */
+	features: number
+	/** EffNet embedding / 风格向量条数 */
+	embeddings: number
+	/** embedding 向量总字节数 */
+	embeddingBytes: number
+	embeddingCapBytes: number
+	/** 风格标签条数 */
+	tagScores: number
+	detailBytes: number
+	detailCapBytes: number
+	/** 数据库文件（含 WAL）大小 */
+	fileBytes: number
+	analyzerVersion: number
+	schemaVersion: number
+}
+
+/** 一首歌的 EffNet 结果（只在全曲分析听过一部分以后才有） */
+export interface SoundProfile {
+	/** Discogs 风格前几名，形如 `Electronic---House`，分数 0–1 */
+	styles: { label: string; score: number }[]
+	/** 整首 embedding 余弦相似度最高的几首 */
+	similar: { mediaId: string; score: number }[]
+	/** 全曲分析听够后晋升出的整首摘要；还没晋升时为 null */
+	full: FullTrackFeatures | null
+}
+
+/** 整首摘要（全曲分析） */
+export interface FullTrackFeatures {
+	bpm: number | null
+	beatConfidence: number | null
+	barBeats: number | null
+	/** Camelot 记号，如 `8A` */
+	camelot: string | null
+	keyConfidence: number | null
+	/** 积分响度（LUFS） */
+	integratedLufs: number | null
+	loudnessMedianDb: number | null
+	/** 有人声的比例 0–1 */
+	vocalRatio: number | null
+	/** 开头起音：SHARP / NORMAL / SLOW */
+	headAttack: string | null
+	/** 结尾自然渐弱长度（毫秒） */
+	tailFadeMs: number | null
+}
+
+/** 一条过渡历史 */
+export interface TransitionHistoryRecord {
+	/** 时间戳（毫秒） */
+	at: number
+	outcome: TransitionOutcome
+	reason?: string | null
+	from?: TransitionHistoryTrack | null
+	to?: TransitionHistoryTrack | null
+	/** 分析状态：none、pending、ready、failed */
+	tailStatus?: string | null
+	headStatus?: string | null
+	plan?: TransitionPlan | null
+	tailBeats?: TransitionBeats | null
+	headBeats?: TransitionBeats | null
+	tailKey?: TransitionKey | null
+	headKey?: TransitionKey | null
+	mixer?: TransitionMixerStats | null
+	userChoice?: TransitionChoice | null
+}
 
 export type OrpheusEvents = {
 	onPlaybackStateChanged(event: { state: PlaybackState }): void
@@ -201,6 +397,8 @@ export type OrpheusEvents = {
 	onQueueChanged(): void
 	/** 仅 Android：与播放服务的连接失败且重连也失败，播放器在本次运行中不可用 */
 	onControllerConnectFailed(event: { message: string }): void
+	/** 仅 Android：当前这首结尾的过渡计划或进度变化 */
+	onTransitionChanged(event: TransitionInfo): void
 }
 
 export interface OrpheusHeadlessTrackStartedEvent {
@@ -293,6 +491,22 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	getDuration(): Promise<number>
 	/** 返回当前已缓冲到的播放位置，单位为秒。 */
 	getBuffered(): Promise<number>
+
+	/** 仅 Android：当前这首结尾的过渡 */
+	getTransitionInfo(): Promise<TransitionInfo>
+	/** 仅 Android：过渡历史（调试页用），JSON 数组文本，从旧到新，元素见 TransitionHistoryRecord */
+	getTransitionHistory(): Promise<string>
+	/** 仅 Android：清空过渡历史 */
+	clearTransitionHistory(): Promise<void>
+	/** 仅 Android：分析结果磁盘缓存的统计 */
+	getAnalysisStats(): Promise<AnalysisStats>
+	/** 仅 Android：一首歌的风格和最像的歌，各取前 limit 个 */
+	getSoundProfile(mediaId: string, limit: number): Promise<SoundProfile>
+	/** 仅 Android：清空分析结果（内存和磁盘），之后的歌重新分析 */
+	clearAnalysisCache(): Promise<void>
+
+	/** 仅 Android：用户对这次过渡的选择；过渡已经开始时返回 false */
+	setTransitionChoice(choice: TransitionChoice): Promise<boolean>
 	/** 返回原生播放器当前是否正在播放。 */
 	getIsPlaying(): Promise<boolean>
 	/** 返回当前 Media3 物理队列索引。 */

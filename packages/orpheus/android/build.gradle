@@ -4,6 +4,8 @@ buildscript {
     }
     dependencies {
         classpath("org.jetbrains.kotlin:kotlin-serialization:${kotlinVersion}")
+        // Room 的注解处理（分析缓存库，见 service/AnalysisDatabase.kt）；版本跟着根项目的 Kotlin 走
+        classpath("com.google.devtools.ksp:symbol-processing-gradle-plugin:${rootProject.findProperty('kspVersion') ?: '2.2.10-2.0.2'}")
     }
 }
 
@@ -15,6 +17,7 @@ plugins {
 apply plugin: 'kotlin-kapt'
 apply plugin: 'org.jetbrains.kotlin.plugin.serialization'
 apply plugin: 'kotlin-parcelize'
+apply plugin: 'com.google.devtools.ksp'
 
 import groovy.json.JsonSlurper
 
@@ -66,6 +69,12 @@ android {
     }
 }
 
+ksp {
+    arg("room.generateKotlin", "true")
+    // 每个版本的表结构导出成 JSON 提交进仓库，改表时靠它生成、测试迁移
+    arg("room.schemaLocation", "$projectDir/schemas".toString())
+}
+
 dependencies {
     implementation project(':bbplayer-native')
     implementation 'com.github.HChenX:SuperLyricApi:2.4'
@@ -83,6 +92,11 @@ dependencies {
     implementation "androidx.media3:media3-datasource-okhttp:1.9.0"
     implementation "com.squareup.okhttp3:okhttp:4.12.0"
     implementation "androidx.documentfile:documentfile:1.0.1"
+    // 端上跑节拍模型（beat_this small0，见 BeatModel.kt）
+    implementation "com.google.ai.edge.litert:litert:1.4.2"
+    // 分析缓存库；版本和 expo-sqlite 带进来的一致，不增加包体积
+    implementation "androidx.room:room-runtime:2.8.3"
+    ksp "androidx.room:room-compiler:2.8.3"
     compileOnly "com.facebook.react:react-android"
     // 运行时由 @sentry/react-native 提供，版本随它走
     compileOnly project(':sentry_react-native')

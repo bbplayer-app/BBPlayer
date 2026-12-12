@@ -19,6 +19,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
@@ -96,6 +97,7 @@ class OrpheusMusicService : MediaLibraryService() {
     /** 主播放器和 crossfade 辅助播放器共用的混音器，随 player 一起重建 */
     private var mixer: OrpheusMixer? = null
     private var crossfadeController: CrossfadeController? = null
+    private val positionEstimator = PositionEstimator()
 
     lateinit var floatingLyricsManager: FloatingLyricsManager
     lateinit var statusBarLyricsManager: StatusBarLyricsManager
@@ -118,7 +120,8 @@ class OrpheusMusicService : MediaLibraryService() {
         override fun run() {
             player?.let { p ->
                 if (p.isPlaying) {
-                    val seconds = p.currentPosition / 1000.0
+                    val positionMs = samplePositionMs()
+                    val seconds = positionMs / 1000.0
                     lyricsManager.updateTime(seconds)
                 }
             }
@@ -128,6 +131,24 @@ class OrpheusMusicService : MediaLibraryService() {
             serviceHandler.postDelayed(this, interval)
         }
     }
+
+    /**
+     * 平滑后的播放位置。ExoPlayer 的 currentPosition 是台阶式刷新的（本机约 280ms 一级），
+     * 逐字歌词这类需要亚 200ms 精度的消费方要用这个，而不是直接读 currentPosition。
+     * 只能在主线程调用（ExoPlayer 绑定在主线程 Looper 上）。
+     */
+    fun samplePositionMs(): Long {
+        val p = player ?: return 0
+        return positionEstimator.sample(
+            rawMs = p.currentPosition,
+            playing = p.isPlaying,
+            speed = p.playbackParameters.speed,
+            mediaIndex = p.currentMediaItemIndex,
+        )
+    }
+
+    /** 读取并清除「发生过 seek / 切歌」的标记 */
+    fun consumePositionSeek(): Boolean = positionEstimator.consumeSeek()
 
     /**
      * 播放中每 5 秒保存一次逐首断点。突然终止时依靠最近一次周期保存恢复。
@@ -142,6 +163,9 @@ class OrpheusMusicService : MediaLibraryService() {
     companion object {
         private const val RESUME_SAVE_INTERVAL_MS = 5000L
         private const val STREAM_MISMATCH_RECOVERY_COOLDOWN_MS = 60_000L
+
+        /** 分析播放器缓冲比分析窗口多留的余量 */
+        private const val ANALYSIS_BUFFER_MARGIN_MS = 15_000
 
         /** 关掉后每个 sink 各自用一个 AudioTrack，和接入混音器之前完全一样，出问题时用来对比 */
         private const val USE_MIXER = true
@@ -341,6 +365,7 @@ class OrpheusMusicService : MediaLibraryService() {
             loudnessTracker,
             testForceMediaCodec,
             captureSpectrum = true,
+            fullTrackTap = true,
         )
 
         player = ExoPlayer.Builder(this, renderersFactory)
@@ -373,7 +398,7 @@ class OrpheusMusicService : MediaLibraryService() {
         lyricsManager = UnifiedLyricsManager(
             floatingLyricsManager = floatingLyricsManager,
             statusBarLyricsManager = statusBarLyricsManager,
-            currentPlaybackSeconds = { player?.currentPosition?.toDouble()?.div(1000.0) },
+            currentPlaybackSeconds = { player?.let { samplePositionMs() / 1000.0 } },
             onCarLyricsChanged = ::updateCurrentMetadata,
         )
 
@@ -419,13 +444,61 @@ class OrpheusMusicService : MediaLibraryService() {
                 mainPlayer = player!!,
                 mixer = m,
                 auxPlayerFactory = { buildAuxPlayer(m, dataSourceFactory, testForceMediaCodec) },
-                analyzer = TransitionAnalyzer { consumer ->
-                    buildAnalysisPlayer(consumer, dataSourceFactory, testForceMediaCodec)
-                },
+                analyzer = TransitionAnalyzer(
+                    playerFactory = { consumer -> buildAnalysisPlayer(consumer, dataSourceFactory, testForceMediaCodec) },
+                    modelLoader = { BeatModel.load(this) },
+                    vocalLoader = { VocalModel.load(this) },
+                    store = analysisStore,
+                ).also { transitionAnalyzer = it },
                 sleepTimerStopAt = { sleepTimerManager?.getStopTimeMs() },
+                onEvent = { name, body -> transitionEventListeners.forEach { it(name, body) } },
+                history = transitionHistory,
             )
         }
     }
+
+    /** 过渡计划的变化（主线程回调），事件名见 [CrossfadeController] */
+    private val transitionEventListeners = CopyOnWriteArrayList<(String, Map<String, Any?>) -> Unit>()
+
+    fun addTransitionEventListener(listener: (String, Map<String, Any?>) -> Unit) {
+        transitionEventListeners.add(listener)
+    }
+
+    fun removeTransitionEventListener(listener: (String, Map<String, Any?>) -> Unit) {
+        transitionEventListeners.remove(listener)
+    }
+
+    /** 过渡历史（调试页用） */
+    val transitionHistory by lazy { TransitionHistory(applicationContext) }
+
+    private var analysisStoreInstance: AnalysisStore? = null
+
+    /** 分析结果的磁盘缓存 */
+    val analysisStore: AnalysisStore
+        get() = analysisStoreInstance ?: AnalysisStore(applicationContext).also { analysisStoreInstance = it }
+
+    private var transitionAnalyzer: TransitionAnalyzer? = null
+
+    private var fullTrackAnalyzerInstance: FullTrackAnalyzer? = null
+
+    /** 正常播放时顺带做的全曲分析（见 [FullTrackAnalyzer]） */
+    @OptIn(UnstableApi::class)
+    private val fullTrackAnalyzer: FullTrackAnalyzer
+        get() = fullTrackAnalyzerInstance ?: FullTrackAnalyzer(
+                analysisStore,
+                effnetLoader = { VocalModel.load(this, threads = 1) },
+                beatLoader = { BeatModel.load(this, threads = 1) },
+            ).also { fullTrackAnalyzerInstance = it }
+
+    /** 清掉内存里的分析结果（主线程）；磁盘那份另外调 [AnalysisStore.clear] */
+    fun clearAnalysisResults() {
+        transitionAnalyzer?.clearResults()
+    }
+
+    val transitionInfo: Map<String, Any?>
+        get() = crossfadeController?.transitionInfo ?: mapOf("phase" to "idle")
+
+    fun setTransitionChoice(choice: String): Boolean = crossfadeController?.setUserChoice(choice) ?: false
 
     /**
      * crossfade 时放上一首尾巴的播放器：同样的数据源和音频处理，PCM 进混音器的辅助 deck。
@@ -442,6 +515,7 @@ class OrpheusMusicService : MediaLibraryService() {
             LoudnessStreamTracker(),
             testForceMediaCodec,
             captureSpectrum = false,
+            fullTrackTap = true,
         )
         return ExoPlayer.Builder(this, renderersFactory)
             .experimentalSetDynamicSchedulingEnabled(true)
@@ -466,9 +540,19 @@ class OrpheusMusicService : MediaLibraryService() {
             LoudnessStreamTracker(),
             testForceMediaCodec,
             captureSpectrum = false,
+            cleanPcm = true,
         )
+        // 分析播放器一直停在缓冲状态、播放位置不动，解码过的样本也就一直留在缓冲里不释放。默认的缓冲按字节封顶
+        // （音频约 13MB），Hi-Res FLAC 这种 2Mbps 以上的流装不下整段结尾窗口，加载停下后只能等超时。
+        // 改成按时长保证缓冲，覆盖整段分析窗口
+        val windowMs = (TransitionAnalyzer.TAIL_WINDOW_US / 1000).toInt() + ANALYSIS_BUFFER_MARGIN_MS
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(windowMs, windowMs, 2_500, 2_500)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
         return ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(dataSourceFactory))
+            .setLoadControl(loadControl)
             .setAudioAttributes(MUSIC_AUDIO_ATTRIBUTES, false)
             .setHandleAudioBecomingNoisy(false)
             .build()
@@ -485,6 +569,10 @@ class OrpheusMusicService : MediaLibraryService() {
         loudnessTracker: LoudnessStreamTracker,
         testForceMediaCodec: Boolean,
         captureSpectrum: Boolean,
+        /** 不做响度增益、均衡器和限制器（分析用） */
+        cleanPcm: Boolean = false,
+        /** 处理之前的 PCM 抄给全曲分析 */
+        fullTrackTap: Boolean = false,
     ): DefaultRenderersFactory =
         object : DefaultRenderersFactory(this) {
             private var enableFloatOutput = false
@@ -510,8 +598,11 @@ class OrpheusMusicService : MediaLibraryService() {
                 val audioSink = builder.build()
                 val pcmSink = PcmProcessingAudioSink(
                     audioSink,
-                    LoudnessGainProcessor(loudnessTracker),
+                    LoudnessGainProcessor(loudnessTracker, applyGain = !cleanPcm),
                     EqualizerAudioProcessor(EqualizerConfigHolder),
+                    clean = cleanPcm,
+                    // 每个 sink 一个 tap：MediaCodec 和 FFmpeg 渲染器各有自己的 sink
+                    tap = if (fullTrackTap) fullTrackAnalyzer.newTap(loudnessTracker) else null,
                 )
                 // 包一层，让频谱可以直接拿到播放器自己的 PCM
                 return if (captureSpectrum) SpectrumCaptureAudioSink(pcmSink) else pcmSink
@@ -795,6 +886,12 @@ class OrpheusMusicService : MediaLibraryService() {
 
         crossfadeController?.release()
         crossfadeController = null
+        transitionAnalyzer = null
+        // 先把没存的中间结果交给库，再关库
+        fullTrackAnalyzerInstance?.release()
+        fullTrackAnalyzerInstance = null
+        analysisStoreInstance?.close()
+        analysisStoreInstance = null
         mediaSession?.run {
             player.release()
             release()
@@ -1103,6 +1200,7 @@ class OrpheusMusicService : MediaLibraryService() {
                 mediaItem: androidx.media3.common.MediaItem?,
                 rawReason: Int
             ) {
+                positionEstimator.invalidate()
                 // crossfade 是主播放器在过渡开始时跳到下一首，对用户来说就是自然切歌
                 val reason = if (crossfadeController?.isSeekingForCrossfade == true) {
                     Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
@@ -1209,6 +1307,10 @@ class OrpheusMusicService : MediaLibraryService() {
                 newPosition: Player.PositionInfo,
                 reason: Int
             ) {
+                // 渲染器内部的 position 重置（underflow、输出重建等）音频本身是连续的，不要打断歌词时钟
+                if (reason != Player.DISCONTINUITY_REASON_INTERNAL) {
+                    positionEstimator.invalidate()
+                }
                 val isAutoTransition = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION ||
                     crossfadeController?.isSeekingForCrossfade == true
                 val isIndexChanged = oldPosition.mediaItemIndex != newPosition.mediaItemIndex

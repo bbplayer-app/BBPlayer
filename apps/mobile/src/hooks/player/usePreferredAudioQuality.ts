@@ -1,6 +1,8 @@
 import { Orpheus, type AudioQualityPreference } from '@bbplayer/orpheus'
 import { useSyncExternalStore } from 'react'
+import { Platform } from 'react-native'
 
+const canConfigureAudioQuality = Platform.OS === 'android'
 const listeners = new Set<() => void>()
 
 function subscribe(listener: () => void) {
@@ -12,7 +14,7 @@ function subscribe(listener: () => void) {
 }
 
 export function getPreferredAudioQuality(): AudioQualityPreference {
-	return Orpheus.preferredAudioQuality
+	return canConfigureAudioQuality ? Orpheus.preferredAudioQuality : 'high'
 }
 
 /** 写入首选音质，并通知所有正在显示首选音质的组件 */
