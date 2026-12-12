@@ -247,6 +247,10 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	loudnessNormalizationEnabled: boolean
 	/** Android 服务恢复状态后是否自动开始播放。 */
 	autoplayOnStartEnabled: boolean
+	/** Android 上歌曲之间是否淡入淡出（crossfade），默认关闭。 */
+	crossfadeEnabled: boolean
+	/** 淡入淡出时长（毫秒），原生端限制在 1000–12000，默认 6000。 */
+	crossfadeDurationMs: number
 	/** 是否向 Android 系统媒体控件提供专辑封面；原始曲目信息不受影响。 */
 	isNotificationArtworkEnabled: boolean
 	/**

@@ -36,6 +36,8 @@ import { useMenuActions } from '@/hooks/ui/useMenuActions'
 import { LIST_ITEM_BORDER_RADIUS } from '@/theme/dimensions'
 import { toastAndLogError } from '@/utils/error-handling'
 
+const CROSSFADE_DURATION_OPTIONS_MS = [2000, 4000, 6000, 8000, 10_000, 12_000]
+
 export default function PlaybackSettingsPage() {
 	const router = useRouter()
 	const split = useSettingsSplit()
@@ -105,6 +107,37 @@ export default function PlaybackSettingsPage() {
 
 	const [enableAutostartPlayOnStart, setEnableAutostartPlayOnStart] = useState(
 		Orpheus.autoplayOnStartEnabled,
+	)
+
+	const canConfigureCrossfade = Platform.OS === 'android'
+
+	const [enableCrossfade, setEnableCrossfade] = useState(
+		() => canConfigureCrossfade && Orpheus.crossfadeEnabled,
+	)
+
+	const [crossfadeDurationMs, setCrossfadeDurationMs] = useState(() =>
+		canConfigureCrossfade ? Orpheus.crossfadeDurationMs : 6000,
+	)
+
+	const updateCrossfadeDuration = (durationMs: number) => {
+		try {
+			Orpheus.crossfadeDurationMs = durationMs
+		} catch (e) {
+			toastAndLogError('设置失败', e, 'Settings')
+
+			return
+		}
+
+		setCrossfadeDurationMs(durationMs)
+	}
+
+	const crossfadeMenuActions = useMenuActions(
+		CROSSFADE_DURATION_OPTIONS_MS.map((durationMs) => ({
+			title: `${durationMs / 1000} 秒`,
+			state:
+				crossfadeDurationMs === durationMs ? ('on' as const) : ('off' as const),
+			onPress: () => updateCrossfadeDuration(durationMs),
+		})),
 	)
 
 	const setDefaultPlayerMode = (mode: 'music' | 'podcast') => {
@@ -244,6 +277,51 @@ export default function PlaybackSettingsPage() {
 						}}
 					/>
 				</View>
+				{canConfigureCrossfade && (
+					<>
+						<View style={styles.settingRow}>
+							<View style={styles.settingDescription}>
+								<Text>歌曲间淡入淡出（实验性）</Text>
+								<Text
+									variant='bodySmall'
+									style={{ color: colors.onSurfaceVariant }}
+								>
+									自动切到下一首时，上一首淡出的同时下一首淡入。单曲循环、倍速播放时不生效。
+								</Text>
+							</View>
+							<UniversalSwitch
+								value={enableCrossfade}
+								onValueChange={() => {
+									try {
+										Orpheus.crossfadeEnabled = !enableCrossfade
+									} catch (e) {
+										toastAndLogError('设置失败', e, 'Settings')
+
+										return
+									}
+
+									setEnableCrossfade(!enableCrossfade)
+								}}
+							/>
+						</View>
+						{enableCrossfade && (
+							<View style={styles.settingRow}>
+								<Text>淡入淡出时长</Text>
+								<MenuView {...crossfadeMenuActions}>
+									<View style={[styles.navigationRowValue, styles.menuValue]}>
+										<Text variant='labelLarge'>
+											{`${crossfadeDurationMs / 1000} 秒`}
+										</Text>
+										<Icon
+											source='chevron-down'
+											size={20}
+										/>
+									</View>
+								</MenuView>
+							</View>
+						)}
+					</>
+				)}
 				<View style={styles.settingRow}>
 					<Text>允许与其他软件同时播放</Text>
 					<UniversalSwitch
@@ -315,6 +393,10 @@ const styles = StyleSheet.create({
 		flex: 1,
 		flexShrink: 1,
 		marginEnd: 12,
+	},
+	menuValue: {
+		paddingHorizontal: 8,
+		paddingVertical: 6,
 	},
 	navigationRow: {
 		marginTop: 16,

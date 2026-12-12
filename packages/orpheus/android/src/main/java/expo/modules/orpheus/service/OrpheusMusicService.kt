@@ -90,6 +90,10 @@ class OrpheusMusicService : MediaLibraryService() {
     private var sleepTimerManager: SleepTimeController? = null
     private val loudnessTracker = LoudnessStreamTracker()
 
+    /** 主播放器和 crossfade 辅助播放器共用的混音器，随 player 一起重建 */
+    private var mixer: OrpheusMixer? = null
+    private var crossfadeController: CrossfadeController? = null
+
     lateinit var floatingLyricsManager: FloatingLyricsManager
     lateinit var statusBarLyricsManager: StatusBarLyricsManager
     private val serviceHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -138,6 +142,11 @@ class OrpheusMusicService : MediaLibraryService() {
 
         /** 关掉后每个 sink 各自用一个 AudioTrack，和接入混音器之前完全一样，出问题时用来对比 */
         private const val USE_MIXER = true
+
+        private val MUSIC_AUDIO_ATTRIBUTES = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
 
         private inline fun <reified T : Throwable> Throwable.hasCause(): Boolean =
             generateSequence(this) { it.cause }.take(16).any { it is T }
@@ -321,93 +330,22 @@ class OrpheusMusicService : MediaLibraryService() {
             "testForceMediaCodec" to testForceMediaCodec.takeIf { it },
         )
 
-        val renderersFactory = object : DefaultRenderersFactory(this) {
-            private var enableFloatOutput = false
-            private var enableAudioOutputPlaybackParams = false
-
-            // 所有 sink 的 PCM 都混到同一个 AudioTrack（见 OrpheusMixer），为 crossfade 做准备
-            private var mixer: OrpheusMixer? = null
-
-            override fun buildAudioSink(
-                context: Context,
-                enableFloatOutput: Boolean,
-                enableAudioOutputPlaybackParams: Boolean
-            ): AudioSink? {
-                this.enableFloatOutput = enableFloatOutput
-                this.enableAudioOutputPlaybackParams = enableAudioOutputPlaybackParams
-                // 响度均衡和均衡器在 PcmProcessingAudioSink 里用浮点做，交给里面的 sink 的也是浮点，所以这里要开
-                // float 输出，否则会被转回 16 位。原版 DefaultAudioSink 开 float 输出后不做倍速，所以用打过补丁的
-                // OrpheusDefaultAudioSink，处理器链里只放做倍速的 Sonic（见 SpeedAudioProcessorChain）
-                val builder = OrpheusDefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(true)
-                    .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
-                    .setAudioProcessorChain(SpeedAudioProcessorChain())
-                if (USE_MIXER) {
-                    val sharedMixer = mixer ?: OrpheusMixer(context).also { mixer = it }
-                    builder.setAudioOutputProvider(sharedMixer.createDeckProvider(OrpheusMixer.DeckRole.MAIN))
-                }
-                val audioSink = builder.build()
-                val pcmSink = PcmProcessingAudioSink(
-                    audioSink,
-                    LoudnessGainProcessor(loudnessTracker),
-                    EqualizerAudioProcessor(EqualizerConfigHolder),
-                )
-                // 包一层，让频谱可以直接拿到播放器自己的 PCM
-                return SpectrumCaptureAudioSink(pcmSink)
-            }
-
-            override fun buildAudioRenderers(
-                context: Context,
-                extensionRendererMode: Int,
-                mediaCodecSelector: MediaCodecSelector,
-                enableDecoderFallback: Boolean,
-                audioSink: AudioSink,
-                eventHandler: Handler,
-                eventListener: AudioRendererEventListener,
-                out: ArrayList<Renderer>
-            ) {
-                // 常见格式由 FFmpeg 在进程内解码，见 FfmpegFirstMediaCodecAudioRenderer
-                // 包一层是为了知道每个流属于哪首歌，响度均衡按歌切换增益
-                out.add(
-                    LoudnessTrackingRenderer(
-                        FfmpegFirstMediaCodecAudioRenderer(
-                            context,
-                            getCodecAdapterFactory(),
-                            mediaCodecSelector,
-                            enableDecoderFallback,
-                            eventHandler,
-                            eventListener,
-                            audioSink,
-                            preferFfmpeg = !testForceMediaCodec,
-                        ),
-                        loudnessTracker,
-                    )
-                )
-                if (testForceMediaCodec) return
-                // FFmpeg 渲染器要用单独的 sink：sink 只保存一个 listener，共用的话后构造的 FFmpeg 渲染器
-                // 会顶掉 MediaCodec 渲染器的，MediaCodec 渲染器就收不到 sink 的回调。
-                // 两个渲染器同一时间只会启用一个，所以也只会有一个 AudioTrack
-                val ffmpegAudioSink = buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)!!
-                out.add(
-                    LoudnessTrackingRenderer(
-                        FfmpegAudioRenderer(eventHandler, eventListener, ffmpegAudioSink),
-                        loudnessTracker,
-                    )
-                )
-            }
-        }.experimentalSetMediaCodecAsyncCryptoFlagEnabled(false)
+        // 所有 sink 的 PCM 都混到同一个 AudioTrack（见 OrpheusMixer），crossfade 时辅助播放器也混进来
+        val mixer = if (USE_MIXER) OrpheusMixer(this) else null
+        this.mixer = mixer
+        val renderersFactory = buildRenderersFactory(
+            mixer,
+            OrpheusMixer.DeckRole.MAIN,
+            loudnessTracker,
+            testForceMediaCodec,
+            captureSpectrum = true,
+        )
 
         player = ExoPlayer.Builder(this, renderersFactory)
             // 按渲染器实际需要安排 doSomeWork，而不是固定每 10ms 唤醒一次
             .experimentalSetDynamicSchedulingEnabled(true)
             .setMediaSourceFactory(mediaSourceFactory)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .build(),
-                true
-            )
+            .setAudioAttributes(MUSIC_AUDIO_ATTRIBUTES, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
 
@@ -472,7 +410,126 @@ class OrpheusMusicService : MediaLibraryService() {
 
         restorePlayerState(GeneralStorage.isRestoreEnabled())
         sleepTimerManager = SleepTimeController(player!!)
+
+        crossfadeController?.release()
+        crossfadeController = mixer?.let { m ->
+            CrossfadeController(
+                mainPlayer = player!!,
+                mixer = m,
+                auxPlayerFactory = { buildAuxPlayer(m, dataSourceFactory, testForceMediaCodec) },
+                sleepTimerStopAt = { sleepTimerManager?.getStopTimeMs() },
+            )
+        }
     }
+
+    /**
+     * crossfade 时放上一首尾巴的播放器：同样的数据源和音频处理，PCM 进混音器的辅助 deck。
+     * 不抢音频焦点、不响应耳机拔出（这些都跟着主播放器走），音频会话和主播放器相同，才能混进同一个 AudioTrack。
+     */
+    @OptIn(UnstableApi::class)
+    private fun buildAuxPlayer(
+        mixer: OrpheusMixer,
+        dataSourceFactory: androidx.media3.datasource.DataSource.Factory,
+        testForceMediaCodec: Boolean,
+    ): ExoPlayer {
+        val renderersFactory = buildRenderersFactory(
+            mixer,
+            OrpheusMixer.DeckRole.AUX,
+            LoudnessStreamTracker(),
+            testForceMediaCodec,
+            captureSpectrum = false,
+        )
+        return ExoPlayer.Builder(this, renderersFactory)
+            .experimentalSetDynamicSchedulingEnabled(true)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(dataSourceFactory))
+            .setAudioAttributes(MUSIC_AUDIO_ATTRIBUTES, false)
+            .setHandleAudioBecomingNoisy(false)
+            .build()
+    }
+
+    /**
+     * 播放器的渲染器工厂。主播放器和 crossfade 的辅助播放器用同一套解码和音频处理，
+     * 只是混音器里的角色不同，辅助播放器也不需要频谱。
+     */
+    @OptIn(UnstableApi::class)
+    private fun buildRenderersFactory(
+        mixer: OrpheusMixer?,
+        role: OrpheusMixer.DeckRole,
+        loudnessTracker: LoudnessStreamTracker,
+        testForceMediaCodec: Boolean,
+        captureSpectrum: Boolean,
+    ): DefaultRenderersFactory =
+        object : DefaultRenderersFactory(this) {
+            private var enableFloatOutput = false
+            private var enableAudioOutputPlaybackParams = false
+
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioOutputPlaybackParams: Boolean
+            ): AudioSink? {
+                this.enableFloatOutput = enableFloatOutput
+                this.enableAudioOutputPlaybackParams = enableAudioOutputPlaybackParams
+                // 响度均衡和均衡器在 PcmProcessingAudioSink 里用浮点做，交给里面的 sink 的也是浮点，所以这里要开
+                // float 输出，否则会被转回 16 位。原版 DefaultAudioSink 开 float 输出后不做倍速，所以用打过补丁的
+                // OrpheusDefaultAudioSink，处理器链里只放做倍速的 Sonic（见 SpeedAudioProcessorChain）
+                val builder = OrpheusDefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(true)
+                    .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                    .setAudioProcessorChain(SpeedAudioProcessorChain())
+                if (mixer != null) {
+                    builder.setAudioOutputProvider(mixer.createDeckProvider(role))
+                }
+                val audioSink = builder.build()
+                val pcmSink = PcmProcessingAudioSink(
+                    audioSink,
+                    LoudnessGainProcessor(loudnessTracker),
+                    EqualizerAudioProcessor(EqualizerConfigHolder),
+                )
+                // 包一层，让频谱可以直接拿到播放器自己的 PCM
+                return if (captureSpectrum) SpectrumCaptureAudioSink(pcmSink) else pcmSink
+            }
+
+            override fun buildAudioRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                audioSink: AudioSink,
+                eventHandler: Handler,
+                eventListener: AudioRendererEventListener,
+                out: ArrayList<Renderer>
+            ) {
+                // 常见格式由 FFmpeg 在进程内解码，见 FfmpegFirstMediaCodecAudioRenderer
+                // 包一层是为了知道每个流属于哪首歌，响度均衡按歌切换增益
+                out.add(
+                    LoudnessTrackingRenderer(
+                        FfmpegFirstMediaCodecAudioRenderer(
+                            context,
+                            getCodecAdapterFactory(),
+                            mediaCodecSelector,
+                            enableDecoderFallback,
+                            eventHandler,
+                            eventListener,
+                            audioSink,
+                            preferFfmpeg = !testForceMediaCodec,
+                        ),
+                        loudnessTracker,
+                    )
+                )
+                if (testForceMediaCodec) return
+                // FFmpeg 渲染器要用单独的 sink：sink 只保存一个 listener，共用的话后构造的 FFmpeg 渲染器
+                // 会顶掉 MediaCodec 渲染器的，MediaCodec 渲染器就收不到 sink 的回调。
+                // 两个渲染器同一时间只会启用一个，所以也只会有一个 AudioTrack
+                val ffmpegAudioSink = buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)!!
+                out.add(
+                    LoudnessTrackingRenderer(
+                        FfmpegAudioRenderer(eventHandler, eventListener, ffmpegAudioSink),
+                        loudnessTracker,
+                    )
+                )
+            }
+        }.experimentalSetMediaCodecAsyncCryptoFlagEnabled(false)
 
     /**
      * 检查 player 是否存在，不存在则重建。
@@ -709,12 +766,15 @@ class OrpheusMusicService : MediaLibraryService() {
         audioDebugTracker?.onAudioFormatChangedListener = null
         instance = null
 
+        crossfadeController?.release()
+        crossfadeController = null
         mediaSession?.run {
             player.release()
             release()
             mediaSession = null
         }
         this.player = null
+        mixer = null
         super.onDestroy()
     }
 
@@ -1014,8 +1074,14 @@ class OrpheusMusicService : MediaLibraryService() {
             @OptIn(UnstableApi::class)
             override fun onMediaItemTransition(
                 mediaItem: androidx.media3.common.MediaItem?,
-                reason: Int
+                rawReason: Int
             ) {
+                // crossfade 是主播放器在过渡开始时跳到下一首，对用户来说就是自然切歌
+                val reason = if (crossfadeController?.isSeekingForCrossfade == true) {
+                    Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+                } else {
+                    rawReason
+                }
                 // 锁定的档位只对还活着的数据源（正在播的和预加载的下一首）有意义，
                 // 其余的下次播放会按那时的默认音质重新锁定
                 DownloadUtil.clearPinnedPlaybackQualities(keep = activePlaybackUris())
@@ -1116,7 +1182,8 @@ class OrpheusMusicService : MediaLibraryService() {
                 newPosition: Player.PositionInfo,
                 reason: Int
             ) {
-                val isAutoTransition = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
+                val isAutoTransition = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION ||
+                    crossfadeController?.isSeekingForCrossfade == true
                 val isIndexChanged = oldPosition.mediaItemIndex != newPosition.mediaItemIndex
                 val trackChanged = oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId
                 val lastMediaItem = oldPosition.mediaItem ?: return
