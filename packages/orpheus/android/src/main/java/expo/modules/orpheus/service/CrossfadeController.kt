@@ -83,24 +83,32 @@ class CrossfadeController(
     private var shownFromId: String? = null
     private var shownToId: String? = null
 
-    /** 这次规划时模型和旧规则的对比结果，记录到过渡历史里 */
-    private data class AutoMixShadow(
-        val legacy: TransitionPlanner.Plan,
+    /** 这次规划时模型选出的方案，记录到过渡历史里 */
+    private data class AutoMixDecision(
         val model: TransitionPlanner.Plan,
-        val legacyScore: Double?,
         val modelScore: Double?,
+        val biasedScore: Double?,
+        val bias: Map<String, Double>,
         val candidates: Int,
         val tailProfile: Boolean,
         val headProfile: Boolean,
     )
 
-    private val autoMixShadow = object : LinkedHashMap<String, AutoMixShadow>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AutoMixShadow>?) = size > 32
+    private data class ScoredPlan(
+        val plan: TransitionPlanner.Plan,
+        val features: DoubleArray,
+        val score: Double,
+        val biasedScore: Double,
+        val bias: Double,
+    )
+
+    private val autoMixDecisions = object : LinkedHashMap<String, AutoMixDecision>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AutoMixDecision>?) = size > 32
     }
 
     /** 同一首歌、同样的 FULL 数据只评一次，避免每次 poll 都重新生成候选并打分 */
     private var autoMixEvalKey: String? = null
-    private var autoMixCached: AutoMixShadow? = null
+    private var autoMixCached: AutoMixDecision? = null
     private var publishedSignature: String? = null
 
     /** 当前这次过渡的计划和两首歌，记过渡历史用 */
@@ -242,6 +250,11 @@ class CrossfadeController(
 
     private fun poll() {
         if (state != State.IDLE) return
+        // 完全绕过混音器时不规划任何过渡，播放回到原始管线
+        if (mixer.bypass) {
+            publish("idle")
+            return
+        }
         if (!GeneralStorage.isCrossfadeEnabled()) {
             publish("idle")
             return
@@ -274,49 +287,36 @@ class CrossfadeController(
         val tailEnv = analyzer.tailEnvelope(item.mediaId, durationMs)
         val tailStatus = analyzer.status(item.mediaId, TransitionAnalyzer.Kind.TAIL)
         val rawPlan = tailEnv?.let { TransitionPlanner.plan(it, durationMs, maxFadeMs, head) }
-        val legacy = when {
-            rawPlan != null ->
-                // 用户选了普通过渡就不对拍
-                if (choice == Choice.PLAIN) {
-                    rawPlan.copy(beatSkip = "user")
-                } else {
-                    TransitionPlanner.alignBeats(
-                        rawPlan,
-                        tailEnv?.beats,
-                        headEnv?.beats,
-                        tailEnv?.key,
-                        headEnv?.key,
-                        tailEnv?.vocal,
-                        headEnv?.vocal,
-                    )
-                }
-
-            // 分析还在跑，固定切点还没到准备的时候就再等等
-            tailStatus == TransitionAnalyzer.Status.PENDING || tailStatus == TransitionAnalyzer.Status.NONE ->
-                if (positionMs < fixed.cutMs - PREPARE_LEAD_MS) return else fixed
-
-            else -> fixed
+        // 分析还在跑，固定切点还没到准备的时候就再等等
+        if (rawPlan == null &&
+            (tailStatus == TransitionAnalyzer.Status.PENDING || tailStatus == TransitionAnalyzer.Status.NONE) &&
+            positionMs < fixed.cutMs - PREPARE_LEAD_MS
+        ) return
+        // 模型不可用或来不及准备时的最小安全方案；用户选了普通过渡时不做对拍
+        val safePlan = when {
+            rawPlan == null -> fixed
+            choice == Choice.PLAIN -> rawPlan.copy(beatSkip = "user")
+            else -> rawPlan
         }
-        val shadowEnabled = GeneralStorage.isAutoMixShadowEnabled()
-        val modelEnabled = GeneralStorage.isAutoMixModelEnabled()
         val profileKey = if (nextItem != null) {
             "${analyzer.fullProfile(item.mediaId) != null}:${analyzer.fullProfile(nextItem.mediaId) != null}"
         } else {
             "none"
         }
-        val evalKey = "$key|$profileKey|${tailEnv != null}:${headEnv != null}|${TransitionPlanner.ignoreGuards}:${TransitionPlanner.allowIntroSkip}"
-        val auto = if (rawPlan != null && choice == null && autoMix != null && (shadowEnabled || modelEnabled)) {
+        val evalKey = "$key|$profileKey|${tailEnv != null}:${headEnv != null}|" +
+            "${TransitionPlanner.allowIntroSkip}|${GeneralStorage.getAutoMixBiasJson()}"
+        val auto = if (rawPlan != null && choice == null && autoMix != null) {
             if (autoMixEvalKey != evalKey) {
                 autoMixEvalKey = evalKey
-                autoMixCached = evaluateAutoMix(rawPlan, legacy, tailEnv, headEnv, item, nextItem)
+                autoMixCached = evaluateAutoMix(rawPlan, tailEnv, headEnv, item, nextItem)
             }
             autoMixCached
         } else {
             null
         }
-        // 模型选了一个已经来不及准备的切点就退回旧方案
+        // 模型选了一个已经来不及准备的切点就退回安全方案
         val modelReady = auto != null && auto.model.cutMs - positionMs >= MIN_PREPARE_LEAD_MS
-        val plan = if (modelEnabled && modelReady) auto!!.model else legacy
+        val plan = if (modelReady) auto!!.model else safePlan
         val cutMs = plan.cutMs
         // 下一首的开头还在分析：先不发计划，免得界面先画上一首、几秒后再补下一首（还会多一次重排）。
         // 到了该准备的时候就不等了
@@ -591,6 +591,15 @@ class CrossfadeController(
         }
     }
 
+    /** 混音器被完全旁路：收掉正在进行的过渡，之后不再规划 */
+    fun onMixerBypassed() {
+        if (state == State.IDLE) {
+            publish("idle")
+            return
+        }
+        interrupt("mixer_bypass")
+    }
+
     /** 收尾：停掉辅助播放器（它的 deck 随之离开混音器） */
     private fun finish() {
         generation++
@@ -634,18 +643,14 @@ class CrossfadeController(
         return true
     }
 
-    /**
-     * Shadow 评测：只算模型会选哪个候选、和旧规则差多少，不改变这次实际播放的计划。
-     * [modelEnabled] 打开时调用方会改用返回的 [AutoMixShadow.model]，这里不区分。
-     */
+    /** 对候选打分并选出一个方案；偏好只改最终排序，候选是否合法由规划器决定 */
     private fun evaluateAutoMix(
         raw: TransitionPlanner.Plan,
-        legacy: TransitionPlanner.Plan,
         tailEnv: Envelope?,
         headEnv: Envelope?,
         from: MediaItem,
         to: MediaItem?,
-    ): AutoMixShadow? {
+    ): AutoMixDecision? {
         val scorer = autoMix ?: return null
         val maxFadeMs = GeneralStorage.getCrossfadeDurationMs().toLong()
         val candidates = runCatching {
@@ -684,28 +689,31 @@ class CrossfadeController(
             headProfile?.embedding,
             headProfile?.tags ?: emptyMap(),
         )
-        fun evaluate(plan: TransitionPlanner.Plan): Triple<TransitionPlanner.Plan, DoubleArray, Double>? =
-            runCatching {
-                val features = TransitionFeatureResolver.resolve(plan, tailSide, headSide)
-                scorer.score(features)?.let { Triple(plan, features, it) }
-            }.getOrNull()
+        val biasLevels = GeneralStorage.getAutoMixBias()
+        val biasOffsets = biasLevels.mapValues { it.value * 0.5 }
+        fun evaluate(plan: TransitionPlanner.Plan): ScoredPlan? = runCatching {
+            val features = TransitionFeatureResolver.resolve(plan, tailSide, headSide)
 
-        val legacyEval = evaluate(legacy)
+            scorer.score(features)?.let { score ->
+                val bias = biasOffsets[plan.mode.name] ?: 0.0
+
+                ScoredPlan(plan, features, score, score + bias, bias)
+            }
+        }.getOrNull()
+
         val scored = candidates.mapNotNull { evaluate(it) }
-        val bestEval = scored.maxByOrNull { it.third } ?: return null
-        val model = bestEval.first
-        val bestScore = bestEval.third
-        val legacyScore = legacyEval?.third
-        val shadow = AutoMixShadow(
-            legacy = legacy,
+        val bestEval = scored.maxByOrNull { it.biasedScore } ?: return null
+        val model = bestEval.plan
+        val decision = AutoMixDecision(
             model = model,
-            legacyScore = legacyScore,
-            modelScore = bestScore,
+            modelScore = bestEval.score,
+            biasedScore = bestEval.biasedScore,
+            bias = biasOffsets.filterValues { it != 0.0 },
             candidates = candidates.size,
             tailProfile = tailProfile != null,
             headProfile = headProfile != null,
         )
-        autoMixShadow["${from.mediaId}->${to?.mediaId}"] = shadow
+        autoMixDecisions["${from.mediaId}->${to?.mediaId}"] = decision
 
         fun fmt(value: Double): String = if (value.isNaN()) "nan" else "%.3f".format(value)
         fun featureFields(features: DoubleArray): Map<String, Any?> = mapOf(
@@ -724,7 +732,7 @@ class CrossfadeController(
             "camelot_dist" to fmt(features[FeatureSchema.CAMELOT_DIST]),
             "is_phrase_aligned" to fmt(features[FeatureSchema.IS_PHRASE_ALIGNED]),
         )
-        val modeCounts = scored.groupingBy { it.first.mode.name }.eachCount()
+        val modeCounts = scored.groupingBy { it.plan.mode.name }.eachCount()
             .entries.joinToString(",") { "${it.key}:${it.value}" }
         NativeLog.info(
             LogTags.AUDIO,
@@ -736,7 +744,6 @@ class CrossfadeController(
                 "modes" to modeCounts,
                 "max_fade_ms" to maxFadeMs,
                 "intro_skip" to TransitionPlanner.allowIntroSkip,
-                "guards_off" to TransitionPlanner.ignoreGuards,
                 "tail_beats" to (tailEnv?.beats != null),
                 "head_beats" to (headEnv?.beats != null),
                 "tail_vocal_curve" to (tailEnv?.vocal != null),
@@ -745,57 +752,44 @@ class CrossfadeController(
                 "head_full_profile" to (headProfile != null),
             ),
         )
-        scored.sortedByDescending { it.third }.take(5).forEachIndexed { index, item ->
+        scored.sortedByDescending { it.biasedScore }.take(5).forEachIndexed { index, item ->
             NativeLog.info(
                 LogTags.AUDIO,
                 "crossfade.automix_candidate",
                 buildMap {
                     put("rank", index + 1)
-                    put("mode", item.first.mode.name)
-                    put("cut_ms", item.first.cutMs)
-                    put("in_start_ms", item.first.inStartMs)
-                    put("out_hold_ms", item.first.outHoldMs)
-                    put("out_fade_ms", item.first.outFadeMs)
-                    put("in_offset_ms", item.first.inOffsetMs)
-                    put("in_fade_ms", item.first.inFadeMs)
-                    put("score", item.third)
-                    putAll(featureFields(item.second))
-                },
-            )
-        }
-        legacyEval?.let {
-            NativeLog.info(
-                LogTags.AUDIO,
-                "crossfade.automix_legacy",
-                buildMap {
-                    put("mode", it.first.mode.name)
-                    put("cut_ms", it.first.cutMs)
-                    put("in_start_ms", it.first.inStartMs)
-                    put("score", it.third)
-                    putAll(featureFields(it.second))
+                    put("mode", item.plan.mode.name)
+                    put("cut_ms", item.plan.cutMs)
+                    put("in_start_ms", item.plan.inStartMs)
+                    put("out_hold_ms", item.plan.outHoldMs)
+                    put("out_fade_ms", item.plan.outFadeMs)
+                    put("in_offset_ms", item.plan.inOffsetMs)
+                    put("in_fade_ms", item.plan.inFadeMs)
+                    put("score", item.score)
+                    put("bias", item.bias)
+                    put("biased_score", item.biasedScore)
+                    putAll(featureFields(item.features))
                 },
             )
         }
         NativeLog.info(
             LogTags.AUDIO,
-            "crossfade.automix_shadow",
+            "crossfade.automix_decision",
             mapOf(
                 "from" to from.mediaId,
                 "to" to to?.mediaId,
-                "legacy_mode" to legacy.mode.name,
-                "legacy_cut_ms" to legacy.cutMs,
-                "legacy_score" to legacyScore,
                 "model_mode" to model.mode.name,
                 "model_cut_ms" to model.cutMs,
-                "model_score" to bestScore,
+                "model_in_start_ms" to model.inStartMs,
+                "model_score" to bestEval.score,
+                "biased_score" to bestEval.biasedScore,
+                "bias" to decision.bias.entries.joinToString(",") { "${it.key}:${it.value}" },
                 "candidates" to candidates.size,
                 "tail_full_profile" to (tailProfile != null),
                 "head_full_profile" to (headProfile != null),
-                "guards_off" to TransitionPlanner.ignoreGuards,
-                "changed" to (model.mode != legacy.mode || model.cutMs != legacy.cutMs || model.inStartMs != legacy.inStartMs),
             ),
         )
-        return shadow
+        return decision
     }
 
     /** 记一条过渡历史：[outcome] 是 done、skipped、aborted、cancelled、interrupted */
@@ -821,7 +815,7 @@ class CrossfadeController(
             fun key(env: Envelope?) = env?.key?.let {
                 mapOf("name" to it.name, "camelot" to it.camelot, "confidence" to it.confidence)
             }
-            val auto = from?.mediaId?.let { fromId -> autoMixShadow["$fromId->${to?.mediaId}"] }
+            val auto = from?.mediaId?.let { fromId -> autoMixDecisions["$fromId->${to?.mediaId}"] }
             h.add(
                 mapOf(
                     "at" to System.currentTimeMillis(),
@@ -840,13 +834,16 @@ class CrossfadeController(
                     "userChoice" to userChoice?.second,
                     "automix" to auto?.let {
                         mapOf(
-                            "legacyMode" to it.legacy.mode.name,
-                            "legacyCutMs" to it.legacy.cutMs,
-                            "legacyScore" to it.legacyScore,
                             "modelMode" to it.model.mode.name,
                             "modelCutMs" to it.model.cutMs,
                             "modelInStartMs" to it.model.inStartMs,
                             "modelScore" to it.modelScore,
+                            "biasedScore" to it.biasedScore,
+                            "bias" to it.bias,
+                            "usedModel" to (plan != null &&
+                                plan.mode == it.model.mode &&
+                                plan.cutMs == it.model.cutMs &&
+                                plan.inStartMs == it.model.inStartMs),
                             "candidates" to it.candidates,
                             "tailProfile" to it.tailProfile,
                             "headProfile" to it.headProfile,

@@ -20,6 +20,7 @@ import IconButton from '@/components/common/IconButton'
 import SettingsSectionTitle from '@/components/common/SettingsSectionTitle'
 import UniversalSwitch from '@/components/common/UniversalSwitch'
 import { useSettingsSplit } from '@/components/layout/SettingsNavigation'
+import { alert } from '@/components/modals/AlertModal'
 import {
 	formatAudioQualityLabel,
 	getAudioQualityOption,
@@ -35,8 +36,6 @@ import { useModalStore } from '@/hooks/stores/useModalStore'
 import { useMenuActions } from '@/hooks/ui/useMenuActions'
 import { LIST_ITEM_BORDER_RADIUS } from '@/theme/dimensions'
 import { toastAndLogError } from '@/utils/error-handling'
-
-const CROSSFADE_DURATION_OPTIONS_MS = [2000, 4000, 6000, 8000, 10_000, 12_000]
 
 export default function PlaybackSettingsPage() {
 	const router = useRouter()
@@ -116,30 +115,39 @@ export default function PlaybackSettingsPage() {
 		() => canConfigureCrossfade && Orpheus.crossfadeEnabled,
 	)
 
-	const [crossfadeDurationMs, setCrossfadeDurationMs] = useState(() =>
-		canConfigureCrossfade ? Orpheus.crossfadeDurationMs : 6000,
+	const [mixerBypassed, setMixerBypassed] = useState(
+		() => canConfigureCrossfade && Orpheus.mixerBypassed,
 	)
 
-	const updateCrossfadeDuration = (durationMs: number) => {
+	const applyMixerBypass = (enabled: boolean) => {
 		try {
-			Orpheus.crossfadeDurationMs = durationMs
-		} catch (e) {
-			toastAndLogError('设置失败', e, 'Settings')
+			Orpheus.mixerBypassed = enabled
+		} catch (error) {
+			toastAndLogError('设置失败', error, 'Settings')
 
 			return
 		}
 
-		setCrossfadeDurationMs(durationMs)
+		setMixerBypassed(enabled)
 	}
 
-	const crossfadeMenuActions = useMenuActions(
-		CROSSFADE_DURATION_OPTIONS_MS.map((durationMs) => ({
-			title: `${durationMs / 1000} 秒`,
-			state:
-				crossfadeDurationMs === durationMs ? ('on' as const) : ('off' as const),
-			onPress: () => updateCrossfadeDuration(durationMs),
-		})),
-	)
+	const toggleMixerBypass = () => {
+		if (mixerBypassed) {
+			applyMixerBypass(false)
+
+			return
+		}
+
+		alert(
+			'完全绕过混音器',
+			'开启后会完全回退到原始播放管线：不再经过混音器，智能过渡、整首歌的流式分析和过渡后评价都会停止，当前音频输出也会重建一次（可能有一瞬间的停顿）。如果你不知道你在干什么，请不要打开！',
+			[
+				{ text: '取消' },
+				{ text: '仍然开启', onPress: () => applyMixerBypass(true) },
+			],
+			{ cancelable: true },
+		)
+	}
 
 	const setDefaultPlayerMode = (mode: 'music' | 'podcast') => {
 		setSettings({ defaultPlayerMode: mode })
@@ -284,12 +292,12 @@ export default function PlaybackSettingsPage() {
 					<>
 						<View style={styles.settingRow}>
 							<View style={styles.settingDescription}>
-								<Text>歌曲间淡入淡出（实验性）</Text>
+								<Text>智能过渡</Text>
 								<Text
 									variant='bodySmall'
 									style={{ color: colors.onSurfaceVariant }}
 								>
-									自动切到下一首时，上一首淡出的同时下一首淡入。单曲循环、倍速播放时不生效。
+									自动切到下一首时，按节拍和人声挑选过渡方式。单曲循环、倍速播放时不生效。
 								</Text>
 							</View>
 							<UniversalSwitch
@@ -307,22 +315,61 @@ export default function PlaybackSettingsPage() {
 								}}
 							/>
 						</View>
-						{enableCrossfade && (
-							<View style={styles.settingRow}>
-								<Text>淡入淡出时长</Text>
-								<MenuView {...crossfadeMenuActions}>
-									<View style={[styles.navigationRowValue, styles.menuValue]}>
-										<Text variant='labelLarge'>
-											{`${crossfadeDurationMs / 1000} 秒`}
-										</Text>
-										<Icon
-											source='chevron-down'
-											size={20}
-										/>
-									</View>
-								</MenuView>
+						<TouchableRipple
+							testID='playback-transition-debug'
+							borderless
+							disabled={!enableCrossfade}
+							style={styles.navigationRow}
+							onPress={() => router.navigate('/transition-debug')}
+						>
+							<View style={styles.navigationRowContent}>
+								<View style={styles.settingDescription}>
+									<Text
+										style={{
+											color: enableCrossfade
+												? colors.onSurface
+												: colors.onSurfaceDisabled,
+										}}
+									>
+										智能过渡调试
+									</Text>
+									<Text
+										variant='bodySmall'
+										style={{
+											color: enableCrossfade
+												? colors.onSurfaceVariant
+												: colors.onSurfaceDisabled,
+										}}
+									>
+										查看每次过渡的候选、打分和结果。
+									</Text>
+								</View>
+								<View style={styles.navigationRowValue}>
+									<Icon
+										source='chevron-right'
+										size={20}
+										color={
+											enableCrossfade ? undefined : colors.onSurfaceDisabled
+										}
+									/>
+								</View>
 							</View>
-						)}
+						</TouchableRipple>
+						<View style={styles.settingRow}>
+							<View style={styles.settingDescription}>
+								<Text>完全绕过混音器</Text>
+								<Text
+									variant='bodySmall'
+									style={{ color: colors.onSurfaceVariant }}
+								>
+									完全回退到原始播放管线，不走混音器；智能过渡和过渡分析会一起停掉。如果你不知道你在干什么，请不要打开。
+								</Text>
+							</View>
+							<UniversalSwitch
+								value={mixerBypassed}
+								onValueChange={toggleMixerBypass}
+							/>
+						</View>
 					</>
 				)}
 				<View style={styles.settingRow}>
@@ -396,10 +443,6 @@ const styles = StyleSheet.create({
 		flex: 1,
 		flexShrink: 1,
 		marginEnd: 12,
-	},
-	menuValue: {
-		paddingHorizontal: 8,
-		paddingVertical: 6,
 	},
 	navigationRow: {
 		marginTop: 16,

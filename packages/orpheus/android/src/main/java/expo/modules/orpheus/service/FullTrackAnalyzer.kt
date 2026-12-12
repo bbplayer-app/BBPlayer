@@ -227,7 +227,8 @@ class FullTrackAnalyzer(
             runId = runIds.incrementAndGet()
             val track = tracker.trackFor(streamOffsetUs)
             val durationMs = track?.second ?: C.TIME_UNSET
-            val enabled = GeneralStorage.isCrossfadeEnabled()
+            // 关闭智能过渡或旁路了混音器都不再做流式分析
+            val enabled = GeneralStorage.isCrossfadeEnabled() && !GeneralStorage.isMixerBypassed()
             runActive = track != null && durationMs != C.TIME_UNSET && durationMs in 1..MAX_DURATION_MS &&
                 mediaUs >= 0 && enabled
             if (!runActive) return

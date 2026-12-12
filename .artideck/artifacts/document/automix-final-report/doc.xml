@@ -738,5 +738,66 @@ python3 score_dist.py --pool out/pool-v5/pool.jsonl
     <li id="zwbTKvIb"><b>以后导出记录 <code>export_version</code> / 候选集 hash</b>：这次能确认 plan 一致是运气好；在 progress 里带上候选集 hash 和渲染参数，才不会再次出现“标签对应哪版音频”说不清的问题。</li>
   </ol>
   <p id="Po4WcVd5"><b>一句话：旧数据是“偏科但有效”，值得保留；要补的是 beatmix + 回声 + 新格点候选这三块，而不是把 412 条全部推倒重来。</b></p>
+  <h2 id="Kd3mQ7yP">9. 后续变更：旧规则退场（2026-12-12 晚）</h2>
+  <p id="Wn8pLt2v">第 5 节的“保持模型与 shadow 默认关闭、保留旧规划器作为永久回退”已经过时，按产品决定改为：</p>
+  <table id="Rb6cYh4s">
+    <tr>
+      <th>
+        <p>项目</p>
+      </th>
+      <th>
+        <p>变更后</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>选择路径</p>
+      </td>
+      <td>
+        <p><code>CrossfadeController</code> 不再计算旧规则方案，模型是唯一打分器；模型缺失或来不及准备时回退 <code>rawPlan</code> / <code>fixed</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>alignBeats</code></p>
+      </td>
+      <td>
+        <p>保留，但只作为 <code>candidates()</code> 里的对拍候选生成器，不再充当回退方案</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>开关</p>
+      </td>
+      <td>
+        <p>删除 <code>autoMixShadowEnabled</code>、<code>autoMixModelEnabled</code>、<code>autoMixIgnoreGuards</code> 及 <code>TransitionPlanner.ignoreGuards</code> 全部分支</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>回退语义</p>
+      </td>
+      <td>
+        <p>只剩下“候选池为空 / 打分失败 / 加载失败 → 固定交叉淡化”，不再有第二套决策规则</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>过渡方式偏好</p>
+      </td>
+      <td>
+        <p>新增 <code>autoMixBiasJson</code>：5 种模式 × 5 档（-2..2），每档 0.5 logit，只改模型对合法候选的排序，不绕过任何硬护栏</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>过渡历史</p>
+      </td>
+      <td>
+        <p>从 <code>transition_history.jsonl</code> 迁移到 Room（<code>orpheus_transitions.db</code>），首次使用自动导入旧文件后删除，最多保留 5000 条</p>
+      </td>
+    </tr>
+  </table>
+  <p id="Tq5vBn9c">因此第 7 节“按默认关闭的实验特性发布”一项作废：现在的形态是模型常开，旧规则删除，<code>ignoreGuards</code> 一类的实验入口也一并移除。盲测结论（78% vs 42%）与动作分布偏科的事实不变，缓解手段从“两套算法并存”换成“偏好偏置 + 后续重训”。</p>
 </doc>
 

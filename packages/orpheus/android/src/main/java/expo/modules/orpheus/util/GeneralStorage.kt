@@ -17,6 +17,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.json.JSONObject
 
 object GeneralStorage {
     /** 均衡器配置读写锁：模块的写入与冷启动恢复共用，避免并发时互相覆盖 */
@@ -39,10 +40,9 @@ object GeneralStorage {
     private const val KEY_LOUDNESS_NORMALIZATION_ENABLED = "config_loudness_normalization_enabled"
     private const val KEY_CROSSFADE_ENABLED = "config_crossfade_enabled"
     private const val KEY_CROSSFADE_DURATION_MS = "config_crossfade_duration_ms"
-    private const val KEY_AUTOMIX_SHADOW_ENABLED = "config_automix_shadow_enabled"
-    private const val KEY_AUTOMIX_MODEL_ENABLED = "config_automix_model_enabled"
-    private const val KEY_AUTOMIX_IGNORE_GUARDS = "config_automix_ignore_guards"
     private const val KEY_AUTOMIX_INTRO_SKIP_ENABLED = "config_automix_intro_skip_enabled"
+    private const val KEY_AUTOMIX_BIAS = "config_automix_bias"
+    private const val KEY_MIXER_BYPASS = "config_mixer_bypass"
     const val CROSSFADE_MIN_DURATION_MS = 1000
     const val CROSSFADE_MAX_DURATION_MS = 12000
     private const val CROSSFADE_DEFAULT_DURATION_MS = 6000
@@ -123,36 +123,14 @@ object GeneralStorage {
 
     fun isCrossfadeEnabled(): Boolean = kv?.decodeBool(KEY_CROSSFADE_ENABLED, false) ?: false
 
-    /** 只记录模型选择和旧规则的差异，不改变实际播放 */
-    fun isAutoMixShadowEnabled(): Boolean = kv?.decodeBool(KEY_AUTOMIX_SHADOW_ENABLED, false) ?: false
+    /** 终极 opt-out：完全绕过混音器，播放回到原始管线（默认关） */
+    fun isMixerBypassed(): Boolean = kv?.decodeBool(KEY_MIXER_BYPASS, false) ?: false
 
-    fun setAutoMixShadowEnabled(enabled: Boolean) {
+    fun setMixerBypassed(enabled: Boolean) {
         try {
-            safeKv.encode(KEY_AUTOMIX_SHADOW_ENABLED, enabled)
+            safeKv.encode(KEY_MIXER_BYPASS, enabled)
         } catch (e: Exception) {
-            NativeLog.error(LogTags.STORAGE, "storage.automix_shadow.set_failed", error = e)
-        }
-    }
-
-    /** 真正让模型接管过渡方案 */
-    fun isAutoMixModelEnabled(): Boolean = kv?.decodeBool(KEY_AUTOMIX_MODEL_ENABLED, false) ?: false
-
-    fun setAutoMixModelEnabled(enabled: Boolean) {
-        try {
-            safeKv.encode(KEY_AUTOMIX_MODEL_ENABLED, enabled)
-        } catch (e: Exception) {
-            NativeLog.error(LogTags.STORAGE, "storage.automix_model.set_failed", error = e)
-        }
-    }
-
-    /** 实验：关闭过渡规划器的全部音乐性硬护栏（默认关） */
-    fun isAutoMixIgnoreGuardsEnabled(): Boolean = kv?.decodeBool(KEY_AUTOMIX_IGNORE_GUARDS, false) ?: false
-
-    fun setAutoMixIgnoreGuardsEnabled(enabled: Boolean) {
-        try {
-            safeKv.encode(KEY_AUTOMIX_IGNORE_GUARDS, enabled)
-        } catch (e: Exception) {
-            NativeLog.error(LogTags.STORAGE, "storage.automix_ignore_guards.set_failed", error = e)
+            NativeLog.error(LogTags.STORAGE, "storage.mixer_bypass.set_failed", error = e)
         }
     }
 
@@ -166,6 +144,40 @@ object GeneralStorage {
             NativeLog.error(LogTags.STORAGE, "storage.automix_intro_skip.set_failed", error = e)
         }
     }
+
+    /** 各过渡方式的偏好等级（-2..2）的 JSON；只影响模型最终排序，不影响候选是否合法 */
+    fun getAutoMixBiasJson(): String = kv?.decodeString(KEY_AUTOMIX_BIAS, "{}") ?: "{}"
+
+    fun setAutoMixBiasJson(json: String) {
+        val normalized = runCatching {
+            val input = JSONObject(json)
+            val out = JSONObject()
+
+            for (key in input.keys()) {
+                val level = input.optInt(key, 0).coerceIn(-2, 2)
+
+                if (level != 0) out.put(key, level)
+            }
+            out.toString()
+        }.onFailure {
+            NativeLog.warning(LogTags.STORAGE, "storage.automix_bias.invalid", error = it)
+        }.getOrDefault("{}")
+
+        try {
+            safeKv.encode(KEY_AUTOMIX_BIAS, normalized)
+        } catch (e: Exception) {
+            NativeLog.error(LogTags.STORAGE, "storage.automix_bias.set_failed", error = e)
+        }
+    }
+
+    /** 非零偏好：模式名 → 等级（-2..2） */
+    fun getAutoMixBias(): Map<String, Int> = runCatching {
+        val obj = JSONObject(getAutoMixBiasJson())
+
+        obj.keys().asSequence()
+            .associateWith { obj.optInt(it, 0).coerceIn(-2, 2) }
+            .filterValues { it != 0 }
+    }.getOrDefault(emptyMap())
 
     fun setCrossfadeEnabled(enabled: Boolean) {
         try {

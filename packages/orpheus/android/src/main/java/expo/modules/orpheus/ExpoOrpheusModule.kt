@@ -485,10 +485,16 @@ class ExpoOrpheusModule : Module() {
             // 过渡控制器每次判断时读取，写入即生效
             .set { enabled: Boolean -> GeneralStorage.setCrossfadeEnabled(enabled) }
 
-        // 当前这首结尾的过渡：{ phase: idle|planned|armed|mixing|done|skipped, plan?, 包络, 节拍 }
-        AsyncFunction("getTransitionHistory") Coroutine { ->
+        // 过渡历史的一页（从新到旧），limit/offset 分页
+        AsyncFunction("getTransitionHistory") Coroutine { limit: Int, offset: Int ->
             withServiceAndPlayerOnMainThread { service, _ -> service.transitionHistory }
-                .let { history -> withContext(Dispatchers.IO) { history.json() } }
+                .let { history -> withContext(Dispatchers.IO) { history.json(limit, offset) } }
+        }
+
+        // 过渡历史总条数和按 outcome 的条数，调试页筛选计数用
+        AsyncFunction("getTransitionCounts") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.transitionHistory }
+                .let { history -> withContext(Dispatchers.IO) { history.counts() } }
         }
 
         AsyncFunction("clearTransitionHistory") Coroutine { ->
@@ -556,22 +562,10 @@ class ExpoOrpheusModule : Module() {
             .get { GeneralStorage.getCrossfadeDurationMs() }
             .set { durationMs: Int -> GeneralStorage.setCrossfadeDurationMs(durationMs) }
 
-        // 学习型过渡：shadow 只记日志，model 才真正接管
-        Property("autoMixShadowEnabled")
-            .get { GeneralStorage.isAutoMixShadowEnabled() }
-            .set { enabled: Boolean -> GeneralStorage.setAutoMixShadowEnabled(enabled) }
-
-        Property("autoMixModelEnabled")
-            .get { GeneralStorage.isAutoMixModelEnabled() }
-            .set { enabled: Boolean -> GeneralStorage.setAutoMixModelEnabled(enabled) }
-
-        // 实验：关闭过渡规划器的全部音乐性硬护栏，只保留时间轴安全
-        Property("autoMixIgnoreGuards")
-            .get { GeneralStorage.isAutoMixIgnoreGuardsEnabled() }
-            .set { enabled: Boolean ->
-                GeneralStorage.setAutoMixIgnoreGuardsEnabled(enabled)
-                TransitionPlanner.ignoreGuards = enabled
-            }
+        // 各过渡方式的偏好等级（-2..2）的 JSON；只影响模型最终排序
+        Property("autoMixBiasJson")
+            .get { GeneralStorage.getAutoMixBiasJson() }
+            .set { json: String -> GeneralStorage.setAutoMixBiasJson(json) }
 
         // 实验：允许跳过下一首没拍子的前奏，从拍子可信处开始对拍
         Property("autoMixIntroSkipEnabled")
@@ -579,6 +573,16 @@ class ExpoOrpheusModule : Module() {
             .set { enabled: Boolean ->
                 GeneralStorage.setAutoMixIntroSkipEnabled(enabled)
                 TransitionPlanner.allowIntroSkip = enabled
+            }
+
+        // 终极 opt-out：完全绕过混音器，播放回到原始管线
+        Property("mixerBypassed")
+            .get { GeneralStorage.isMixerBypassed() }
+            .set { enabled: Boolean ->
+                GeneralStorage.setMixerBypassed(enabled)
+                mainHandler.post {
+                    OrpheusMusicService.instance?.setMixerBypass(enabled)
+                }
             }
 
         Property("autoplayOnStartEnabled")

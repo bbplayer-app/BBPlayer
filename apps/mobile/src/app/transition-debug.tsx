@@ -4,18 +4,31 @@ import {
 	type FullTrackFeatures,
 	type SoundProfile,
 	type Track,
+	type TransitionHistoryCounts,
 	type TransitionHistoryRecord,
 	type TransitionOutcome,
 } from '@bbplayer/orpheus'
+import { type } from 'arktype'
 import * as Clipboard from 'expo-clipboard'
 import { useFocusEffect, useRouter } from 'expo-router'
 import { useCallback, useMemo, useState } from 'react'
-import { FlatList, Platform, Pressable, StyleSheet, View } from 'react-native'
+import {
+	ActivityIndicator,
+	FlatList,
+	Platform,
+	Pressable,
+	ScrollView,
+	StyleSheet,
+	View,
+} from 'react-native'
 import { useMMKVBoolean } from 'react-native-mmkv'
 import {
 	Appbar,
 	Chip,
 	Divider,
+	Icon,
+	SegmentedButtons,
+	Surface,
 	Switch,
 	Text,
 	useTheme,
@@ -29,10 +42,15 @@ import {
 	skipReasonLabel,
 	TRANSITION_MODE_LABELS,
 } from '@/features/player/utils/transition'
+import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import { MAX_WIDTH } from '@/hooks/ui/useResponsiveLayout'
 import { AUTOMIX_FEEDBACK_ENABLED_KEY } from '@/lib/player/transitionFeedback'
 import { mmkv } from '@/utils/mmkv-instance'
 import toast from '@/utils/toast'
+
+const PAGE_SIZE = 50
+const STATS_WINDOW = 1000
+const PROFILE_LIMIT = 8
 
 const OUTCOME_LABELS: Record<TransitionOutcome, string> = {
 	done: '完成',
@@ -42,9 +60,27 @@ const OUTCOME_LABELS: Record<TransitionOutcome, string> = {
 	interrupted: '接上后打断',
 }
 
+const FILTERS: TransitionOutcome[] = [
+	'done',
+	'skipped',
+	'aborted',
+	'cancelled',
+	'interrupted',
+]
+
+const BIAS_MODES = [
+	{ key: 'BEAT_MIX', label: '对拍' },
+	{ key: 'ECHO_OUT', label: '回声' },
+	{ key: 'HARD_CUT', label: '硬切' },
+	{ key: 'CROSSFADE', label: '交叉淡化' },
+	{ key: 'FADE_THEN_CUT', label: '淡出再切' },
+]
+
+const BIAS_LABELS = ['很少', '较少', '标准', '较多', '很多']
+
 type Filter = 'all' | TransitionOutcome
 
-const PROFILE_LIMIT = 8
+type Tab = 'records' | 'stats' | 'analysis' | 'settings'
 
 const OUTCOME_LABEL_MAP = new Map<string, string>(
 	Object.entries(OUTCOME_LABELS),
@@ -56,6 +92,30 @@ const MODE_LABEL_MAP = new Map<string, string>(
 
 const outcomeLabel = (k: string) => OUTCOME_LABEL_MAP.get(k) ?? k
 const modeLabel = (k: string) => MODE_LABEL_MAP.get(k) ?? k
+
+function parseRecords(json: string): TransitionHistoryRecord[] {
+	// SAFETY: native TransitionHistory.json() 只返回 CrossfadeController.record 写入的记录
+	return JSON.parse(json) as TransitionHistoryRecord[]
+}
+
+const BiasSchema = type({ '[string]': 'number' })
+
+function parseBias(json: string) {
+	try {
+		const parsed = BiasSchema(JSON.parse(json))
+
+		if (parsed instanceof type.errors) return {}
+
+		return Object.fromEntries(
+			Object.entries(parsed).map(([key, level]) => [
+				key,
+				Math.max(-2, Math.min(2, Math.round(level))),
+			]),
+		)
+	} catch {
+		return {}
+	}
+}
 
 /** 计数表：按次数从多到少 */
 function countBy<T>(items: T[], key: (item: T) => string | null | undefined) {
@@ -121,85 +181,12 @@ function trackName(track: TransitionHistoryRecord['from']) {
 	return track.title ?? track.id
 }
 
-function Section({
-	title,
-	children,
-	theme,
-}: {
-	title: string
-	children: React.ReactNode
-	theme: MD3Theme
-}) {
-	return (
-		<View style={styles.section}>
-			<Text
-				variant='titleSmall'
-				style={{ color: theme.colors.primary, marginBottom: 6 }}
-			>
-				{title}
-			</Text>
-			{children}
-		</View>
-	)
-}
+function outcomeColor(outcome: string, theme: MD3Theme) {
+	if (outcome === 'done') return theme.colors.primary
 
-function Row({
-	label,
-	value,
-	theme,
-}: {
-	label: string
-	value: string
-	theme: MD3Theme
-}) {
-	return (
-		<View style={styles.row}>
-			<Text
-				variant='bodyMedium'
-				style={[styles.rowLabel, { color: theme.colors.onSurfaceVariant }]}
-			>
-				{label}
-			</Text>
-			<Text
-				variant='bodyMedium'
-				style={styles.rowValue}
-			>
-				{value}
-			</Text>
-		</View>
-	)
-}
+	if (outcome === 'skipped') return theme.colors.onSurfaceVariant
 
-function CountTable({
-	rows,
-	total,
-	label,
-	theme,
-}: {
-	rows: [string, number][]
-	total: number
-	label?: (key: string) => string
-	theme: MD3Theme
-}) {
-	if (rows.length === 0) {
-		return (
-			<Text
-				variant='bodySmall'
-				style={{ color: theme.colors.onSurfaceVariant }}
-			>
-				无
-			</Text>
-		)
-	}
-
-	return rows.map(([key, n]) => (
-		<Row
-			key={key}
-			label={label ? `${label(key)}（${key}）` : key}
-			value={`${n} 次 · ${pct(n, total)}`}
-			theme={theme}
-		/>
-	))
+	return theme.colors.error
 }
 
 const formatBytes = (n: number) =>
@@ -255,7 +242,300 @@ function fullSummary(f: FullTrackFeatures | null): string {
 	return parts.join(' · ')
 }
 
-function SoundProfileSection({
+function Card({
+	title,
+	subtitle,
+	icon,
+	right,
+	children,
+	theme,
+}: {
+	title: string
+	subtitle?: string
+	icon: string
+	right?: React.ReactNode
+	children: React.ReactNode
+	theme: MD3Theme
+}) {
+	return (
+		<Surface
+			elevation={0}
+			style={[
+				styles.card,
+				{
+					backgroundColor: theme.colors.elevation.level1,
+					borderColor: theme.colors.outlineVariant,
+				},
+			]}
+		>
+			<View style={styles.cardHeader}>
+				<View style={styles.cardHeaderText}>
+					<View style={styles.cardTitleRow}>
+						<Icon
+							source={icon}
+							size={18}
+							color={theme.colors.primary}
+						/>
+						<Text variant='titleSmall'>{title}</Text>
+					</View>
+					{subtitle ? (
+						<Text
+							variant='bodySmall'
+							style={{ color: theme.colors.onSurfaceVariant }}
+						>
+							{subtitle}
+						</Text>
+					) : null}
+				</View>
+				{right}
+			</View>
+			{children}
+		</Surface>
+	)
+}
+
+function Kpi({
+	label,
+	value,
+	hint,
+	theme,
+}: {
+	label: string
+	value: string
+	hint?: string
+	theme: MD3Theme
+}) {
+	return (
+		<View
+			style={[styles.kpi, { backgroundColor: theme.colors.surfaceVariant }]}
+		>
+			<Text
+				variant='headlineSmall'
+				style={styles.num}
+			>
+				{value}
+			</Text>
+			<Text
+				variant='labelMedium'
+				style={{ color: theme.colors.onSurfaceVariant }}
+			>
+				{label}
+			</Text>
+			{hint ? (
+				<Text
+					variant='labelSmall'
+					style={{ color: theme.colors.onSurfaceVariant }}
+				>
+					{hint}
+				</Text>
+			) : null}
+		</View>
+	)
+}
+
+function Metric({
+	label,
+	value,
+	detail,
+	theme,
+}: {
+	label: string
+	value: string
+	detail?: string
+	theme: MD3Theme
+}) {
+	return (
+		<View
+			style={[styles.metric, { backgroundColor: theme.colors.surfaceVariant }]}
+		>
+			<Text
+				variant='labelSmall'
+				style={{ color: theme.colors.onSurfaceVariant }}
+			>
+				{label}
+			</Text>
+			<Text
+				variant='titleMedium'
+				style={styles.num}
+			>
+				{value}
+			</Text>
+			{detail ? (
+				<Text
+					variant='labelSmall'
+					style={{ color: theme.colors.onSurfaceVariant }}
+				>
+					{detail}
+				</Text>
+			) : null}
+		</View>
+	)
+}
+
+function Row({
+	label,
+	value,
+	theme,
+}: {
+	label: string
+	value: string
+	theme: MD3Theme
+}) {
+	return (
+		<View style={styles.row}>
+			<Text
+				variant='bodyMedium'
+				style={[styles.rowLabel, { color: theme.colors.onSurfaceVariant }]}
+			>
+				{label}
+			</Text>
+			<Text
+				variant='bodyMedium'
+				style={styles.rowValue}
+			>
+				{value}
+			</Text>
+		</View>
+	)
+}
+
+function CountRow({
+	label,
+	count,
+	total,
+	color,
+	theme,
+}: {
+	label: string
+	count: number
+	total: number
+	color?: string
+	theme: MD3Theme
+}) {
+	const ratio = total > 0 ? count / total : 0
+
+	return (
+		<View style={styles.countRow}>
+			<View style={styles.countTop}>
+				<Text
+					variant='bodyMedium'
+					numberOfLines={1}
+					style={styles.countLabel}
+				>
+					{label}
+				</Text>
+				<Text
+					variant='labelMedium'
+					style={[styles.num, { color: theme.colors.onSurfaceVariant }]}
+				>
+					{count} · {pct(count, total)}
+				</Text>
+			</View>
+			<View
+				style={[
+					styles.barTrack,
+					{ backgroundColor: theme.colors.surfaceVariant },
+				]}
+			>
+				<View
+					style={[
+						styles.barFill,
+						{
+							width: `${Math.round(ratio * 100)}%`,
+							backgroundColor: color ?? theme.colors.primary,
+						},
+					]}
+				/>
+			</View>
+		</View>
+	)
+}
+
+function SwitchRow({
+	label,
+	description,
+	value,
+	onChange,
+	theme,
+}: {
+	label: string
+	description?: string
+	value: boolean
+	onChange: (value: boolean) => void
+	theme: MD3Theme
+}) {
+	return (
+		<View style={styles.switchRow}>
+			<View style={styles.switchText}>
+				<Text variant='bodyLarge'>{label}</Text>
+				{description ? (
+					<Text
+						variant='bodySmall'
+						style={{ color: theme.colors.onSurfaceVariant }}
+					>
+						{description}
+					</Text>
+				) : null}
+			</View>
+			<Switch
+				value={value}
+				onValueChange={onChange}
+			/>
+		</View>
+	)
+}
+
+function BiasRow({
+	label,
+	level,
+	onChange,
+	theme,
+}: {
+	label: string
+	level: number
+	onChange: (level: number) => void
+	theme: MD3Theme
+}) {
+	return (
+		<View style={styles.biasRow}>
+			<Text variant='bodyMedium'>{label}</Text>
+			<View style={styles.biasLevels}>
+				{BIAS_LABELS.map((text, index) => {
+					const value = index - 2
+					const selected = level === value
+
+					return (
+						<Pressable
+							key={value}
+							onPress={() => onChange(value)}
+							style={[
+								styles.biasPill,
+								{
+									backgroundColor: selected
+										? theme.colors.secondaryContainer
+										: theme.colors.surfaceVariant,
+								},
+							]}
+						>
+							<Text
+								variant='labelSmall'
+								style={{
+									color: selected
+										? theme.colors.onSecondaryContainer
+										: theme.colors.onSurfaceVariant,
+								}}
+							>
+								{text}
+							</Text>
+						</Pressable>
+					)
+				})}
+			</View>
+		</View>
+	)
+}
+
+function SoundProfileCard({
 	track,
 	profile,
 	titles,
@@ -269,8 +549,10 @@ function SoundProfileSection({
 	if (!track || !profile) return null
 
 	return (
-		<Section
+		<Card
 			title={`音色 · ${track.title ?? track.id}`}
+			subtitle='当前播放的歌'
+			icon='music-note'
 			theme={theme}
 		>
 			{profile.styles.length === 0 ? (
@@ -301,11 +583,11 @@ function SoundProfileSection({
 					theme={theme}
 				/>
 			))}
-		</Section>
+		</Card>
 	)
 }
 
-function AnalysisCache({
+function AnalysisCacheCard({
 	stats,
 	theme,
 	onClear,
@@ -317,15 +599,46 @@ function AnalysisCache({
 	if (!stats) return null
 
 	return (
-		<Section
+		<Card
 			title='分析缓存'
+			subtitle={`算法 ${stats.analyzerVersion} · 表结构 ${stats.schemaVersion}`}
+			icon='database'
 			theme={theme}
+			right={
+				<Pressable onPress={onClear}>
+					<Text
+						variant='labelMedium'
+						style={{ color: theme.colors.error }}
+					>
+						清空
+					</Text>
+				</Pressable>
+			}
 		>
-			<Row
-				label='歌数'
-				value={String(stats.tracks)}
-				theme={theme}
-			/>
+			<View style={styles.metricGrid}>
+				<Metric
+					label='歌数'
+					value={String(stats.tracks)}
+					theme={theme}
+				/>
+				<Metric
+					label='文件'
+					value={formatBytes(stats.fileBytes)}
+					theme={theme}
+				/>
+				<Metric
+					label='音色向量'
+					value={String(stats.embeddings)}
+					detail={`${formatBytes(stats.embeddingBytes)} / ${formatBytes(stats.embeddingCapBytes)}`}
+					theme={theme}
+				/>
+				<Metric
+					label='明细'
+					value={formatBytes(stats.detailBytes)}
+					detail={`上限 ${formatBytes(stats.detailCapBytes)}`}
+					theme={theme}
+				/>
+			</View>
 			{Object.entries(stats.segments).map(([kind, seg]) => (
 				<Row
 					key={kind}
@@ -335,47 +648,26 @@ function AnalysisCache({
 				/>
 			))}
 			<Row
-				label='音色向量'
-				value={`${stats.embeddings} 条 · ${formatBytes(stats.embeddingBytes)} / 上限 ${formatBytes(stats.embeddingCapBytes)} · 风格标签 ${stats.tagScores} 条`}
+				label='风格标签'
+				value={`${stats.tagScores} 条`}
 				theme={theme}
 			/>
-			<Row
-				label='明细'
-				value={`${formatBytes(stats.detailBytes)} / 上限 ${formatBytes(stats.detailCapBytes)}`}
-				theme={theme}
-			/>
-			<Row
-				label='文件'
-				value={formatBytes(stats.fileBytes)}
-				theme={theme}
-			/>
-			<Row
-				label='版本'
-				value={`算法 ${stats.analyzerVersion} · 表结构 ${stats.schemaVersion}`}
-				theme={theme}
-			/>
-			<Pressable onPress={onClear}>
-				<Text
-					variant='labelLarge'
-					style={{ color: theme.colors.error, paddingVertical: 8 }}
-				>
-					清空分析缓存
-				</Text>
-			</Pressable>
-		</Section>
+		</Card>
 	)
 }
 
-const statText = (v: ReturnType<typeof stat>, digits = 1, unit = '') =>
+const statDetail = (v: ReturnType<typeof stat>, digits = 1, unit = '') =>
 	v
-		? `均 ${fmt(v.avg, digits, unit)} · 中 ${fmt(v.median, digits, unit)} · 最大 ${fmt(v.max, digits, unit)}（${v.n}）`
-		: '—'
+		? `中 ${fmt(v.median, digits, unit)} · 最大 ${fmt(v.max, digits, unit)} · n=${v.n}`
+		: '无数据'
 
 function Stats({
 	records,
+	totalCount,
 	theme,
 }: {
 	records: TransitionHistoryRecord[]
+	totalCount: number
 	theme: MD3Theme
 }) {
 	const s = useMemo(() => {
@@ -424,62 +716,159 @@ function Stats({
 	}, [records])
 
 	const doneN = s.done.length
+	const windowLabel = `最近 ${s.total} 次${totalCount > s.total ? ` · 共 ${totalCount} 次` : ''}`
 
 	return (
-		<>
-			<Section
-				title={`总览（共 ${s.total} 条）`}
+		<View style={styles.stack}>
+			<Card
+				title='结果'
+				subtitle={windowLabel}
+				icon='chart-donut'
 				theme={theme}
 			>
-				<CountTable
-					rows={s.outcomes}
-					total={s.total}
-					label={(k) => outcomeLabel(k)}
-					theme={theme}
-				/>
-			</Section>
-			<Section
-				title={`过渡方式（完成的 ${doneN} 次）`}
+				{s.outcomes.map(([key, n]) => (
+					<CountRow
+						key={key}
+						label={outcomeLabel(key)}
+						count={n}
+						total={s.total}
+						color={outcomeColor(key, theme)}
+						theme={theme}
+					/>
+				))}
+				<Divider style={styles.divider} />
+				<Text variant='labelLarge'>没做 / 失败原因</Text>
+				{s.skipReasons.length === 0 ? (
+					<Text
+						variant='bodySmall'
+						style={{ color: theme.colors.onSurfaceVariant }}
+					>
+						无
+					</Text>
+				) : (
+					s.skipReasons.map(([key, n]) => {
+						const [outcome, reason] = key.split(':')
+
+						return (
+							<CountRow
+								key={key}
+								label={`${outcomeLabel(outcome)} · ${
+									outcome === 'skipped'
+										? skipReasonLabel(reason)
+										: (reason ?? '?')
+								}`}
+								count={n}
+								total={s.total - doneN}
+								color={outcomeColor(outcome, theme)}
+								theme={theme}
+							/>
+						)
+					})
+				)}
+			</Card>
+			<Card
+				title='过渡方式'
+				subtitle={`完成的 ${doneN} 次`}
+				icon='swap-horizontal'
 				theme={theme}
 			>
-				<CountTable
-					rows={s.modes}
-					total={doneN}
-					label={(k) => modeLabel(k)}
-					theme={theme}
-				/>
+				{s.modes.map(([key, n]) => (
+					<CountRow
+						key={key}
+						label={modeLabel(key)}
+						count={n}
+						total={doneN}
+						theme={theme}
+					/>
+				))}
+				<Divider style={styles.divider} />
+				{s.sources.map(([key, n]) => (
+					<CountRow
+						key={key}
+						label={key === 'analyzed' ? '按分析结果' : '默认时长'}
+						count={n}
+						total={doneN}
+						theme={theme}
+					/>
+				))}
 				<Row
 					label='冲刷'
 					value={`${s.wash} 次 · ${pct(s.wash, doneN)}`}
 					theme={theme}
 				/>
-				<CountTable
-					rows={s.sources}
-					total={doneN}
-					label={(k) => (k === 'analyzed' ? '按分析结果' : '默认时长')}
-					theme={theme}
-				/>
-			</Section>
-			<Section
+				{s.echoSkips.length > 0 ? (
+					<>
+						<Divider style={styles.divider} />
+						<Text variant='labelLarge'>回声收尾没做的原因</Text>
+						{s.echoSkips.map(([key, n]) => (
+							<CountRow
+								key={key}
+								label={echoSkipLabel(key) ?? key}
+								count={n}
+								total={doneN}
+								theme={theme}
+							/>
+						))}
+					</>
+				) : null}
+			</Card>
+			<Card
 				title='对拍'
+				subtitle={`对拍 ${s.beatMix.length} 次`}
+				icon='metronome'
 				theme={theme}
 			>
-				<CountTable
-					rows={s.beatSkips}
-					total={doneN}
-					label={(k) => (k === 'beat_mix' ? '做成了' : (beatSkipLabel(k) ?? k))}
-					theme={theme}
-				/>
-				<Divider style={styles.divider} />
-				<CountTable
-					rows={s.mixBeats}
-					total={s.beatMix.length}
-					theme={theme}
-				/>
-				<CountTable
-					rows={s.halved}
-					total={s.beatMix.length}
-					label={(k) => `按一半速度：${k}`}
+				{s.beatSkips.map(([key, n]) => (
+					<CountRow
+						key={key}
+						label={key === 'beat_mix' ? '做成了' : (beatSkipLabel(key) ?? key)}
+						count={n}
+						total={doneN}
+						theme={theme}
+					/>
+				))}
+				{s.mixBeats.map(([key, n]) => (
+					<CountRow
+						key={key}
+						label={key}
+						count={n}
+						total={s.beatMix.length}
+						theme={theme}
+					/>
+				))}
+				<View style={styles.metricGrid}>
+					<Metric
+						label='速度差'
+						value={fmt(s.tempoDiff?.avg, 2, '%')}
+						detail={statDetail(s.tempoDiff, 2, '%')}
+						theme={theme}
+					/>
+					<Metric
+						label='人声重叠'
+						value={fmt(s.vocalClash?.avg, 2)}
+						detail={statDetail(s.vocalClash, 2)}
+						theme={theme}
+					/>
+					<Metric
+						label='结尾置信'
+						value={fmt(s.tailConf?.avg, 2)}
+						detail={statDetail(s.tailConf, 2)}
+						theme={theme}
+					/>
+					<Metric
+						label='开头置信'
+						value={fmt(s.headConf?.avg, 2)}
+						detail={statDetail(s.headConf, 2)}
+						theme={theme}
+					/>
+				</View>
+				<Row
+					label='按一半速度'
+					value={
+						s.halved.length === 0
+							? '无'
+							: s.halved.map(([key, n]) => `${key} ${n}`).join(' · ')
+					}
 					theme={theme}
 				/>
 				<Row
@@ -487,89 +876,39 @@ function Stats({
 					value={`${s.stretched} 次 · ${pct(s.stretched, s.beatMix.length)}`}
 					theme={theme}
 				/>
-				<Row
-					label='速度差'
-					value={statText(s.tempoDiff, 2, '%')}
-					theme={theme}
-				/>
-				<Row
-					label='人声重叠'
-					value={statText(s.vocalClash, 2)}
-					theme={theme}
-				/>
-				<Row
-					label='结尾节拍置信度'
-					value={statText(s.tailConf, 2)}
-					theme={theme}
-				/>
-				<Row
-					label='开头节拍置信度'
-					value={statText(s.headConf, 2)}
-					theme={theme}
-				/>
-			</Section>
-			<Section
-				title='回声收尾没做的原因'
+			</Card>
+			<Card
+				title='混音质量'
+				subtitle={`完成的 ${doneN} 次`}
+				icon='waveform'
 				theme={theme}
 			>
-				<CountTable
-					rows={s.echoSkips}
-					total={doneN}
-					label={(k) => echoSkipLabel(k) ?? k}
-					theme={theme}
-				/>
-			</Section>
-			<Section
-				title='没做 / 失败的原因'
-				theme={theme}
-			>
-				<CountTable
-					rows={s.skipReasons}
-					total={s.total - doneN}
-					label={(k) => {
-						const [outcome, reason] = k.split(':')
-
-						return `${outcomeLabel(outcome)} · ${
-							outcome === 'skipped' ? skipReasonLabel(reason) : reason
-						}`
-					}}
-					theme={theme}
-				/>
-			</Section>
-			<Section
-				title='分析状态'
-				theme={theme}
-			>
-				<CountTable
-					rows={s.analysis}
-					total={s.total}
-					theme={theme}
-				/>
-			</Section>
-			<Section
-				title='混音质量（完成的）'
-				theme={theme}
-			>
-				<Row
-					label='对齐误差'
-					value={statText(s.align, 3)}
-					theme={theme}
-				/>
-				<Row
-					label='下一首晚到'
-					value={statText(s.late, 0, 'ms')}
-					theme={theme}
-				/>
-				<Row
-					label='峰值'
-					value={statText(s.peak, 1, 'dB')}
-					theme={theme}
-				/>
-				<Row
-					label='限幅时长'
-					value={statText(s.limited, 0, 'ms')}
-					theme={theme}
-				/>
+				<View style={styles.metricGrid}>
+					<Metric
+						label='对齐误差'
+						value={fmt(s.align?.avg, 3)}
+						detail={statDetail(s.align, 3)}
+						theme={theme}
+					/>
+					<Metric
+						label='下一首晚到'
+						value={fmt(s.late?.avg, 0, 'ms')}
+						detail={statDetail(s.late, 0, 'ms')}
+						theme={theme}
+					/>
+					<Metric
+						label='峰值'
+						value={fmt(s.peak?.avg, 1, 'dB')}
+						detail={statDetail(s.peak, 1, 'dB')}
+						theme={theme}
+					/>
+					<Metric
+						label='限幅时长'
+						value={fmt(s.limited?.avg, 0, 'ms')}
+						detail={statDetail(s.limited, 0, 'ms')}
+						theme={theme}
+					/>
+				</View>
 				<Row
 					label='有断流'
 					value={`${s.gaps} 次 · ${pct(s.gaps, doneN)}`}
@@ -585,8 +924,24 @@ function Stats({
 					value={`${s.clipped} 次 · ${pct(s.clipped, doneN)}`}
 					theme={theme}
 				/>
-			</Section>
-		</>
+			</Card>
+			<Card
+				title='分析状态'
+				subtitle={`全部 ${s.total} 次`}
+				icon='database-check'
+				theme={theme}
+			>
+				{s.analysis.map(([key, n]) => (
+					<CountRow
+						key={key}
+						label={key}
+						count={n}
+						total={s.total}
+						theme={theme}
+					/>
+				))}
+			</Card>
+		</View>
 	)
 }
 
@@ -704,20 +1059,30 @@ function RecordDetail({
 	if (record.automix) {
 		const a = record.automix
 
+		const bias = Object.entries(a.bias ?? {})
+			.map(
+				([mode, offset]) =>
+					`${modeLabel(mode.toLowerCase())} ${offset > 0 ? '+' : ''}${offset.toFixed(1)}`,
+			)
+			.join(' · ')
+
 		rows.push(
 			[
-				'AutoMix',
-				`旧 ${modeLabel(a.legacyMode.toLowerCase())} ${fmt(a.legacyCutMs / 1000, 2, 's')}（${fmt(a.legacyScore, 2)}）→ 模型 ${modeLabel(a.modelMode.toLowerCase())} ${fmt(a.modelCutMs / 1000, 2, 's')}（${fmt(a.modelScore, 2)}）`,
+				'模型',
+				`${modeLabel(a.modelMode.toLowerCase())} ${fmt(a.modelCutMs / 1000, 2, 's')} · 分 ${fmt(a.modelScore, 2)} → ${fmt(a.biasedScore, 2)}${a.usedModel === false ? ' · 未采用（回退）' : ''}`,
 			],
+			['偏置', bias || '无'],
 			[
-				'AutoMix 输入',
-				`候选 ${a.candidates} · 整曲向量 A${a.tailProfile ? '✓' : '✗'} B${a.headProfile ? '✓' : '✗'}`,
+				'候选',
+				`${a.candidates} 个 · 整曲向量 A${a.tailProfile ? '✓' : '✗'} B${a.headProfile ? '✓' : '✗'}`,
 			],
 		)
 	}
 
 	return (
-		<View style={styles.detail}>
+		<View
+			style={[styles.detail, { borderTopColor: theme.colors.outlineVariant }]}
+		>
 			{rows.map(([label, value]) => (
 				<Row
 					key={label}
@@ -740,17 +1105,13 @@ function RecordItem({
 	const [open, setOpen] = useState(false)
 	const p = record.plan
 
-	const outcomeColor =
-		record.outcome === 'done'
-			? theme.colors.primary
-			: record.outcome === 'skipped'
-				? theme.colors.onSurfaceVariant
-				: theme.colors.error
-
 	const summary =
 		record.outcome === 'done' && p
 			? `${TRANSITION_MODE_LABELS[p.mode] ?? p.mode}${p.mode === 'beat_mix' && p.mixBeats ? ` ${p.mixBeats}拍` : ''}${p.wash ? ' · 冲刷' : ''}${p.beatSkip ? ` · ${beatSkipLabel(p.beatSkip)}` : ''}`
 			: `${OUTCOME_LABELS[record.outcome]}${record.reason ? ` · ${reasonLabel(record)}` : ''}`
+
+	const from = `${trackName(record.from)}${record.from?.artist ? ` · ${record.from.artist}` : ''}`
+	const to = `${trackName(record.to)}${record.to?.artist ? ` · ${record.to.artist}` : ''}`
 
 	return (
 		<Pressable
@@ -759,63 +1120,103 @@ function RecordItem({
 				void Clipboard.setStringAsync(JSON.stringify(record, null, 2))
 				toast.success('已复制这条记录')
 			}}
-			style={styles.item}
+			android_ripple={{ color: theme.colors.surfaceVariant }}
+			style={styles.recordPressable}
 		>
-			<View style={styles.itemHeader}>
+			<Surface
+				elevation={0}
+				style={[
+					styles.recordCard,
+					{
+						backgroundColor: theme.colors.elevation.level1,
+						borderColor: theme.colors.outlineVariant,
+					},
+				]}
+			>
+				<View style={styles.recordHeader}>
+					<View
+						style={[
+							styles.dot,
+							{ backgroundColor: outcomeColor(record.outcome, theme) },
+						]}
+					/>
+					<Text
+						variant='titleSmall'
+						numberOfLines={1}
+						style={styles.recordTitle}
+					>
+						{summary}
+					</Text>
+					<Text
+						variant='labelSmall'
+						style={[styles.num, { color: theme.colors.onSurfaceVariant }]}
+					>
+						{formatTime(record.at)}
+					</Text>
+					<Icon
+						source={open ? 'chevron-up' : 'chevron-down'}
+						size={18}
+						color={theme.colors.onSurfaceVariant}
+					/>
+				</View>
 				<Text
-					variant='labelMedium'
-					style={{ color: outcomeColor }}
-				>
-					{summary}
-				</Text>
-				<Text
-					variant='labelSmall'
+					variant='bodySmall'
+					numberOfLines={1}
 					style={{ color: theme.colors.onSurfaceVariant }}
 				>
-					{formatTime(record.at)}
+					{from} → {to}
 				</Text>
-			</View>
-			<Text
-				variant='bodyMedium'
-				numberOfLines={open ? undefined : 1}
-			>
-				{trackName(record.from)} → {trackName(record.to)}
-			</Text>
-			{open ? (
-				<RecordDetail
-					record={record}
-					theme={theme}
-				/>
-			) : null}
+				{open ? (
+					<RecordDetail
+						record={record}
+						theme={theme}
+					/>
+				) : null}
+			</Surface>
 		</Pressable>
 	)
+}
+
+async function copyRecentTransitions() {
+	try {
+		const json = await Orpheus.getTransitionHistory(STATS_WINDOW, 0)
+		const all = parseRecords(json)
+
+		await Clipboard.setStringAsync(JSON.stringify(all.toReversed()))
+		toast.success(`已复制最近 ${all.length} 条`)
+	} catch (error) {
+		toast.error('复制失败', { description: String(error) })
+	}
 }
 
 export default function TransitionDebugScreen() {
 	const theme = useTheme()
 	const router = useRouter()
 	const insets = useSafeAreaInsets()
+	const haveTrack = useCurrentTrack()
+	const [tab, setTab] = useState<Tab>('records')
 	const [records, setRecords] = useState<TransitionHistoryRecord[]>([])
+
+	const [statsRecords, setStatsRecords] = useState<TransitionHistoryRecord[]>(
+		[],
+	)
+
+	const [counts, setCounts] = useState<TransitionHistoryCounts | null>(null)
 	const [filter, setFilter] = useState<Filter>('all')
-	const [showStats, setShowStats] = useState(true)
 	const [cache, setCache] = useState<AnalysisStats | null>(null)
 	const [track, setTrack] = useState<Track | null>(null)
 	const [profile, setProfile] = useState<SoundProfile | null>(null)
-
-	const [autoMixShadow, setAutoMixShadow] = useState(
-		() => Platform.OS === 'android' && Orpheus.autoMixShadowEnabled,
-	)
-
-	const [autoMixModel, setAutoMixModel] = useState(
-		() => Platform.OS === 'android' && Orpheus.autoMixModelEnabled,
-	)
-
-	const [autoMixIgnoreGuards, setAutoMixIgnoreGuards] = useState(
-		() => Platform.OS === 'android' && Orpheus.autoMixIgnoreGuards,
-	)
+	const [loading, setLoading] = useState(true)
+	const [refreshing, setRefreshing] = useState(false)
+	const [loadingMore, setLoadingMore] = useState(false)
+	const [hasMore, setHasMore] = useState(true)
 
 	const [autoMixIntroSkip, setAutoMixIntroSkip] = useState(
 		() => Platform.OS === 'android' && Orpheus.autoMixIntroSkipEnabled,
+	)
+
+	const [bias, setBias] = useState<Record<string, number>>(() =>
+		Platform.OS === 'android' ? parseBias(Orpheus.autoMixBiasJson) : {},
 	)
 
 	const [feedbackEnabled, setFeedbackEnabled] = useMMKVBoolean(
@@ -823,7 +1224,52 @@ export default function TransitionDebugScreen() {
 		mmkv,
 	)
 
-	const load = useCallback(async () => {
+	const setBiasLevel = (mode: string, level: number) => {
+		const next = { ...bias }
+
+		if (level === 0) delete next[mode]
+		else next[mode] = level
+
+		setBias(next)
+		Orpheus.autoMixBiasJson = JSON.stringify(next)
+	}
+
+	const resetBias = () => {
+		setBias({})
+		Orpheus.autoMixBiasJson = '{}'
+	}
+
+	const load = useCallback(async (showSpinner = true) => {
+		if (Platform.OS !== 'android') {
+			setLoading(false)
+
+			return
+		}
+
+		if (showSpinner) setLoading(true)
+
+		try {
+			const [pageJson, statsJson, nextCounts] = await Promise.all([
+				Orpheus.getTransitionHistory(PAGE_SIZE, 0),
+				Orpheus.getTransitionHistory(STATS_WINDOW, 0),
+				Orpheus.getTransitionCounts(),
+			])
+
+			const first = parseRecords(pageJson)
+
+			setRecords(first)
+			setStatsRecords(parseRecords(statsJson))
+			setCounts(nextCounts)
+			setHasMore(first.length === PAGE_SIZE)
+		} catch (error) {
+			toast.error('读取过渡历史失败', { description: String(error) })
+		} finally {
+			setLoading(false)
+			setRefreshing(false)
+		}
+	}, [])
+
+	const loadCache = useCallback(async () => {
 		if (Platform.OS !== 'android') return
 
 		try {
@@ -831,9 +1277,14 @@ export default function TransitionDebugScreen() {
 		} catch (error) {
 			toast.error('读取分析缓存失败', { description: String(error) })
 		}
+	}, [])
+
+	const loadProfile = useCallback(async () => {
+		if (Platform.OS !== 'android') return
 
 		try {
 			const current = await Orpheus.getCurrentTrack()
+
 			setTrack(current)
 			setProfile(
 				current
@@ -843,26 +1294,48 @@ export default function TransitionDebugScreen() {
 		} catch (error) {
 			toast.error('读取音色失败', { description: String(error) })
 		}
-
-		try {
-			const json = await Orpheus.getTransitionHistory()
-			// SAFETY: native TransitionHistory.json() 只写出 CrossfadeController.record 产生的记录数组，结构与 TransitionHistoryRecord 一致
-			const parsed = JSON.parse(json) as TransitionHistoryRecord[]
-			setRecords(parsed.toReversed())
-		} catch (error) {
-			toast.error('读取过渡历史失败', { description: String(error) })
-		}
 	}, [])
 
 	useFocusEffect(
 		useCallback(() => {
 			void load()
-		}, [load]),
+			void loadCache()
+			void loadProfile()
+		}, [load, loadCache, loadProfile]),
 	)
+
+	const refresh = () => {
+		setRefreshing(true)
+		void load(false)
+		void loadCache()
+		void loadProfile()
+	}
+
+	const loadMore = useCallback(async () => {
+		if (loadingMore || !hasMore) return
+
+		setLoadingMore(true)
+
+		try {
+			const json = await Orpheus.getTransitionHistory(PAGE_SIZE, records.length)
+
+			const next = parseRecords(json)
+
+			setRecords((prev) => [...prev, ...next])
+			setHasMore(next.length === PAGE_SIZE)
+		} catch (error) {
+			toast.error('加载更多失败', { description: String(error) })
+		} finally {
+			setLoadingMore(false)
+		}
+	}, [hasMore, loadingMore, records.length])
 
 	const clear = async () => {
 		await Orpheus.clearTransitionHistory()
 		setRecords([])
+		setStatsRecords([])
+		setCounts({ total: 0, outcomes: {} })
+		setHasMore(false)
 		toast.success('已清空')
 	}
 
@@ -872,22 +1345,17 @@ export default function TransitionDebugScreen() {
 		toast.success('已清空分析缓存')
 	}
 
-	const copyAll = () => {
-		void Clipboard.setStringAsync(JSON.stringify(records.toReversed()))
-		toast.success(`已复制 ${records.length} 条记录`)
-	}
-
 	const filtered = useMemo(
 		() =>
 			filter === 'all' ? records : records.filter((r) => r.outcome === filter),
-		[records, filter],
+		[filter, records],
 	)
 
 	// 相似歌只有 id：用过渡历史里见过的歌名
 	const titles = useMemo(() => {
 		const map = new Map<string, string>()
 
-		for (const r of records) {
+		for (const r of statsRecords) {
 			for (const t of [r.from, r.to]) {
 				if (t?.title)
 					map.set(t.id, t.artist ? `${t.title} - ${t.artist}` : t.title)
@@ -895,176 +1363,293 @@ export default function TransitionDebugScreen() {
 		}
 
 		return map
-	}, [records])
+	}, [statsRecords])
 
-	const filters: Filter[] = [
-		'all',
-		'done',
-		'skipped',
-		'aborted',
-		'cancelled',
-		'interrupted',
-	]
+	const kpi = useMemo(() => {
+		const done = statsRecords.filter((r) => r.outcome === 'done')
+		const beatMix = done.filter((r) => r.plan?.mode === 'beat_mix')
+		const align = stat(done.map((r) => r.mixer?.alignError))
+		const gaps = done.filter((r) => (r.mixer?.inGaps ?? 0) > 0).length
+
+		return {
+			total: counts?.total ?? statsRecords.length,
+			window: statsRecords.length,
+			done: done.length,
+			beats: beatMix.length,
+			align: align?.avg ?? null,
+			gaps,
+		}
+	}, [counts?.total, statsRecords])
+
+	const onTabChange = (value: string) => {
+		if (
+			value === 'records' ||
+			value === 'stats' ||
+			value === 'analysis' ||
+			value === 'settings'
+		)
+			setTab(value)
+	}
 
 	return (
-		<View
-			style={[styles.container, { backgroundColor: theme.colors.background }]}
-		>
+		<View style={styles.container}>
 			<Appbar.Header elevated={false}>
 				<Appbar.BackAction onPress={() => router.back()} />
 				<Appbar.Content title='过渡调试' />
 				<Appbar.Action
 					icon='refresh'
-					onPress={() => void load()}
+					onPress={refresh}
 				/>
 				<Appbar.Action
 					icon='content-copy'
-					onPress={copyAll}
+					onPress={() => void copyRecentTransitions()}
 				/>
 				<Appbar.Action
 					icon='delete-outline'
 					onPress={() => void clear()}
 				/>
 			</Appbar.Header>
-			<FlatList
-				data={filtered}
-				keyExtractor={(item, index) => `${item.at}-${index}`}
-				contentContainerStyle={[
-					styles.content,
-					{ paddingBottom: insets.bottom + 40 },
+			<SegmentedButtons
+				density='small'
+				value={tab}
+				onValueChange={onTabChange}
+				buttons={[
+					{ value: 'records', label: '记录' },
+					{ value: 'stats', label: '统计' },
+					{ value: 'analysis', label: '分析' },
+					{ value: 'settings', label: '设置' },
 				]}
-				ListHeaderComponent={
-					<>
-						<Pressable onPress={() => setShowStats((v) => !v)}>
-							<Text
-								variant='labelLarge'
-								style={{ color: theme.colors.primary, paddingVertical: 8 }}
+				style={styles.tabBar}
+			/>
+			{tab === 'records' ? (
+				<FlatList
+					data={filtered}
+					keyExtractor={(item, index) =>
+						`${item.at}-${item.from?.id ?? ''}-${item.to?.id ?? ''}-${index}`
+					}
+					contentContainerStyle={[
+						styles.listContent,
+						{ paddingBottom: insets.bottom + (haveTrack ? 90 : 24) },
+					]}
+					refreshing={refreshing}
+					onRefresh={refresh}
+					onEndReached={() => void loadMore()}
+					onEndReachedThreshold={0.4}
+					ListHeaderComponent={
+						<>
+							<View style={styles.kpiGrid}>
+								<Kpi
+									label='过渡总数'
+									value={String(kpi.total)}
+									hint={
+										kpi.total > kpi.window
+											? `统计最近 ${kpi.window} 次`
+											: undefined
+									}
+									theme={theme}
+								/>
+								<Kpi
+									label='完成率'
+									value={pct(kpi.done, kpi.window)}
+									hint={`${kpi.done} / ${kpi.window}`}
+									theme={theme}
+								/>
+								<Kpi
+									label='对拍率'
+									value={pct(kpi.beats, kpi.done)}
+									hint={`${kpi.beats} / ${kpi.done}`}
+									theme={theme}
+								/>
+								<Kpi
+									label='平均对齐'
+									value={fmt(kpi.align, 1)}
+									hint={kpi.align == null ? '无数据' : '越小越好'}
+									theme={theme}
+								/>
+							</View>
+							<ScrollView
+								horizontal
+								showsHorizontalScrollIndicator={false}
+								contentContainerStyle={styles.filters}
 							>
-								{showStats ? '收起统计' : '展开统计'}
-							</Text>
-						</Pressable>
-						{showStats ? (
-							<>
-								<SoundProfileSection
-									track={track}
-									profile={profile}
-									titles={titles}
-									theme={theme}
-								/>
-								<AnalysisCache
-									stats={cache}
-									theme={theme}
-									onClear={() => void clearCache()}
-								/>
-								<Section
-									title='AutoMix 模型'
-									theme={theme}
-								>
-									<View style={styles.row}>
-										<Text style={styles.rowLabel}>Shadow（只记录）</Text>
-										<Switch
-											value={autoMixShadow}
-											onValueChange={(value) => {
-												Orpheus.autoMixShadowEnabled = value
-												setAutoMixShadow(value)
-											}}
-										/>
-									</View>
-									<View style={styles.row}>
-										<Text style={styles.rowLabel}>模型接管</Text>
-										<Switch
-											value={autoMixModel}
-											onValueChange={(value) => {
-												Orpheus.autoMixModelEnabled = value
-												setAutoMixModel(value)
-											}}
-										/>
-									</View>
-									<View style={styles.row}>
-										<Text style={styles.rowLabel}>关闭全部硬护栏（实验）</Text>
-										<Switch
-											value={autoMixIgnoreGuards}
-											onValueChange={(value) => {
-												Orpheus.autoMixIgnoreGuards = value
-												setAutoMixIgnoreGuards(value)
-											}}
-										/>
-									</View>
-									<View style={styles.row}>
-										<Text style={styles.rowLabel}>跳过无拍前奏（实验）</Text>
-										<Switch
-											value={autoMixIntroSkip}
-											onValueChange={(value) => {
-												Orpheus.autoMixIntroSkipEnabled = value
-												setAutoMixIntroSkip(value)
-											}}
-										/>
-									</View>
-									<View style={styles.row}>
-										<Text style={styles.rowLabel}>过渡后评价</Text>
-										<Switch
-											value={feedbackEnabled ?? false}
-											onValueChange={setFeedbackEnabled}
-										/>
-									</View>
-									<Text
-										variant='bodySmall'
-										style={{ opacity: 0.7, paddingTop: 4 }}
-									>
-										Shadow 只写入过渡历史和 logcat；模型接管会直接改播放方案。
-										关闭硬护栏会放开节拍置信度、速度差、拍号、变速上限等限制；
-										跳过无拍前奏会让下一首从拍子可信处开始。两项都只用于实验。
-										过渡后评价会在每次过渡完成后弹出一张卡片，选择只写入
-										automix-feedback.jsonl，不影响播放。
-									</Text>
-								</Section>
-								<Stats
-									records={records}
-									theme={theme}
-								/>
-							</>
-						) : null}
-						<View style={styles.filters}>
-							{filters.map((f) => (
 								<Chip
-									key={f}
 									compact
-									selected={filter === f}
-									onPress={() => setFilter(f)}
+									selected={filter === 'all'}
+									onPress={() => setFilter('all')}
 								>
-									{f === 'all'
-										? `全部 ${records.length}`
-										: `${OUTCOME_LABELS[f]} ${records.filter((r) => r.outcome === f).length}`}
+									{`全部 ${kpi.total}`}
 								</Chip>
-							))}
-						</View>
-						<Text
-							variant='bodySmall'
-							style={{ color: theme.colors.onSurfaceVariant, marginBottom: 4 }}
-						>
-							点按展开详情，长按复制这条记录的 JSON
-						</Text>
-					</>
-				}
-				ItemSeparatorComponent={Divider}
-				ListEmptyComponent={
-					<Text
-						variant='bodyMedium'
-						style={{
-							color: theme.colors.onSurfaceVariant,
-							paddingVertical: 24,
-						}}
-					>
-						{Platform.OS === 'android' ? '还没有过渡记录' : '仅 Android 支持'}
-					</Text>
-				}
-				renderItem={({ item }) => (
-					<RecordItem
-						record={item}
+								{FILTERS.map((f) => (
+									<Chip
+										key={f}
+										compact
+										selected={filter === f}
+										onPress={() => setFilter(f)}
+									>
+										{`${OUTCOME_LABELS[f]} ${counts?.outcomes[f] ?? 0}`}
+									</Chip>
+								))}
+							</ScrollView>
+							<Text
+								variant='bodySmall'
+								style={[styles.hint, { color: theme.colors.onSurfaceVariant }]}
+							>
+								点按展开详情，长按复制单条，下拉刷新
+							</Text>
+						</>
+					}
+					ListEmptyComponent={
+						loading ? (
+							<ActivityIndicator style={styles.empty} />
+						) : (
+							<Text
+								variant='bodyMedium'
+								style={[styles.empty, { color: theme.colors.onSurfaceVariant }]}
+							>
+								{Platform.OS === 'android'
+									? '还没有过渡记录'
+									: '仅 Android 支持'}
+							</Text>
+						)
+					}
+					ListFooterComponent={
+						loadingMore ? (
+							<ActivityIndicator style={styles.footer} />
+						) : !hasMore && records.length > 0 ? (
+							<Text
+								variant='bodySmall'
+								style={[
+									styles.footerText,
+									{ color: theme.colors.onSurfaceVariant },
+								]}
+							>
+								已经到底了
+							</Text>
+						) : undefined
+					}
+					renderItem={({ item }) => (
+						<RecordItem
+							record={item}
+							theme={theme}
+						/>
+					)}
+				/>
+			) : null}
+			{tab === 'stats' ? (
+				<ScrollView
+					contentContainerStyle={[
+						styles.scroll,
+						{ paddingBottom: insets.bottom + (haveTrack ? 90 : 24) },
+					]}
+				>
+					<Stats
+						records={statsRecords}
+						totalCount={kpi.total}
 						theme={theme}
 					/>
-				)}
-			/>
+				</ScrollView>
+			) : null}
+			{tab === 'analysis' ? (
+				<ScrollView
+					contentContainerStyle={[
+						styles.scroll,
+						{ paddingBottom: insets.bottom + (haveTrack ? 90 : 24) },
+					]}
+				>
+					<SoundProfileCard
+						track={track}
+						profile={profile}
+						titles={titles}
+						theme={theme}
+					/>
+					<AnalysisCacheCard
+						stats={cache}
+						theme={theme}
+						onClear={() => void clearCache()}
+					/>
+				</ScrollView>
+			) : null}
+			{tab === 'settings' ? (
+				<ScrollView
+					contentContainerStyle={[
+						styles.scroll,
+						{ paddingBottom: insets.bottom + (haveTrack ? 90 : 24) },
+					]}
+				>
+					<Card
+						title='过渡'
+						subtitle='模型已接管；加载失败时回退固定交叉淡化'
+						icon='tune-variant'
+						theme={theme}
+					>
+						<SwitchRow
+							label='跳过无拍前奏'
+							description='让下一首从拍子可信处开始'
+							value={autoMixIntroSkip}
+							onChange={(value) => {
+								Orpheus.autoMixIntroSkipEnabled = value
+								setAutoMixIntroSkip(value)
+							}}
+							theme={theme}
+						/>
+					</Card>
+					<Card
+						title='过渡方式偏好'
+						subtitle='只影响模型在合法候选里的排序，不会绕过硬护栏'
+						icon='tune'
+						theme={theme}
+						right={
+							<Pressable onPress={resetBias}>
+								<Text
+									variant='labelMedium'
+									style={{ color: theme.colors.primary }}
+								>
+									恢复默认
+								</Text>
+							</Pressable>
+						}
+					>
+						{BIAS_MODES.map((mode) => (
+							<BiasRow
+								key={mode.key}
+								label={mode.label}
+								level={bias[mode.key] ?? 0}
+								onChange={(level) => setBiasLevel(mode.key, level)}
+								theme={theme}
+							/>
+						))}
+						<Text
+							variant='bodySmall'
+							style={{ color: theme.colors.onSurfaceVariant }}
+						>
+							调高只代表更愿意选它，不代表一定选；候选被过滤时仍然不会出现。
+						</Text>
+					</Card>
+					<Card
+						title='过渡后评价'
+						subtitle='每次过渡完成后弹一张卡片'
+						icon='comment-quote-outline'
+						theme={theme}
+					>
+						<SwitchRow
+							label='启用评价'
+							description='选择只写入 automix-feedback.jsonl，不影响播放'
+							value={feedbackEnabled ?? false}
+							onChange={setFeedbackEnabled}
+							theme={theme}
+						/>
+					</Card>
+					<Text
+						variant='bodySmall'
+						style={[
+							styles.settingsNote,
+							{ color: theme.colors.onSurfaceVariant },
+						]}
+					>
+						模型不可用、维度不符或切点来不及准备时，会回退到普通交叉淡化。
+					</Text>
+				</ScrollView>
+			) : null}
 		</View>
 	)
 }
@@ -1073,14 +1658,76 @@ const styles = StyleSheet.create({
 	container: {
 		flex: 1,
 	},
-	content: {
+	tabBar: {
+		marginHorizontal: 16,
+		marginBottom: 8,
+	},
+	scroll: {
+		paddingHorizontal: 16,
+		paddingTop: 4,
+		width: '100%',
+		maxWidth: MAX_WIDTH.content,
+		alignSelf: 'center',
+		gap: 12,
+	},
+	listContent: {
 		paddingHorizontal: 16,
 		width: '100%',
 		maxWidth: MAX_WIDTH.content,
 		alignSelf: 'center',
 	},
-	section: {
+	stack: {
+		gap: 12,
+	},
+	card: {
+		borderRadius: 18,
+		borderWidth: StyleSheet.hairlineWidth,
+		padding: 14,
+		gap: 10,
+	},
+	cardHeader: {
+		flexDirection: 'row',
+		alignItems: 'flex-start',
+		gap: 8,
+	},
+	cardHeaderText: {
+		flex: 1,
+		gap: 2,
+	},
+	cardTitleRow: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 6,
+	},
+	kpiGrid: {
+		flexDirection: 'row',
+		flexWrap: 'wrap',
+		gap: 8,
+		paddingTop: 4,
+	},
+	kpi: {
+		flexBasis: '47%',
+		flexGrow: 1,
+		borderRadius: 16,
+		paddingHorizontal: 12,
 		paddingVertical: 10,
+		gap: 1,
+	},
+	metricGrid: {
+		flexDirection: 'row',
+		flexWrap: 'wrap',
+		gap: 8,
+	},
+	metric: {
+		flexBasis: '47%',
+		flexGrow: 1,
+		borderRadius: 14,
+		paddingHorizontal: 10,
+		paddingVertical: 8,
+		gap: 1,
+	},
+	num: {
+		fontVariant: ['tabular-nums'],
 	},
 	row: {
 		flexDirection: 'row',
@@ -1096,25 +1743,105 @@ const styles = StyleSheet.create({
 		textAlign: 'right',
 		fontVariant: ['tabular-nums'],
 	},
+	countRow: {
+		gap: 5,
+		paddingVertical: 3,
+	},
+	countTop: {
+		flexDirection: 'row',
+		justifyContent: 'space-between',
+		gap: 8,
+	},
+	countLabel: {
+		flex: 1,
+	},
+	barTrack: {
+		height: 4,
+		borderRadius: 2,
+		overflow: 'hidden',
+	},
+	barFill: {
+		height: 4,
+		borderRadius: 2,
+	},
 	divider: {
-		marginVertical: 6,
+		marginVertical: 2,
+	},
+	switchRow: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 12,
+		paddingVertical: 6,
+	},
+	switchText: {
+		flex: 1,
+		gap: 2,
+	},
+	biasRow: {
+		gap: 6,
+		paddingVertical: 4,
+	},
+	biasLevels: {
+		flexDirection: 'row',
+		gap: 4,
+	},
+	biasPill: {
+		flex: 1,
+		alignItems: 'center',
+		borderRadius: 8,
+		paddingVertical: 6,
 	},
 	filters: {
 		flexDirection: 'row',
-		flexWrap: 'wrap',
 		gap: 6,
 		paddingVertical: 10,
 	},
-	item: {
-		paddingVertical: 10,
-		gap: 2,
+	hint: {
+		paddingBottom: 8,
 	},
-	itemHeader: {
+	recordPressable: {
+		borderRadius: 16,
+		overflow: 'hidden',
+		marginBottom: 8,
+	},
+	recordCard: {
+		borderRadius: 16,
+		borderWidth: StyleSheet.hairlineWidth,
+		paddingHorizontal: 12,
+		paddingVertical: 10,
+		gap: 4,
+	},
+	recordHeader: {
 		flexDirection: 'row',
-		justifyContent: 'space-between',
 		alignItems: 'center',
+		gap: 8,
+	},
+	recordTitle: {
+		flex: 1,
+	},
+	dot: {
+		width: 8,
+		height: 8,
+		borderRadius: 4,
 	},
 	detail: {
-		marginTop: 6,
+		marginTop: 8,
+		paddingTop: 8,
+		borderTopWidth: StyleSheet.hairlineWidth,
+		gap: 2,
+	},
+	empty: {
+		paddingVertical: 32,
+		textAlign: 'center',
+	},
+	footer: {
+		paddingVertical: 16,
+	},
+	footerText: {
+		paddingVertical: 16,
+		textAlign: 'center',
+	},
+	settingsNote: {
+		paddingHorizontal: 4,
 	},
 })

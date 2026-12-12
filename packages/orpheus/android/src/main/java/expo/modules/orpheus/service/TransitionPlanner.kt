@@ -48,15 +48,6 @@ object TransitionPlanner {
     var echoWhenHeadUnclear = false
 
     /**
-     * 实验开关：关闭全部音乐性硬护栏（节拍置信度、速度差、拍号、变速上限、拍网格有效区、漂移、最短交接、
-     * 回声的人声/淡出检查）。只保留时间轴安全：切点必须在歌内、必须有分析出的结尾。
-     *
-     * 用来观察模型在“候选池不受旧规则约束”时的选择，不代表这些方案能听。默认关。
-     */
-    @Volatile
-    var ignoreGuards = false
-
-    /**
      * [ECHO_OUT]：速度差太大或拍号对不上、没法对拍时，上一首在小节第一拍停下，最后一拍的回声按它的速度
      * 一下下衰减，下一首在停下的那一刻进来。回声替两首之间的节奏差“过桥”，比平淡的音量交叉有设计感
      */
@@ -250,8 +241,8 @@ object TransitionPlanner {
         headVocal: VocalCurve? = null,
     ): Plan {
         if (plan.source != "analyzed") return plan
-        val tailClear = tailBeats != null && (ignoreGuards || tailBeats.confidence >= MIN_BEAT_CONFIDENCE)
-        val headClear = nextBeats != null && (ignoreGuards || nextBeats.confidence >= MIN_BEAT_CONFIDENCE)
+        val tailClear = tailBeats != null && tailBeats.confidence >= MIN_BEAT_CONFIDENCE
+        val headClear = nextBeats != null && nextBeats.confidence >= MIN_BEAT_CONFIDENCE
         if (tailClear && !headClear && echoWhenHeadUnclear) {
             val reason = if (nextBeats == null) "no_beats" else "low_confidence"
             val doubled = suspectDoubled(tailBeats!!)
@@ -291,7 +282,7 @@ object TransitionPlanner {
         val tailBar = tail.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats
         val headBar = next.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats
         // 3 拍和 6 拍一组算同一类（6 拍里正好两个 3 拍小节），只有真不一样才算打架
-        val meterClash = !ignoreGuards &&
+        val meterClash =
             tailBar != null && headBar != null && maxOf(tailBar, headBar) % minOf(tailBar, headBar) != 0
         val bar = if (tailBar != null && headBar != null) maxOf(tailBar, headBar) else tailBar ?: headBar ?: BeatTracker.BAR
         // 交接拍数取整小节：4/4 是 16 和 8，3/4 是 15 和 9，6/8 是 18 和 6
@@ -299,7 +290,7 @@ object TransitionPlanner {
         val shortBeats = barMultiple(MIX_BEATS_SHORT, bar)
         val ratio = listOf(0.5, 1.0, 2.0).minBy { abs(next.bpm * it / tail.bpm - 1) }
         val diff = abs(next.bpm * ratio / tail.bpm - 1)
-        if (!ignoreGuards && diff > MAX_STRETCH) return echoOut(plan, tail, bar, tailVocal, "tempo_diff")
+        if (diff > MAX_STRETCH) return echoOut(plan, tail, bar, tailVocal, "tempo_diff")
         // 代价寻优：交接长度 × 变不变速 × 上一首的出点往前退几小节，全部试一遍，取代价最小的
         val skips = ArrayList<String>()
         var best: Plan? = null
@@ -442,8 +433,8 @@ object TransitionPlanner {
 
         // 对拍候选不保底，只填剩余名额
         val beat = ArrayList<Plan>()
-        val tailClear = tailBeats != null && (ignoreGuards || tailBeats.confidence >= MIN_BEAT_CONFIDENCE)
-        val headClear = nextBeats != null && (ignoreGuards || nextBeats.confidence >= MIN_BEAT_CONFIDENCE)
+        val tailClear = tailBeats != null && tailBeats.confidence >= MIN_BEAT_CONFIDENCE
+        val headClear = nextBeats != null && nextBeats.confidence >= MIN_BEAT_CONFIDENCE
         if (tailClear && headClear) {
             val tb = tailBeats!!
             val nb = nextBeats!!
@@ -459,12 +450,12 @@ object TransitionPlanner {
             }
             val tailBar = tail.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats
             val headBar = next.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats
-            val meterClash = !ignoreGuards &&
+            val meterClash =
                 tailBar != null && headBar != null && maxOf(tailBar, headBar) % minOf(tailBar, headBar) != 0
             val bar = if (tailBar != null && headBar != null) maxOf(tailBar, headBar) else tailBar ?: headBar ?: BeatTracker.BAR
             val ratio = listOf(0.5, 1.0, 2.0).minBy { abs(next.bpm * it / tail.bpm - 1) }
             val diff = abs(next.bpm * ratio / tail.bpm - 1)
-            if (ignoreGuards || (!meterClash && diff <= MAX_STRETCH)) {
+            if (!meterClash && diff <= MAX_STRETCH) {
                 val skips = ArrayList<String>()
                 val mix = mixCandidates(
                     plan, tail, next, ratio, bar, barMultiple(MIX_BEATS_LONG, bar), barMultiple(MIX_BEATS_SHORT, bar),
@@ -604,7 +595,7 @@ object TransitionPlanner {
         val end = plan.audioEndMs ?: return emptyList()
         val tb = tailBeats ?: return emptyList()
         val nb = nextBeats ?: return emptyList()
-        if (!ignoreGuards && (tb.confidence < MIN_BEAT_CONFIDENCE || nb.confidence < MIN_BEAT_CONFIDENCE)) return emptyList()
+        if (tb.confidence < MIN_BEAT_CONFIDENCE || nb.confidence < MIN_BEAT_CONFIDENCE) return emptyList()
         val tailHalved = suspectDoubled(tb)
         val headHalved = suspectDoubled(nb)
         val tail = if (tailHalved) tb.halved() else tb
@@ -621,7 +612,7 @@ object TransitionPlanner {
             ?: return emptyList()
         val headBar = headStruct?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats
             ?: return emptyList()
-        if (!ignoreGuards && maxOf(tailBar, headBar) % minOf(tailBar, headBar) != 0) return emptyList()
+        if (maxOf(tailBar, headBar) % minOf(tailBar, headBar) != 0) return emptyList()
 
         // A：结尾前最后一个完整小节/乐句线；离结尾超过 6s 就不算“结尾”了
         val latestUs = (end - BEAT_CUT_MIN_TAIL_MS) * 1000.0
@@ -694,7 +685,7 @@ object TransitionPlanner {
     /** 回声只依赖上一首的 BPM 和结尾；低置信度节拍在默认策略下仍不参与 */
     private fun echoCandidate(plan: Plan, tailBeats: Beats?, tailVocal: VocalCurve?): Plan? {
         val tb = tailBeats ?: return null
-        if (!ignoreGuards && tb.confidence < MIN_BEAT_CONFIDENCE) return null
+        if (tb.confidence < MIN_BEAT_CONFIDENCE) return null
         val doubled = suspectDoubled(tb)
         val tail = if (doubled) tb.halved() else tb
         val bar = tail.grid.structure?.takeIf { it.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE }?.barBeats
@@ -739,7 +730,7 @@ object TransitionPlanner {
         val half = beats / 2
         // 变速后还剩的速度差
         val residual = abs(next.bpm * ratio / (tail.bpm * speed) - 1)
-        if (!ignoreGuards && half * pA / speed * residual > MAX_DRIFT_MS * 1000) {
+        if (half * pA / speed * residual > MAX_DRIFT_MS * 1000) {
             skips += "drift"
             return null
         }
@@ -771,8 +762,8 @@ object TransitionPlanner {
         val tailFrom = midA - half * pA
         val tailTo = midA + half * pA
         val headTo = firstB + beats * pA / speed
-        if (!ignoreGuards && (tailFrom < tail.validFromUs - pA || tailTo > tail.validToUs.toDouble() + pA ||
-            firstB < next.validFromUs - next.periodUs || headTo > next.validToUs.toDouble() + next.periodUs)
+        if (tailFrom < tail.validFromUs - pA || tailTo > tail.validToUs.toDouble() + pA ||
+            firstB < next.validFromUs - next.periodUs || headTo > next.validToUs.toDouble() + next.periodUs
         ) {
             skips += "outside_valid"
             return null
@@ -794,7 +785,7 @@ object TransitionPlanner {
             return null
         }
         // 快歌的拍子短，8 拍交接的前一半不到 1.5 秒；按下一首的拍子算也够 4 拍就行
-        if (!ignoreGuards && inFade < minOf(MIN_MIX_FADE_IN_MS.toDouble(), MIN_MIX_FADE_IN_BEATS * next.periodUs / 1000)) {
+        if (inFade < minOf(MIN_MIX_FADE_IN_MS.toDouble(), MIN_MIX_FADE_IN_BEATS * next.periodUs / 1000)) {
             skips += "short_in_fade"
             return null
         }
@@ -927,10 +918,10 @@ object TransitionPlanner {
         val step = if (unit != null && unit.label != "beat") bar.toLong() else BeatTracker.BAR.toLong()
         val lastAtUs = tail.firstBeatUs + kLast * pA
         // 结尾淡出时拍子常认不出来，网格往后外推一段：回声点差几十毫秒听不出来
-        if (!ignoreGuards && lastAtUs > tail.validToUs + ECHO_MAX_EXTRAPOLATE_US) return skipped.copy(echoSkip = "outside_valid")
+        if (lastAtUs > tail.validToUs + ECHO_MAX_EXTRAPOLATE_US) return skipped.copy(echoSkip = "outside_valid")
         var k = kLast
         // 有人声曲线时优先找附近没人声的小节；找不到就退回最后一小节，不再直接饿死回声
-        var chosen: Long? = if (ignoreGuards || vocal == null) kLast else null
+        var chosen: Long? = if (vocal == null) kLast else null
         var worst = 0f
         while (chosen == null) {
             val atUs = tail.firstBeatUs + k * pA
@@ -949,7 +940,7 @@ object TransitionPlanner {
         }
         if (chosen == null) chosen = kLast
         val echoAtUs = tail.firstBeatUs + chosen * pA
-        if (!ignoreGuards && echoAtUs < tail.validFromUs) return skipped.copy(echoSkip = "outside_valid")
+        if (echoAtUs < tail.validFromUs) return skipped.copy(echoSkip = "outside_valid")
         val echoAt = (echoAtUs / 1000).roundToLong()
         val cut = echoAt - ECHO_LEAD_MS
         if (cut <= 0) return skipped.copy(echoSkip = "too_early")

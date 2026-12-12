@@ -155,6 +155,14 @@ class OrpheusMixer(context: Context) {
     private var current: Output? = null
     private var masterVolume = 1f
 
+    /**
+     * 终极 opt-out：主 deck 不走混音，直接拿真实 AudioTrack，等同于没有混音器。
+     *
+     * 只在下一次 sink 重建音频输出时（seek、切歌、flush）生效；过渡会同时被禁用（见 CrossfadeController）。
+     */
+    @Volatile
+    var bypass = false
+
     private var transition: Transition? = null
 
     private fun allDecks(): Sequence<Deck> = outputs.asSequence().flatMap { it.decks.asSequence() }
@@ -593,6 +601,10 @@ class OrpheusMixer(context: Context) {
 
     private fun openOutput(role: DeckRole, config: AudioOutputProvider.OutputConfig): AudioOutput {
         synchronized(lock) {
+            if (bypass && role == DeckRole.MAIN) {
+                logBypass(role, config, "opt_out")
+                return sharedProvider().getAudioOutput(config)
+            }
             val formatBypass = formatBypassReason(config)
             if (role == DeckRole.AUX) return openAuxDeck(config, formatBypass)
             if (formatBypass != null) {
