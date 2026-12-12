@@ -1218,6 +1218,16 @@ function LocalPlaylistContent({
 					openModal('EditPlaylistMetadata', { playlist: playlistMetadata })
 				},
 			})
+
+			if (playlistMetadata.type === 'dynamic') {
+				menu.add({
+					title: '添加源歌单',
+					image: EDIT_ICON,
+					onPress: () => {
+						openModal('MergePlaylists', { playlistId: playlistMetadata.id })
+					},
+				})
+			}
 		}
 
 		if (

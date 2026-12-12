@@ -6,7 +6,10 @@ import { Dialog, Text, TextInput, TouchableRipple } from 'react-native-paper'
 import ActivityIndicator from '@/components/common/ActivityIndicator'
 import Button from '@/components/common/Button'
 import UniversalCheckbox from '@/components/common/UniversalCheckbox'
-import { useMergePlaylists } from '@/hooks/mutations/db/playlist'
+import {
+	useAddDynamicPlaylistSources,
+	useMergePlaylists,
+} from '@/hooks/mutations/db/playlist'
 import { usePlaylistLists } from '@/hooks/queries/db/playlist'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import type { Playlist } from '@/types/core/media'
@@ -67,19 +70,32 @@ const renderPlaylistItem = ({
 	)
 }
 
-export default function MergePlaylistsModal() {
+export default function MergePlaylistsModal({
+	playlistId,
+}: {
+	playlistId?: number
+}) {
 	const close = useModalStore((state) => state.close)
 	const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set())
 	const [newTitle, setNewTitle] = useState('')
+	const isEditMode = playlistId !== undefined
+	const minimumSelection = isEditMode ? 1 : 2
 
 	const { data: playlists, isPending, isError } = usePlaylistLists()
 
 	const { mutateAsync: mergePlaylists, isPending: isMerging } =
 		useMergePlaylists()
+	const { mutateAsync: addSources, isPending: isAdding } =
+		useAddDynamicPlaylistSources()
+	const isSubmitting = isMerging || isAdding
 
 	const availablePlaylists = useMemo(
-		() => playlists?.filter((playlist) => playlist.type !== 'dynamic') ?? [],
-		[playlists],
+		() =>
+			playlists?.filter(
+				(playlist) =>
+					playlist.type !== 'dynamic' && playlist.id !== playlistId,
+			) ?? [],
+		[playlists, playlistId],
 	)
 
 	const toggleSelection = useCallback((id: number) => {
@@ -97,15 +113,21 @@ export default function MergePlaylistsModal() {
 	}, [])
 
 	const handleConfirm = async () => {
-		if (selectedIds.size < 2) return
-
-		if (!newTitle.trim()) return
+		if (selectedIds.size < minimumSelection) return
+		if (!isEditMode && !newTitle.trim()) return
 
 		try {
-			await mergePlaylists({
-				sourcePlaylistIds: Array.from(selectedIds),
-				title: newTitle.trim(),
-			})
+			if (playlistId !== undefined) {
+				await addSources({
+					playlistId,
+					sourcePlaylistIds: Array.from(selectedIds),
+				})
+			} else {
+				await mergePlaylists({
+					sourcePlaylistIds: Array.from(selectedIds),
+					title: newTitle.trim(),
+				})
+			}
 			close('MergePlaylists')
 		} catch {
 			// error handled in mutation
@@ -119,7 +141,9 @@ export default function MergePlaylistsModal() {
 
 	return (
 		<>
-			<Dialog.Title>动态合并歌单</Dialog.Title>
+			<Dialog.Title>
+				{isEditMode ? '添加源歌单' : '动态合并歌单'}
+			</Dialog.Title>
 			<Dialog.Content style={styles.content}>
 				{isPending ? (
 					<View style={styles.center}>
@@ -135,18 +159,22 @@ export default function MergePlaylistsModal() {
 					</View>
 				) : (
 					<View style={{ flex: 1 }}>
-						<TextInput
-							label='新歌单名称'
-							value={newTitle}
-							onChangeText={setNewTitle}
-							mode='outlined'
-							style={styles.input}
-						/>
+						{!isEditMode && (
+							<TextInput
+								label='新歌单名称'
+								value={newTitle}
+								onChangeText={setNewTitle}
+								mode='outlined'
+								style={styles.input}
+							/>
+						)}
 						<Text
 							variant='labelMedium'
 							style={styles.subtitle}
 						>
-							选择至少两个源歌单（显示时动态合并并自动去重）：
+							{isEditMode
+								? '选择要追加的源歌单，显示时会动态合并并自动去重：'
+								: '选择至少两个源歌单（显示时动态合并并自动去重）：'}
 						</Text>
 						<View style={styles.listContainer}>
 							<LegendList
@@ -164,7 +192,7 @@ export default function MergePlaylistsModal() {
 			<Dialog.Actions>
 				<Button
 					onPress={() => close('MergePlaylists')}
-					disabled={isMerging}
+					disabled={isSubmitting}
 				>
 					取消
 				</Button>
@@ -172,10 +200,14 @@ export default function MergePlaylistsModal() {
 					testID='merge-playlists-confirm'
 					mode='contained'
 					onPress={handleConfirm}
-					disabled={isMerging || selectedIds.size < 2 || newTitle.trim() === ''}
-					loading={isMerging}
+					disabled={
+						isSubmitting ||
+						selectedIds.size < minimumSelection ||
+						(!isEditMode && newTitle.trim() === '')
+					}
+					loading={isSubmitting}
 				>
-					创建
+					{isEditMode ? '添加' : '创建'}
 				</Button>
 			</Dialog.Actions>
 		</>

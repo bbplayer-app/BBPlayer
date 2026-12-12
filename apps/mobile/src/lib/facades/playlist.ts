@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm'
 import { ResultAsync, errAsync } from 'neverthrow'
 
 import { api as bbplayerApiInstance } from '@/lib/api/bbplayer/client'
@@ -214,6 +215,87 @@ export class PlaylistFacade {
 				createFacadeError('PlaylistMergeFailed', '创建动态合并播放列表失败', {
 					cause: e,
 				}),
+		)
+	}
+
+	/**
+	 * 向已有动态合并歌单追加源歌单，已存在的源歌单会被忽略。
+	 */
+	public async addDynamicPlaylistSources(
+		playlistId: number,
+		sourcePlaylistIds: number[],
+	) {
+		return ResultAsync.fromPromise(
+			this.db.transaction(async (tx) => {
+				const playlistSvc = this.playlistService.withDB(tx)
+				const targetPlaylist = await playlistSvc.getPlaylistById(playlistId)
+
+				if (targetPlaylist.isErr()) throw targetPlaylist.error
+				if (!targetPlaylist.value) {
+					throw createValidationError(`未找到播放列表：${playlistId}`)
+				}
+				if (targetPlaylist.value.type !== 'dynamic') {
+					throw createValidationError('只有动态合并歌单可以添加源歌单')
+				}
+
+				const uniqueSourceIds = Array.from(new Set(sourcePlaylistIds))
+					.filter((sourcePlaylistId) => sourcePlaylistId !== playlistId)
+
+				for (const sourcePlaylistId of uniqueSourceIds) {
+					const playlist = await playlistSvc.getPlaylistById(sourcePlaylistId)
+
+					if (playlist.isErr()) throw playlist.error
+					if (!playlist.value) {
+						throw createValidationError(`未找到播放列表：${sourcePlaylistId}`)
+					}
+					if (playlist.value.type === 'dynamic') {
+						throw createValidationError('动态合并歌单不能作为源歌单')
+					}
+				}
+
+				const existingSources = await tx
+					.select({
+						sourcePlaylistId: schema.dynamicPlaylistSources.sourcePlaylistId,
+						position: schema.dynamicPlaylistSources.position,
+					})
+					.from(schema.dynamicPlaylistSources)
+					.where(eq(schema.dynamicPlaylistSources.playlistId, playlistId))
+
+				const existingSourceIds = new Set(
+					existingSources.map((source) => source.sourcePlaylistId),
+				)
+				const newSourceIds = uniqueSourceIds.filter(
+					(sourcePlaylistId) => !existingSourceIds.has(sourcePlaylistId),
+				)
+
+				if (newSourceIds.length === 0) return 0
+
+				const nextPosition = existingSources.reduce(
+					(maxPosition, source) => Math.max(maxPosition, source.position + 1),
+					0,
+				)
+
+				await tx.insert(schema.dynamicPlaylistSources).values(
+					newSourceIds.map((sourcePlaylistId, index) => ({
+						playlistId,
+						sourcePlaylistId,
+						position: nextPosition + index,
+					})),
+				)
+
+				logger.info('playlist.dynamic_sources_added', {
+					'playlist.id': playlistId,
+					'playlist.source_playlist_ids': newSourceIds,
+				})
+
+				return newSourceIds.length
+			}),
+			(e) =>
+				createFacadeError(
+					'PlaylistAddDynamicSourcesFailed',
+					'添加动态合并歌单来源失败',
+					{ cause: e },
+				),
 		)
 	}
 

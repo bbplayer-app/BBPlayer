@@ -123,7 +123,7 @@ const LocalPlaylistListComponent = memo(() => {
 		{
 			title: '动态合并歌单',
 			image: MERGE_PLAYLIST_ICON,
-			onPress: () => openModal('MergePlaylists', undefined),
+			onPress: () => openModal('MergePlaylists', {}),
 		},
 	])
 

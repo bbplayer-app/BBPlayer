@@ -424,6 +424,49 @@ export const useMergePlaylists = () => {
 	})
 }
 
+export const useAddDynamicPlaylistSources = () => {
+	return useTracedMutation({
+		span: { name: 'playlist.dynamic_sources_add' },
+		mutationKey: ['db', 'playlist', 'addDynamicPlaylistSources'],
+		mutationFn: async ({
+			playlistId,
+			sourcePlaylistIds,
+		}: {
+			playlistId: number
+			sourcePlaylistIds: number[]
+		}) => {
+			const result = await playlistFacade.addDynamicPlaylistSources(
+				playlistId,
+				sourcePlaylistIds,
+			)
+
+			if (result.isErr()) throw result.error
+
+			return result.value
+		},
+		onSuccess: async (addedCount, { playlistId }) => {
+			toast.success(
+				addedCount > 0
+					? `已添加 ${addedCount} 个源歌单`
+					: '所选歌单已在合并列表中',
+			)
+			await Promise.all([
+				queryClient.invalidateQueries({
+					queryKey: playlistKeys.playlistLists(),
+				}),
+				queryClient.invalidateQueries({
+					queryKey: playlistKeys.playlistContents(playlistId),
+				}),
+				queryClient.invalidateQueries({
+					queryKey: playlistKeys.playlistMetadata(playlistId),
+				}),
+			])
+		},
+		onError: (error) =>
+			toastAndLogError('添加动态合并歌单来源失败', error, SCOPE),
+	})
+}
+
 export const useReorderLocalPlaylistTrack = () => {
 	return useTracedMutation({
 		span: { name: 'playlist.reorder_track' },
