@@ -1,0 +1,838 @@
+<doc>
+  <h1 id="ZoadEZfV">Orpheus AutoMix：商业级路线图与进度</h1>
+  <p id="dvUqJfx9">这份文档把外部给的六阶段路线图（Phase 0–5）和我们现在的代码一项项对上：哪些已经做了、哪些做法不同、哪些我认为该换顺序。之后每做完一项就回来更新状态，作为同步进度的地方。</p>
+  <alert id="Qwx-rv82" type="important">
+    <p>目标定义照搬路线图的说法：<b>不是每首都强行对拍</b>，而是每一处切歌都“有设计感、不糊、不抢拍、无爆音”。能对拍的对拍，不能对拍的用音乐化的手法接过去，而不是退回一条平淡的音量交叉。</p>
+  </alert>
+  <h2 id="l1WaoJtK">现在的架构</h2>
+  <mermaid id="kDWKGIgW">flowchart LR
+  C[CrossfadeController&lt;br/&gt;调度/打断/跳过原因] --&gt; A[TransitionAnalyzer&lt;br/&gt;尾 45s + 头 30s 快速解码]
+  A --&gt; F[AudioFrontend&lt;br/&gt;22.05k 重采样 + 一次 STFT]
+  F --&gt; M[BeatModel&lt;br/&gt;beat_this small int8]
+  F --&gt; K[KeyDetector&lt;br/&gt;HPCP chroma + KK 模板]
+  F --&gt; B[BeatTracker&lt;br/&gt;峰值提取 + 拟合网格 + 拍号 + SSM 乐句]
+  M --&gt; B
+  B --&gt; P[TransitionPlanner&lt;br/&gt;模式表 + 代价寻优 + Echo-Out]
+  K --&gt; P
+  P --&gt; X[OrpheusMixer&lt;br/&gt;同组输出 / Signalsmith 变速 / 低音互换 / 扫频 / 中频凹陷 / 限幅]</mermaid>
+  <p id="VFUitGfM">PR 栈：dev ← <a href="https://github.com/bbplayer-app/BBPlayer/pull/440">#440</a> 混音器 ← <a href="https://github.com/bbplayer-app/BBPlayer/pull/441">#441</a> 交叉淡化 ← <a href="https://github.com/bbplayer-app/BBPlayer/pull/443">#443</a> 切点分析 ← <a href="https://github.com/bbplayer-app/BBPlayer/pull/444">#444</a> 过渡模式 ← <a href="https://github.com/bbplayer-app/BBPlayer/pull/445">#445</a> 对拍 / 模型 / 调性 / 变速 / 重采样 / 中频凹陷 / 分析层整理 / 代价寻优 / Echo-Out / 离线评测台（全部草稿）。可视化另存在分支 <code>orpheus-mixer-visuals</code>，暂停。</p>
+  <h2 id="gm1210hd">外部评审（Gemini，12 月 10 日）与我的回应</h2>
+  <p id="gm1210p0">Gemini 对照跑分表提了 6 个问题和一个优先级建议。下面按“对不对、怎么办”逐条回应，结论已同步到下面的待办。</p>
+  <table id="gm1210tb">
+    <tr>
+      <th>
+        <p>问题</p>
+      </th>
+      <th>
+        <p>判断</p>
+      </th>
+      <th>
+        <p>处理</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>1. Someone Like You 二倍速没修</p>
+      </td>
+      <td>
+        <p>一半对。规划时已按半速对待（F2 的 halved=head），但分析层报的仍是 135，评测表显示的是原始值；文档“直接修掉”的说法确实过头了。</p>
+      </td>
+      <td>
+        <p>已改文档。评测表加一列“规划用 BPM”；分析层要不要直接改写成半速，等有第二首同类歌再定。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>2. Echo-Out 被下一首的置信度连坐</p>
+      </td>
+      <td>
+        <p>对。代码里 <code>alignBeats</code> 先查两边置信度 ≥ 0.5，不够就直接返回 low_confidence，根本走不到 Echo-Out。回声只依赖上一首的网格。</p>
+      </td>
+      <td>
+        <p>做：上一首置信度够、下一首不够时也允许 Echo-Out。但不是所有这种情况都该回声（下一首是安静前奏时，回声后硬进可能比交叉淡化突兀），改完先渲染 E1 / E2 / G1 / D5 试听再定默认。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>3. C2 尾奏置信度 0、鼓包 +5.9 dB</p>
+      </td>
+      <td>
+        <p>置信度 0 是因为尾奏拍子命中率 0.51、漂移 2.3%、覆盖 0.68，In the End 结尾鼓停了、只剩钢琴，判 0 不算错（可能偏狠）。鼓包不是“曲线没压住”：峰值才 −7.6 dB，主要是安静尾奏接一个很满的前奏，交叉中途响度自然上升。</p>
+      </td>
+      <td>
+        <p>渲染 C2 听；考虑鼓包大时缩短交叉或改先淡出再切，而不是改置信度。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>4. F1 死在 mix_drift，C1 误差 20.9 ms</p>
+      </td>
+      <td>
+        <p>F1 部分对。调试输出显示 6 个 8 拍候选里 3 个是漂移超限、3 个是进歌淡入太短（&lt;1.5 s，160 BPM 的 8 拍只有 3 秒），所以不全是网格问题。C1 的 20.9 ms 主要来自下一首前奏对比度低（1.79）、漂移 0.19%，先听再说。</p>
+      </td>
+      <td>
+        <p>查 F1 的漂移是在变速前还是变速后算的；快歌的最短淡入按拍数而不是固定 1.5 秒。逐拍微锁相等 C1 听过再排。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>5. S3 粉红噪声没压到限幅器</p>
+      </td>
+      <td>
+        <p>对。引擎选了硬切，两段几乎没叠。</p>
+      </td>
+      <td>
+        <p>评测台支持按用例强制模式，S3 强制 8 秒交叉淡化。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>6. SSM 打了 ✅ 又出现在待办</p>
+      </td>
+      <td>
+        <p>对，是文档没更新。乐句已作为网格等级进了代价。</p>
+      </td>
+      <td>
+        <p>已改：建议顺序第 5 步只剩 LR4。</p>
+      </td>
+    </tr>
+  </table>
+  <p id="gm1210p1"><b>优先级</b>：同意先手机实测 + 试听这几个渲染；同意调性检测加强延后，E3 期望改成开关关闭时的 FADE_THEN_CUT（仍保留调性冲突的 S2 合成用例）。不同意的一点：限幅器前瞻现在不急，攻击冲过门限的问题已经修了，全场峰值都 ≤ −0.30 dB。落盘可以和手机实测一起做。</p>
+  <h2 id="gm1211hd">外部评审第二轮（Gemini，12 月 10 日晚）与我的回应</h2>
+  <p id="gm1211p0">这轮评审依据的是我口头整理的决策树，不是源码。下面每条判断都已经对照代码核实过。本轮期间已经提交 a4310a5d：回声收尾前先检测人声，避开有人声的小节；回声不送 250 Hz–3 kHz 的中频。</p>
+  <table id="gm1211tb">
+    <tr>
+      <th>
+        <p>问题</p>
+      </th>
+      <th>
+        <p>判断（已对照源码）</p>
+      </th>
+      <th>
+        <p>处理</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>① 回声后固定等 0.7 秒才进下一首，会卡在两声回声中间</p>
+      </td>
+      <td>
+        <p>不成立。代码里等待时间是回声间隔的整数倍：round(0.7 s / 间隔) 个，最少 1 个（TransitionPlanner.kt:541）。140 BPM 时间隔 428 ms，等 2 个 = 856 ms，正好落在回声上。渐起的下一首不会走到这里：结尾戛然 + 渐起是 FADE_IN，会直接排除回声；交叉淡化时下一首有 300 ms 淡入。</p>
+      </td>
+      <td>
+        <p>不改。真正的问题是《先耍起》实测里，回声还在响时猛起的下一首就叠了进来，叠了约 1.4 秒，峰值 +2.1 dB，靠限幅器压下来。改成：下一首猛起时，它一进来就在 1 拍内把回声压掉。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>② 往前退最多 12 秒找无人声点，可能把最后一句尾唱砍掉</p>
+      </td>
+      <td>
+        <p>成立，而且比文中说的更现实：最后一句往往就在结尾前几秒。</p>
+      </td>
+      <td>
+        <p>回退上限改成 2 小节（并且不超过约 5 秒）；最后 2 小节都有人声，就说明这首歌唱到底，不做回声。中频已经不进回声（a4310a5d），漏判时的代价降低了很多。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>③ 拍号冲突、速度差 ≤2% 时漏掉回声，退回对齐交叉</p>
+      </td>
+      <td>
+        <p>成立。只有拍号冲突且速度差 &gt; 2% 时才去回声（TransitionPlanner.kt:300）。</p>
+      </td>
+      <td>
+        <p>拍号冲突时不再对齐交叉：去回声；回声不成立就用 ① 的基础模式，但不挪拍子，交叉缩短到 2 拍以内。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>④ echoWhenHeadUnclear 默认关，浪费了回声</p>
+      </td>
+      <td>
+        <p>部分同意。逻辑上回声只需要上一首的拍子；但实际试听 D5 很突兀，E1/E2/G1 也好坏参半。问题出在下一首的开头（安静前奏、自由速度），硬接回声听起来像断了。</p>
+      </td>
+      <td>
+        <p>继续默认关闭。等 ② 和“猛起时压掉回声”做完后再开，而且只在下一首是猛起或普通开头时开，渐起的不开。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>疑点 1：≥160 BPM 只试 8 拍，会被 short_in_fade 全部淘汰</p>
+      </td>
+      <td>
+        <p>已修过。最短淡入是 min(1.5 秒, 下一首的 4 拍)（MIN_MIX_FADE_IN_BEATS），F1（160/166 BPM）现在能走 BEAT_MIX_8。</p>
+      </td>
+      <td>
+        <p>无。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>疑点 2：离结尾 5 秒才定方案</p>
+      </td>
+      <td>
+        <p>是我写得不准。分析在离结尾 60 秒时开始，做完马上定方案；5 秒指的是离切点 5 秒时准备辅助播放器（PREPARE_LEAD_MS，相对 cutMs，不是相对结尾）。</p>
+      </td>
+      <td>
+        <p>无。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>疑点 3a：人声模型是不是直接用了 beat_this 的频谱</p>
+      </td>
+      <td>
+        <p>不是。两边只共用解码出来的 PCM。人声单独重采样到 16 kHz，用 96 段 Slaney 梅尔，再做 log10(1+10000·x)，和 Essentia 的处理一致（VocalDetector.kt:42–98）。没有和 Essentia 逐数值比对过。</p>
+      </td>
+      <td>
+        <p>以后可以加一个逐数值比对的测试。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>疑点 3b：回声是不是提前 1.5 秒就开始灌进延迟线</p>
+      </td>
+      <td>
+        <p>不是。这 1.5 秒里上一首照常放。只有保持段的最后一个回声间隔（约 1 拍）才送进延迟线（echoSend：k ≥ hold − delay，MixDsp.kt:57）。</p>
+      </td>
+      <td>
+        <p>无。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>缺口 1：下一首开头也跑人声检测，双人声碰撞进对拍代价</p>
+      </td>
+      <td>
+        <p>同意，这是收益最大的一项。下一首开头 30 秒多跑一次约 0.2 秒。</p>
+      </td>
+      <td>
+        <p>下一步做。代价加入 Σ P(人声A)·P(人声B)；数据不足时不加这一项。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>缺口 2：逐拍微锁相 + 无拍时的滤波溶解</p>
+      </td>
+      <td>
+        <p>同意，但都排在后面。微锁相需要在拼接中实时改速度，牵涉 TimeStretch 的延迟补偿；滤波溶解先在评测台渲染出来试听。</p>
+      </td>
+      <td>
+        <p>微锁相排到 Phase 3 之后；溶解先渲染给你听。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>缺口 3：HARD_CUT 对齐拍点，FADE_THEN_CUT 留 0.4–0.6 秒呼吸</p>
+      </td>
+      <td>
+        <p>HARD_CUT 对拍同意。留白要谨慎：之前我们刻意把静音裁掉，留白是跨风格切换时才考虑的。</p>
+      </td>
+      <td>
+        <p>HARD_CUT 在上一首有可信拍点时对齐到下一拍；留白先在评测台渲染出来听。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>缺口 4：落盘、限幅器前瞻、参数做成 JSON 热更新</p>
+      </td>
+      <td>
+        <p>落盘同意，越早越好，现在每首歌要跑三个模型。限幅器已经是块内前瞻，起压跟到需要的增益，实测没有削波；有了回声以后，再加 2–3 ms 的跨块前瞻也合理。参数做成 JSON：现在调参还很频繁，等稳定了再做。</p>
+      </td>
+      <td>
+        <p>落盘排在人声代价之后；前瞻排在小修里。</p>
+      </td>
+    </tr>
+  </table>
+  <p id="gm1211p1"><b>下一步顺序</b>：① 回声小修：回退上限改成 2 小节；下一首猛起时 1 拍内压掉回声；拍号冲突时不再对齐交叉；HARD_CUT 对齐拍点。② 下一首开头也跑人声检测，双人声碰撞进对拍代价。③ 落盘。④ 渲染滤波溶解和留白，给你试听。⑤ 手机实测。</p>
+  <h2 id="pg1210hd">进度更新（12 月 10 日）</h2>
+  <p id="pg1210p1">建议顺序里的前四步都做完了（持久化按你的意思先不做），离线评测台在黄金集上 <b>19 个有期望的用例过 18 个</b>，模型零出错。</p>
+  <ul id="pg1210ul">
+    <li id="pg1210a"><b>评测台</b>：<code>packages/orpheus/bench</code>，直接编译 Analyzer / Planner / 混音 DSP 的真实 Kotlin 代码离线渲染，输出 results.json、summary.md 和试听 m4a（交接点在第 8 秒）。黄金集 36 首 + 3 组合成音在仓库外 automix-golden。</li>
+    <li id="pg1210b"><b>分析层</b>：模型拍点改为峰值提取 + 最小二乘拟合网格 + 有效区；按重拍间隔识别 3/4、4/4、6/8；乐句改用小节自相似矩阵 + 棋盘核；尾窗 45 秒（模型分块推理）；怀疑二倍速时按半速再试而不是拒绝。</li>
+    <li id="pg1210c"><b>代价寻优</b>：交接长度 × 是否变速 × 出点往前退 0–2 小节全部枚举，按网格等级、短交接、变速量、漂移、后退、密度打分取最小。</li>
+    <li id="pg1210d"><b>Echo-Out</b>：速差超过 8% 时上一首在拍上回声收尾，回声间隔按 BPM 选半拍 / 附点八分 / 1 拍，在 250–450 ms 内；回声单独响一会儿再进下一首。</li>
+    <li id="pg1210e"><b>按试听修的</b>：快歌（两首都 ≥160 BPM）只做 8 拍；去掉“两首都满就拒绝”；变速时也跑限幅（Signalsmith 会冲高约 3.6 dB）；限幅攻击不再冲过门限。</li>
+    <li id="pg1210f"><b>今天修的</b>：稀疏打击不再被当成整段渐弱；前奏一下子起来的清音吉他 / 镲片按“猛起”处理（Smells Like Teen Spirit 不再淡入，Back in Black 硬切）；下一首前奏没拍子时“跳过前奏到拍子处对拍”做成原生开关 <code>TransitionPlanner.allowIntroSkip</code>，默认关，留给以后的激进模式。</li>
+  </ul>
+  <p id="pg1210p2">唯一没过的是 E3（Get Lucky → Bad Romance）：Bad Romance 前 12 秒拍子不可信，开关关闭时只能先淡出再切；开关打开会跳前奏做 16 拍对拍（用例要的是因调性冲突做 8 拍，但调性置信度只有 0.3，Bad Romance 还被认成 Em）。</p>
+  <p id="pg1210p3">评测台模式分布：BEAT_MIX_16 15、FADE_THEN_CUT 5、CROSSFADE 4、HARD_CUT 4、ECHO_OUT 2、BEAT_MIX_8 2。没对拍的原因：low_confidence 12、mix_drift 2、tempo_diff 1。low_confidence 里多数是本来就不该对拍的（钢琴、古典、自由速度），但 C2 In the End → Numb、G1 这类有鼓的还值得再看。</p>
+  <h2 id="pg1212hd">进度更新（12 月 12 日）：模型接管规划</h2>
+  <p id="pg1212p1">这轮把“手写规则选模式”换成了“先生成候选池，再用 LightGBM 给每个候选打分取 argmax”。旧规则整套保留，作为模型没启用、加载失败或维度不匹配时的回退。</p>
+  <h3 id="pg1212ar">最终链路</h3>
+  <mermaid id="pg1212mm">flowchart LR
+  D[SQLite&lt;br/&gt;TAIL / HEAD / FULL / EMBEDDING] --&gt; G[CandidateGenerator&lt;br/&gt;硬护栏预过滤 + 并行候选池]
+  G --&gt; R[FeatureResolver&lt;br/&gt;37 维定长向量，缺失保留 NaN]
+  R --&gt; S[AutoMixScorer&lt;br/&gt;80 棵扁平树，纯 Kotlin]
+  S --&gt; P[argmax]
+  P --&gt; X[OrpheusMixer&lt;br/&gt;+ VocalDuck]</mermaid>
+  <ul id="pg1212ul">
+    <li id="pg1212a"><b>候选池</b>：非对拍策略（CROSSFADE / FADE_THEN_CUT / HARD_CUT / ECHO_OUT）先全部保底，剩余名额再给对拍候选（上限 20）。EchoOut、FadeThenCut、HardCut 不会再被十几个对拍候选挤出池子。</li>
+    <li id="pg1212b"><b>短交叉</b>：始终生成一个 <code>maxFadeMs</code> 候选；只有 <code>maxFadeMs ≥ 4000ms</code> 时才额外补一个 3s 候选，避免和用户设置重复或超过上限。</li>
+    <li id="pg1212c"><b>格点候选</b>：不变速，A 收在最后一个完整小节/乐句线，B 从跳过静音后的第一个小节第一拍进；一个硬切 + 一个 1 拍短交叉。速差大、对拍做不了时，这是唯一还能“踩拍”的退路。</li>
+  </ul>
+  <h3 id="pg1212md">模型与数据</h3>
+  <ul id="pg1212ul2">
+    <li id="pg1212d"><b>特征契约</b>：<code>FeatureSchema.VERSION = 3</code>，37 维。动作 one-hot 从 4 个扩到 6 个（补 <code>HARD_CUT</code>、<code>FADE_IN</code>），其余沿用原来的 32 维表。任何增删、重排或语义变化都必须递增版本并重训。</li>
+    <li id="pg1212e"><b>标注</b>：412 次投票 / 493 组 / 307 组有明确胜负，93 组 tie、12 组 both_bad。评估用按歌分组的留一歌交叉验证（LOLO），同一首歌不会同时出现在训练折和验证折。</li>
+    <li id="pg1212f"><b>上线模型</b>：v4，80 棵树、60,461 字节，LOLO pairwise accuracy <b>74.67%</b>，逻辑回归基线 <b>70.85%</b>。v3-b 为 74.84%、v6 73.45%、v7b 72.80%，差距在折间噪声内，最终按真机试听和黄金用例表现选 v4。</li>
+    <li id="pg1212g"><b>端侧推理</b>：不引第三方库。模型导出成扁平 JSON 树数组，Kotlin 逐棵遍历求和；缺失值必须走 <code>default_left</code>（Kotlin 里 <code>NaN &lt;= x</code> 永远为 false）。加载时用 <code>self_test</code> 校验，失败返回 null 回退旧规划器。</li>
+    <li id="pg1212h"><b>开关</b>：模型和 shadow 默认都关。调试页「AutoMix 模型」决定是否采用模型结果，「shadow」只记录 legacy / model 的对比日志，不改播放。</li>
+  </ul>
+  <h3 id="pg1212gd">硬护栏的最终状态</h3>
+  <table id="pg1212tb">
+    <tr>
+      <th>
+        <p>规则</p>
+      </th>
+      <th>
+        <p>状态</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>切点必须落在拍网格有效区内</p>
+      </td>
+      <td>
+        <p>保留</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>拍号冲突（3/4 接 4/4）不做长交接</p>
+      </td>
+      <td>
+        <p>保留</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>下一首推上来不足 1.5s 或不足 4 拍</p>
+      </td>
+      <td>
+        <p>保留</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>速度差 &gt; 8% 不变速</p>
+      </td>
+      <td>
+        <p>保留</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>速度差 &gt; 2% 必须对拍</p>
+      </td>
+      <td>
+        <p>放宽：2%–8% 交给模型 + 单调约束</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>节拍置信度 &lt; 0.5 不对拍</p>
+      </td>
+      <td>
+        <p>放宽到 &lt; 0.25（已有 beat_conf_min 特征）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>交接期间拍点漂移 &gt; 30ms</p>
+      </td>
+      <td>
+        <p>放宽到 45ms（0–45ms 交给 grid_align_err_ms）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>回声点有人声 / 长淡出 / 无人声曲线</p>
+      </td>
+      <td>
+        <p>关闭，避免误杀 Vocal Echo Out</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>交接期间人声重叠</p>
+      </td>
+      <td>
+        <p>不再硬拦，改成 win_vocal_* 特征 + VocalDuck</p>
+      </td>
+    </tr>
+  </table>
+  <p id="pg1212p2">另有一个实验开关 <code>ignoreGuards</code>：关闭全部音乐性护栏，只保留时间轴安全（切点在歌内、有分析出的结尾）。用来观察模型在候选池不受旧规则约束时会怎么选，不代表这些方案能听，默认关。</p>
+  <h3 id="pg1212vd">VocalDuck</h3>
+  <p id="pg1212p3">Beatmix 重叠窗里压上一首的中频（人声主体）：<code>vocalClash</code> 0.15 以下不压，0.75 以上压满 <b>−6 dB</b>，中间线性映射。窗口从下一首进来开始，到它淡入结束，两端各留 1/8 长度做平滑。混音和特征提取共用同一份 <code>VocalDuck</code>，否则模型学到的“有效重叠”和实际听到的声音会漂移。</p>
+  <h3 id="pg1212fb">过渡后评价</h3>
+  <p id="pg1212p4">过渡调试页新增开关。过渡完成（<code>onTransitionChanged</code> 的 <code>done</code>）后 15 秒内弹“好听 / 一般 / 不好”，只记录选择，不影响播放；后台完成的过渡不在回到前台时补弹。数据写到应用私有目录 <code>automix-feedback.jsonl</code>，一行一条：<code>{schema:1, at, rating, from, to, record}</code>，其中 <code>record</code> 是完整的 <code>TransitionHistoryRecord</code>（plan、节拍、mixer 统计、shadow 对比），后续可以直接拿来重训或复盘。</p>
+  <h3 id="pg1212mv">评测台搬家</h3>
+  <p id="pg1212p5"><code>packages/orpheus/bench</code> 和仓库外的 <code>automix-golden</code> 已归到 <code>/Volumes/vault7/Programming/automix-lab/</code>（<code>bench/</code> + <code>golden/</code>），不再放在 BBPlayer 仓库里。bench 通过 <code>BBPLAYER_REPO</code> 读仓库源码和 Android assets，默认 golden 改成 <code>../golden</code>；构建和 A1 冒烟用例已在新位置跑通。</p>
+  <h3 id="pg1212nx">下一步</h3>
+  <ul id="pg1212ul3">
+    <li id="pg1212i">用真机反馈累计到几百条后重训，并按用户开关分两套模型（自然模式 / 允许裁前奏）；开关会改变候选池，不能共用一套权重。</li>
+    <li id="pg1212j">人工触发批量分析：尚未实现，等模型和落盘稳定后再做，避免和播放时的后台分析抢资源。</li>
+    <li id="pg1212k">把 <code>both_bad</code> 的样本集中复盘，优先找 CandidateGenerator 漏掉的方案和上游特征 Bug。</li>
+  </ul>
+  <h2 id="QlFpirrE">总体看法</h2>
+  <p id="u1c15kzk">方向我基本认同，尤其是三点：<b>先有离线评测台再调参</b>、<b>规划层从一票否决改成代价寻优</b>、<b>跨速过渡要有拿得出手的方案（Echo-Out）</b>。这三项恰好是我们现在最弱的地方：大部分歌单相邻两首速差远超 8%（手机日志里 春日影→夜に駆ける 是 33%），这些现在全部退回普通淡化。</p>
+  <p id="S0_5MAeF">不同意或要改的地方：</p>
+  <ul id="sBOVLNWP">
+    <li id="UMYJsiCC"><b>Phase 1 大半已经做完，而且路线不同。</b>Sonic/WSOLA 我们试过，变速时每 0.3 秒左右有一次 10–24 ms 的强制跳跃，听得出卡顿，已放弃；直接上了 Signalsmith Stretch（presetCheaper），上限放到 8%，你听过 ±8% 也没问题。</li>
+    <li id="NWY0_av4"><b>双向拉速先不做。</b>我们只给上一首（辅助 deck）变速，下一首走主播放器原速。让下一首也变速再慢慢拉回，要么改主播放器的时间线（进度条、MediaSession 位置都要换算），要么在混音器里拉伸主 deck，代价不小；8% 上限下单边变速的听感已经过关。等代价寻优上线、确实出现“差 9–12% 的好组合被拒”时再做。</li>
+    <li id="eF8-l9jZ"><b>Ping-Pong 双播放器先不做。</b>路线图担心的是 seek 后重新解码和顺序解码差几毫秒。我们的接缝只有一处：上一首尾段从主播放器交给辅助播放器，而辅助播放器在切点前已经连续解码了几秒，稳态 PCM 和主播放器一致；再加波形对齐和 10 ms 交叉，手机上 align_error 一直是 0，对不上就放弃过渡（不会出咔哒声）。重构成对等播放器要动播放列表、MediaSession、通知、Android Auto、响度、JS 事件，收益和成本不成比例。先收集 align_failed 的频率再说。</li>
+    <li id="6Mkl4f6N"><b>响度那条已经是全曲的。</b>LoudnessNormalizer 用的是全曲积分响度和真峰值，不靠首尾 30 秒。缺的只是限幅器没有前瞻。</li>
+    <li id="1hMdAT_2"><b>LR4 三段 EQ 的“中频错位避让”预期要放低。</b>我们刚做了中频凹陷（1.2 kHz、重叠时最多 −3 dB）的试听，A/B/C/D/E 五版差别都不明显。三段隔离器值得做（低频切换更干净、三段相加平直），但别指望中频避让是质变点；真正解决“两个人声打架”要靠 Phase 5 的人声检测把重叠放在没人声的地方。</li>
+  </ul>
+  <h2 id="9Zcl4eR_">建议的顺序</h2>
+  <steps id="u5vE_dVb">
+    <step id="s_s735nwvo" title="✅ 评测台（Phase 0，持久化暂缓）">
+      <p>离线渲染器 + 固定的 25–30 对黄金测试集 + 退化原因统计 + 分析结果落盘。之后每一步都用同一套渲染和指标验收。</p>
+    </step>
+    <step id="s_qimbd5lf" title="✅ 分析层清理（Phase 2.1、2.2，尾窗放宽）">
+      <p>beat_this 结果改用峰值提取，不再过 120 BPM 先验的自相关；按重拍间隔识别拍号；尾奏窗口 30 → 45 秒。春日影 6 拍小节已修。Someone Like You 分析层仍报 135（双倍），只在规划时按半速 67.5 对待（halved=head）；分析结果本身没改，评测表显示的还是 135。</p>
+    </step>
+    <step id="s_sjpymvmk" title="✅ 代价寻优（Phase 3.2）">
+      <p>在候选的出点小节、入点小节、重叠长度上枚举打分，取代现在“16 拍原速 → 16 拍变速 → 8 拍”的瀑布。</p>
+    </step>
+    <step id="s_lwn0k7yf" title="✅ 跨速 Echo-Out（Phase 4.2）">
+      <p>速差超过 8% 或拍号不兼容时的主力方案，覆盖面最大。</p>
+    </step>
+    <step id="s_gcunc0bd" title="LR4 三段隔离器（Phase 4.1）">
+      <p>替换现在的 SVF 低音互换 + 高通扫频。SSM 乐句边界已经作为网格等级（乐句 / 半乐句 / 小节 / 拍）进了代价，这一步不再包含乐句。</p>
+    </step>
+    <step id="s_65wq64zf" title="人声检测与派对模式（Phase 5）">
+      <p>先做轻量人声活动检测，分轨视包体和耗电再定。</p>
+    </step>
+  </steps>
+  <p id="_tp4auRe">已选：先做评测台和分析层（持久化先不做），随后一并做了代价寻优和 Echo-Out。按评审调整后的下一步：① 手机实测 + 试听 C1 / C2 / D3 / E1 / F1 / F2；② Echo-Out 解除对下一首置信度的依赖、F1 快歌淡入下限、S3 强制交叉淡化；③ 分析结果落盘；④ LR4 三段。调性检测加强延后。</p>
+  <h2 id="Vt0epvfh">逐项进度</h2>
+  <p id="kYss1sp5">状态：✅ 已完成　🟡 部分 / 做法不同　⬜ 未开始　⏸ 决定暂缓</p>
+  <h3 id="MCTpToMy">Phase 0：可观测性与离线评测</h3>
+  <table id="kY5F3yZ6">
+    <tr>
+      <th>
+        <p>项目</p>
+      </th>
+      <th>
+        <p>状态</p>
+      </th>
+      <th>
+        <p>现状 / 备注</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>全链路日志</p>
+      </td>
+      <td>
+        <p>🟡</p>
+      </td>
+      <td>
+        <p>armed / analyzed / finished 日志齐全；评测台的 summary.md 有模式分布和没对拍原因统计。缺：手机侧的汇总统计，采样率组合、预计漂移写进 armed。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>离线黄金测试集与渲染</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>评测台跑真实代码（混音核心已拆成纯 DSP 的 MixDsp.kt），27 个用例（含变体共 31 次渲染），指标：峰值、限幅、响度鼓包、断档（扣除歌里本来的停顿）、对拍误差，按用例期望判定。参考答案（BPM/调性）还没人工核对。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>分析结果落盘</p>
+      </td>
+      <td>
+        <p>⏸</p>
+      </td>
+      <td>
+        <p>按你的意思先不做。</p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="yldQoDnG">Phase 1：执行层</h3>
+  <table id="lbLIsAYo">
+    <tr>
+      <th>
+        <p>项目</p>
+      </th>
+      <th>
+        <p>状态</p>
+      </th>
+      <th>
+        <p>现状 / 备注</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>保调变速</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>Signalsmith Stretch 经 JNI 接入（presetCheaper），MAX_STRETCH 8%。WSOLA 试过有卡顿，已放弃。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>双向拉速</p>
+      </td>
+      <td>
+        <p>⏸</p>
+      </td>
+      <td>
+        <p>只拉上一首。理由见“总体看法”。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>统一混音总线</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>采样率不同的下一首用 64 抽头 Kaiser sinc 重采样进同一组输出，共用对齐和限幅；手机实测 48k→44.1k 无欠载。差异：路线图是升到较高采样率，我们是跟随当前输出；过渡后要等下一次 seek 才回到原生采样率，应改成切到下一首时就回去（⬜）。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>对等双播放器</p>
+      </td>
+      <td>
+        <p>⏸</p>
+      </td>
+      <td>
+        <p>理由见“总体看法”。先统计 align_failed（已知 Running in the 90s → Shape of You 能复现）。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>响度归一</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>全曲积分响度 + 真峰值（LoudnessNormalizer）。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>前瞻限幅</p>
+      </td>
+      <td>
+        <p>🟡</p>
+      </td>
+      <td>
+        <p>有限幅器（上限 0.966 ≈ −0.3 dBFS，攻击 2 ms，释放 250 ms），没有前瞻；手机日志里削波数一直为 0。加 3–5 ms 前瞻成本低，但会给混音器加固定延迟，需要和 PTS 对齐一起处理。</p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="uEnqPaCj">Phase 2：分析层</h3>
+  <table id="pAz3n20n">
+    <tr>
+      <th>
+        <p>项目</p>
+      </th>
+      <th>
+        <p>状态</p>
+      </th>
+      <th>
+        <p>现状 / 备注</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>beat_this 去后处理</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>模型拍点峰值提取（阈值 0.5、前后各 3 帧最大）→ 连段 → 最小二乘拟合网格并迭代剔除离群点，有效区只取拍子可信的一段。120 BPM 先验只留在没有模型时的谱通量路径。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>拍号识别</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>按重拍间隔统计 3/4、4/4、6/8；拍号不一致不做对拍，交接取整小节（15/9、18/6）。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>有效节拍区间</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>网格只在有效区拟合，交接用到的拍子必须落在有效区内（前后各容一拍）。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>尾奏窗口 45–50 秒</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>45 秒，模型分块推理。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>乐句边界（SSM / Foote）</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>每小节音色 + 音级 + 响度特征 → 小节距离矩阵 → 棋盘核，看每 4 小节哪个相位边界最明显；结果作为网格等级进代价。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>鼓点 / 密度特征</p>
+      </td>
+      <td>
+        <p>🟡</p>
+      </td>
+      <td>
+        <p>怀疑二倍速（BPM ≥ 115 且打击占比 &lt; 0.032）时按半速再试；密度只进代价不再硬拦。每拍波峰因数、中频占比还没做。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>调性</p>
+      </td>
+      <td>
+        <p>🟡</p>
+      </td>
+      <td>
+        <p>Krumhansl–Kessler 24 调 + Camelot；冲突且两边置信度 ≥ 0.8 只做 8 拍。黄金集上置信度普遍偏低（E3 两首 0.3 / 0.26，Bad Romance 认成 Em），需要加强。</p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="I4D8Zq7V">Phase 3：规划层</h3>
+  <table id="QX4s5P-e">
+    <tr>
+      <th>
+        <p>项目</p>
+      </th>
+      <th>
+        <p>状态</p>
+      </th>
+      <th>
+        <p>现状 / 备注</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>过渡原型分流</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>CROSSFADE / FADE_THEN_CUT / HARD_CUT / FADE_IN / BEAT_MIX（16/8）/ ECHO_OUT。开头起音同时按整首和前奏自身水平判断，清音前奏也算猛起。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>代价矩阵寻优</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>枚举交接长度 × 变速 × 出点后退 0–2 小节，代价：网格等级、短交接 0.35、变速 0.4、漂移 0.3、后退 0.3、密度 0.5；跳前奏候选另加 0.5（开关默认关）。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>逐拍微锁相</p>
+      </td>
+      <td>
+        <p>⬜</p>
+      </td>
+      <td>
+        <p>TimeStretch 已支持平滑改目标速率，依赖 Phase 2 的逐拍时间戳。之后可以放宽 MAX_DRIFT_MS 30。</p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="nYvtskn_">Phase 4：混音手法</h3>
+  <table id="0lXbPeaN">
+    <tr>
+      <th>
+        <p>项目</p>
+      </th>
+      <th>
+        <p>状态</p>
+      </th>
+      <th>
+        <p>现状 / 备注</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>低音互换</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>200 Hz SVF，在中间那个重拍 60 ms 内切换。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>扫频</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>下一首从 1 kHz 以上对数扫到 200 Hz，上一首换完低音后反向扫出。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>中频凹陷</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>1.2 kHz Q0.6，按两首增益中较小者最多 −3 dB；试听差别不明显，保留因为无害。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>LR4 三段隔离器</p>
+      </td>
+      <td>
+        <p>⬜</p>
+      </td>
+      <td>
+        <p>替换上面三项，三段全开时总响应平直。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>拍速同步 Echo-Out</p>
+      </td>
+      <td>
+        <p>✅</p>
+      </td>
+      <td>
+        <p>速差 &gt; 8% 或拍号冲突时使用；回声间隔按 BPM 挑拍数落在 250–450 ms；F1、F2 实际走了 Echo-Out。试听反馈“还行但不够明显”。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>滤波 + 混响溶解</p>
+      </td>
+      <td>
+        <p>⬜</p>
+      </td>
+      <td>
+        <p>适合电子/氛围类，排在 Echo-Out 之后。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>强拍硬切</p>
+      </td>
+      <td>
+        <p>🟡</p>
+      </td>
+      <td>
+        <p>HARD_CUT 模式已有，但没对齐到最后一拍的下一拍。</p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="VOfgjJBb">Phase 5：终极形态</h3>
+  <table id="CEX61pvM">
+    <tr>
+      <th>
+        <p>项目</p>
+      </th>
+      <th>
+        <p>状态</p>
+      </th>
+      <th>
+        <p>现状 / 备注</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>人声活动检测</p>
+      </td>
+      <td>
+        <p>⬜</p>
+      </td>
+      <td>
+        <p>可以复用一次 STFT 的梅尔特征；输出每拍 has_vocal 给代价函数。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>交接窗口 2-stem 分离</p>
+      </td>
+      <td>
+        <p>⬜</p>
+      </td>
+      <td>
+        <p>15–30 MB，需按需下载 + 按机型分级。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>全曲切点 / 派对模式</p>
+      </td>
+      <td>
+        <p>⬜</p>
+      </td>
+      <td>
+        <p>依赖落盘缓存和全曲分析；默认“自然模式”不砍尾奏。</p>
+      </td>
+    </tr>
+  </table>
+  <h2 id="5_lecqR-">其他未完成</h2>
+  <ul id="3ShDKi7W" type="check">
+    <li id="DgVBi6z8" checked="false">#440 里的 TODO：USE_MIXER 开和关的耗电 / CPU 对比</li>
+    <li id="uYAC2VJ0" checked="false">Running in the 90s → Shape of You 可复现的 align_failed</li>
+    <li id="sSR_VXg3" checked="false">手机上验证：过渡后 seek 回到原生采样率（mixer.deck_native）</li>
+    <li id="G34qs97-" checked="false">可视化分支 orpheus-mixer-visuals（暂停）</li>
+    <li id="pg1210t1" checked="true">手机实测本轮（分析层整理 / 代价寻优 / Echo-Out / 今天的修复）</li>
+    <li id="pg1210t2" checked="false">E3：期望改成开关关闭时的 FADE_THEN_CUT（调性加强延后）</li>
+    <li id="pg1210t3" checked="false">黄金集参考答案（BPM、调性）人工核对</li>
+    <li id="pg1210t4" checked="true">评测台 19 个有期望的用例过 18 个</li>
+    <li id="gm1210t1" checked="true">Echo-Out：只要上一首置信度够就可用，渲染 E1 / E2 / G1 / D5 试听</li>
+    <li id="gm1210t2" checked="true">F1：查漂移计算时机；快歌最短淡入按拍数</li>
+    <li id="gm1210t3" checked="true">C2：鼓包大时缩短交叉或改先淡出再切</li>
+    <li id="gm1210t4" checked="true">评测台：按用例强制模式（S3 强制交叉淡化）；表里显示规划用 BPM</li>
+    <li id="gm1210t5" checked="false">渲染 C1 / C2 / D3 / F1 试听，决定逐拍微锁相优先级</li>
+    <li id="gm1211t1" checked="false">回声：回退上限 2 小节；下一首猛起时 1 拍内压掉回声</li>
+    <li id="gm1211t2" checked="true">拍号冲突时不再对齐交叉；HARD_CUT 对齐拍点</li>
+    <li id="gm1211t3" checked="true">下一首开头人声检测 + 双人声碰撞代价</li>
+    <li id="gm1211t4" checked="true">落盘（带 analyzer_version）</li>
+    <li id="gm1211t5" checked="false">渲染滤波溶解 / FADE_THEN_CUT 留白，给你试听</li>
+  </ul>
+</doc>
+

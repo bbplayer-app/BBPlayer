@@ -15,6 +15,9 @@ import androidx.room.RoomDatabase
 /**
  * 分析缓存的表结构（Room）。读写都经过 [AnalysisStore]，别的地方不要直接用。
  *
+ * 一行对应**一个音源变体**，不是一首歌：`source_key` 是流标识（见 [SourceVariant]），
+ * 普通 / Hi-Res / 杜比、以及 AAC 的三档都是不同的音源，响度和拍点都可能不一样，各存一套。
+ *
  * 改表时：[AnalysisDatabase] 的 version 加一，在 `autoMigrations` 里加一条（或写手动的 Migration），
  * 编译后把 `packages/orpheus/android/schemas` 下新生成的 JSON 一起提交。
  */
@@ -26,22 +29,26 @@ import androidx.room.RoomDatabase
         EmbeddingRow::class,
         TagScoreRow::class,
     ],
-    version = 2,
+    version = 4,
     exportSchema = true,
 )
 abstract class AnalysisDatabase : RoomDatabase() {
     abstract fun dao(): AnalysisDao
 }
 
-/** 每首歌一行，记分析时音频的时长和格式 */
-@Entity(tableName = "track")
+/** 每首歌的每个音源变体一行，记分析时音频的时长和格式 */
+@Entity(tableName = "track", primaryKeys = ["media_id", "source_key"])
 class TrackRow(
-    @ColumnInfo(name = "media_id") @PrimaryKey val mediaId: String,
+    @ColumnInfo(name = "media_id") val mediaId: String,
+    @ColumnInfo(name = "source_key") val sourceKey: String,
     @ColumnInfo(name = "duration_ms", defaultValue = "0") val durationMs: Long,
     @ColumnInfo(name = "sample_rate") val sampleRate: Int? = null,
     @ColumnInfo(name = "channels") val channels: Int? = null,
-    /** 以后用来认出“同一个 id 换了音源” */
-    @ColumnInfo(name = "source_fingerprint") val sourceFingerprint: String? = null,
+    /**
+     * 分析时这条流的精确总字节数（见 [SourceVariant.infoOf]）。
+     * 同一个 cid 的源被替换时 B 站不给版本号，只能靠整文件长度认出“换了音源”。
+     */
+    @ColumnInfo(name = "source_content_length") val sourceContentLength: Long? = null,
     @ColumnInfo(name = "created_at", defaultValue = "0") val createdAt: Long,
     @ColumnInfo(name = "last_used_at", defaultValue = "0") val lastUsedAt: Long,
 )
@@ -49,12 +56,23 @@ class TrackRow(
 /** 一段完整结果：[TransitionAnalyzer.Kind] 的头尾，或全曲的中间结果 [AnalysisStore.KIND_PARTIAL] */
 @Entity(
     tableName = "analysis_segment",
-    primaryKeys = ["media_id", "kind"],
-    foreignKeys = [ForeignKey(TrackRow::class, ["media_id"], ["media_id"], onDelete = ForeignKey.CASCADE)],
-    indices = [Index(value = ["last_used_at"], name = "analysis_segment_last_used")],
+    primaryKeys = ["media_id", "source_key", "kind"],
+    foreignKeys = [
+        ForeignKey(
+            TrackRow::class,
+            ["media_id", "source_key"],
+            ["media_id", "source_key"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["last_used_at"], name = "analysis_segment_last_used"),
+        Index(value = ["media_id", "source_key"], name = "analysis_segment_track"),
+    ],
 )
 class SegmentRow(
     @ColumnInfo(name = "media_id") val mediaId: String,
+    @ColumnInfo(name = "source_key") val sourceKey: String,
     @ColumnInfo(name = "kind") val kind: String,
     @ColumnInfo(name = "analyzer_version") val analyzerVersion: Int,
     @ColumnInfo(name = "status") val status: String,
@@ -88,15 +106,24 @@ class SegmentRow(
 /** 每段一行摘要（scope 是段的 kind，以后加全曲），带索引，查询、排歌单用；不参与淘汰 */
 @Entity(
     tableName = "track_features",
-    primaryKeys = ["media_id", "scope"],
-    foreignKeys = [ForeignKey(TrackRow::class, ["media_id"], ["media_id"], onDelete = ForeignKey.CASCADE)],
+    primaryKeys = ["media_id", "source_key", "scope"],
+    foreignKeys = [
+        ForeignKey(
+            TrackRow::class,
+            ["media_id", "source_key"],
+            ["media_id", "source_key"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
     indices = [
         Index(value = ["scope", "bpm_norm"], name = "track_features_bpm"),
         Index(value = ["scope", "camelot_number", "camelot_minor"], name = "track_features_camelot"),
+        Index(value = ["media_id", "source_key"], name = "track_features_track"),
     ],
 )
 class FeaturesRow(
     @ColumnInfo(name = "media_id") val mediaId: String,
+    @ColumnInfo(name = "source_key") val sourceKey: String,
     @ColumnInfo(name = "scope") val scope: String,
     @ColumnInfo(name = "analyzer_version") val analyzerVersion: Int,
     @ColumnInfo(name = "bpm") val bpm: Double? = null,
@@ -120,14 +147,23 @@ class FeaturesRow(
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
 )
 
-/** 给以后的 EffNet 等模型向量留的表，现在不写 */
+/** 整首 EffNet 向量；风格分数在 tag_score 表 */
 @Entity(
     tableName = "embedding",
-    primaryKeys = ["media_id", "model", "start_us"],
-    foreignKeys = [ForeignKey(TrackRow::class, ["media_id"], ["media_id"], onDelete = ForeignKey.CASCADE)],
+    primaryKeys = ["media_id", "source_key", "model", "start_us"],
+    foreignKeys = [
+        ForeignKey(
+            TrackRow::class,
+            ["media_id", "source_key"],
+            ["media_id", "source_key"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index(value = ["media_id", "source_key"], name = "embedding_track")],
 )
 class EmbeddingRow(
     @ColumnInfo(name = "media_id") val mediaId: String,
+    @ColumnInfo(name = "source_key") val sourceKey: String,
     @ColumnInfo(name = "model") val model: String,
     @ColumnInfo(name = "start_us") val startUs: Long,
     @ColumnInfo(name = "end_us") val endUs: Long,
@@ -139,15 +175,26 @@ class EmbeddingRow(
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
 )
 
-/** 给以后的分类分数（风格、情绪等）留的表，现在不写 */
+/** 分类分数（风格、情绪等） */
 @Entity(
     tableName = "tag_score",
-    primaryKeys = ["media_id", "model", "label"],
-    foreignKeys = [ForeignKey(TrackRow::class, ["media_id"], ["media_id"], onDelete = ForeignKey.CASCADE)],
-    indices = [Index(value = ["model", "label", "score"], name = "tag_score_label")],
+    primaryKeys = ["media_id", "source_key", "model", "label"],
+    foreignKeys = [
+        ForeignKey(
+            TrackRow::class,
+            ["media_id", "source_key"],
+            ["media_id", "source_key"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["model", "label", "score"], name = "tag_score_label"),
+        Index(value = ["media_id", "source_key"], name = "tag_score_track"),
+    ],
 )
 class TagScoreRow(
     @ColumnInfo(name = "media_id") val mediaId: String,
+    @ColumnInfo(name = "source_key") val sourceKey: String,
     @ColumnInfo(name = "model") val model: String,
     @ColumnInfo(name = "label") val label: String,
     @ColumnInfo(name = "score") val score: Double,
@@ -173,6 +220,7 @@ class StoredSegmentInfo(
 
 class SegmentSize(
     @ColumnInfo(name = "media_id") val mediaId: String,
+    @ColumnInfo(name = "source_key") val sourceKey: String,
     @ColumnInfo(name = "kind") val kind: String,
     @ColumnInfo(name = "payload_bytes") val payloadBytes: Long,
     @ColumnInfo(name = "last_used_at") val lastUsedAt: Long,
@@ -180,6 +228,7 @@ class SegmentSize(
 
 class EmbeddingSize(
     @ColumnInfo(name = "media_id") val mediaId: String,
+    @ColumnInfo(name = "source_key") val sourceKey: String,
     @ColumnInfo(name = "model") val model: String,
     @ColumnInfo(name = "start_us") val startUs: Long,
     @ColumnInfo(name = "bytes") val bytes: Long,
@@ -198,28 +247,52 @@ class KindStats(
 interface AnalysisDao {
     @Query(
         "SELECT s.payload, s.analyzer_version, t.duration_ms FROM analysis_segment s " +
-            "JOIN track t ON t.media_id = s.media_id WHERE s.media_id = :mediaId AND s.kind = :kind AND s.status = :status",
+            "JOIN track t ON t.media_id = s.media_id AND t.source_key = s.source_key " +
+            "WHERE s.media_id = :mediaId AND s.source_key = :sourceKey AND s.kind = :kind AND s.status = :status",
     )
-    fun payload(mediaId: String, kind: String, status: String): StoredPayload?
+    fun payload(mediaId: String, sourceKey: String, kind: String, status: String): StoredPayload?
 
     @Query(
         "SELECT s.analyzer_version, t.duration_ms, s.payload IS NOT NULL AS has_payload FROM analysis_segment s " +
-            "JOIN track t ON t.media_id = s.media_id WHERE s.media_id = :mediaId AND s.kind = :kind AND s.status = :status",
+            "JOIN track t ON t.media_id = s.media_id AND t.source_key = s.source_key " +
+            "WHERE s.media_id = :mediaId AND s.source_key = :sourceKey AND s.kind = :kind AND s.status = :status",
     )
-    fun segmentInfo(mediaId: String, kind: String, status: String): StoredSegmentInfo?
+    fun segmentInfo(mediaId: String, sourceKey: String, kind: String, status: String): StoredSegmentInfo?
 
-    @Query("UPDATE track SET last_used_at = :now WHERE media_id = :mediaId")
-    fun touchTrack(mediaId: String, now: Long)
+    @Query("UPDATE track SET last_used_at = :now WHERE media_id = :mediaId AND source_key = :sourceKey")
+    fun touchTrack(mediaId: String, sourceKey: String, now: Long)
 
-    @Query("UPDATE analysis_segment SET last_used_at = :now WHERE media_id = :mediaId AND kind = :kind")
-    fun touchSegment(mediaId: String, kind: String, now: Long)
+    @Query("SELECT * FROM track WHERE media_id = :mediaId AND source_key = :sourceKey")
+    fun track(mediaId: String, sourceKey: String): TrackRow?
+
+    /** 调试用：这首歌最近用过的变体 */
+    @Query("SELECT source_key FROM track WHERE media_id = :mediaId ORDER BY last_used_at DESC LIMIT 1")
+    fun recentSourceKey(mediaId: String): String?
+
+    @Query(
+        "UPDATE track SET sample_rate = :sampleRate, channels = :channels, " +
+            "source_content_length = :contentLength, last_used_at = :now " +
+            "WHERE media_id = :mediaId AND source_key = :sourceKey",
+    )
+    fun setSource(
+        mediaId: String,
+        sourceKey: String,
+        sampleRate: Int?,
+        channels: Int?,
+        contentLength: Long,
+        now: Long,
+    ): Int
+
+    @Query("UPDATE analysis_segment SET last_used_at = :now WHERE media_id = :mediaId AND source_key = :sourceKey AND kind = :kind")
+    fun touchSegment(mediaId: String, sourceKey: String, kind: String, now: Long)
 
     /** 时长 ≤ 0（开头分析不知道时长）时不覆盖已有的；返回改了几行 */
     @Query(
         "UPDATE track SET last_used_at = :now, " +
-            "duration_ms = CASE WHEN :durationMs > 0 THEN :durationMs ELSE duration_ms END WHERE media_id = :mediaId",
+            "duration_ms = CASE WHEN :durationMs > 0 THEN :durationMs ELSE duration_ms END " +
+            "WHERE media_id = :mediaId AND source_key = :sourceKey",
     )
-    fun updateTrack(mediaId: String, durationMs: Long, now: Long): Int
+    fun updateTrack(mediaId: String, sourceKey: String, durationMs: Long, now: Long): Int
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insertTrack(track: TrackRow)
@@ -233,11 +306,20 @@ interface AnalysisDao {
     @Query("SELECT COALESCE(SUM(payload_bytes), 0) FROM analysis_segment")
     fun detailBytes(): Long
 
-    @Query("SELECT media_id, kind, payload_bytes, last_used_at FROM analysis_segment ORDER BY last_used_at ASC")
+    @Query("SELECT media_id, source_key, kind, payload_bytes, last_used_at FROM analysis_segment ORDER BY last_used_at ASC")
     fun segmentsByAge(): List<SegmentSize>
 
-    @Query("DELETE FROM analysis_segment WHERE media_id = :mediaId AND kind = :kind")
-    fun deleteSegment(mediaId: String, kind: String)
+    @Query("DELETE FROM analysis_segment WHERE media_id = :mediaId AND source_key = :sourceKey AND kind = :kind")
+    fun deleteSegment(mediaId: String, sourceKey: String, kind: String)
+
+    @Query("DELETE FROM analysis_segment WHERE media_id = :mediaId AND source_key = :sourceKey")
+    fun deleteSegmentsFor(mediaId: String, sourceKey: String): Int
+
+    @Query("DELETE FROM embedding WHERE media_id = :mediaId AND source_key = :sourceKey")
+    fun deleteEmbeddingsFor(mediaId: String, sourceKey: String): Int
+
+    @Query("DELETE FROM track_features WHERE media_id = :mediaId AND source_key = :sourceKey")
+    fun deleteFeaturesFor(mediaId: String, sourceKey: String): Int
 
     @Query("DELETE FROM analysis_segment WHERE analyzer_version != :version")
     fun deleteStaleSegments(version: Int): Int
@@ -248,8 +330,8 @@ interface AnalysisDao {
     @Query("SELECT COUNT(*) FROM track_features")
     fun featuresCount(): Long
 
-    @Query("SELECT * FROM track_features WHERE media_id = :mediaId AND scope = :scope")
-    fun features(mediaId: String, scope: String): FeaturesRow?
+    @Query("SELECT * FROM track_features WHERE media_id = :mediaId AND source_key = :sourceKey AND scope = :scope")
+    fun features(mediaId: String, sourceKey: String, scope: String): FeaturesRow?
 
     @Query(
         "SELECT kind, COUNT(*) AS segment_count, COALESCE(SUM(payload_bytes), 0) AS total_bytes, " +
@@ -263,8 +345,11 @@ interface AnalysisDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun putTagScores(rows: List<TagScoreRow>)
 
-    @Query("DELETE FROM tag_score WHERE media_id = :mediaId AND model = :model")
-    fun deleteTagScores(mediaId: String, model: String)
+    @Query("DELETE FROM tag_score WHERE media_id = :mediaId AND source_key = :sourceKey AND model = :model")
+    fun deleteTagScores(mediaId: String, sourceKey: String, model: String)
+
+    @Query("DELETE FROM tag_score WHERE media_id = :mediaId AND source_key = :sourceKey")
+    fun deleteTagScoresFor(mediaId: String, sourceKey: String): Int
 
     @Query("SELECT COUNT(*) FROM embedding")
     fun embeddingCount(): Long
@@ -276,13 +361,16 @@ interface AnalysisDao {
     fun vectors(model: String, dtype: String, startUs: Long): List<StoredVector>
 
     @Query(
-        "SELECT media_id, vector FROM embedding WHERE media_id = :mediaId AND model = :model AND dtype = :dtype " +
-            "AND start_us = :startUs LIMIT 1",
+        "SELECT media_id, vector FROM embedding WHERE media_id = :mediaId AND source_key = :sourceKey " +
+            "AND model = :model AND dtype = :dtype AND start_us = :startUs LIMIT 1",
     )
-    fun vector(mediaId: String, model: String, dtype: String, startUs: Long): StoredVector?
+    fun vector(mediaId: String, sourceKey: String, model: String, dtype: String, startUs: Long): StoredVector?
 
-    @Query("SELECT label, score FROM tag_score WHERE media_id = :mediaId AND model = :model ORDER BY score DESC LIMIT :limit")
-    fun topTags(mediaId: String, model: String, limit: Int): List<TagScore>
+    @Query(
+        "SELECT label, score FROM tag_score WHERE media_id = :mediaId AND source_key = :sourceKey " +
+            "AND model = :model ORDER BY score DESC LIMIT :limit",
+    )
+    fun topTags(mediaId: String, sourceKey: String, model: String, limit: Int): List<TagScore>
 
     @Query("SELECT COALESCE(SUM(length(vector)), 0) FROM embedding")
     fun embeddingBytes(): Long
@@ -297,21 +385,17 @@ interface AnalysisDao {
     fun deleteTagScoresExcept(models: List<String>): Int
 
     @Query(
-        "SELECT e.media_id, e.model, e.start_us, length(e.vector) AS bytes, e.updated_at FROM embedding e " +
-            "WHERE e.start_us >= 0 AND EXISTS (" +
-            "SELECT 1 FROM analysis_segment s WHERE s.media_id = e.media_id AND s.kind = 'FULL' AND s.analyzer_version = :version" +
-            ") ORDER BY e.updated_at ASC",
-    )
-    fun redundantWindowEmbeddings(version: Int): List<EmbeddingSize>
-
-    @Query(
-        "SELECT e.media_id, e.model, e.start_us, length(e.vector) AS bytes, e.updated_at FROM embedding e " +
-            "JOIN track t ON t.media_id = e.media_id WHERE e.start_us = -1 ORDER BY t.last_used_at ASC",
+        "SELECT e.media_id, e.source_key, e.model, e.start_us, length(e.vector) AS bytes, e.updated_at FROM embedding e " +
+            "JOIN track t ON t.media_id = e.media_id AND t.source_key = e.source_key " +
+            "WHERE e.start_us = -1 ORDER BY t.last_used_at ASC",
     )
     fun fullEmbeddingsByTrackAge(): List<EmbeddingSize>
 
-    @Query("DELETE FROM embedding WHERE media_id = :mediaId AND model = :model AND start_us = :startUs")
-    fun deleteEmbedding(mediaId: String, model: String, startUs: Long)
+    @Query(
+        "DELETE FROM embedding WHERE media_id = :mediaId AND source_key = :sourceKey " +
+            "AND model = :model AND start_us = :startUs",
+    )
+    fun deleteEmbedding(mediaId: String, sourceKey: String, model: String, startUs: Long)
 }
 
 class TagScore(

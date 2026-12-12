@@ -15,7 +15,9 @@ import expo.modules.bbplayernative.telemetry.NativeLog
 import expo.modules.orpheus.mixer.OrpheusMixer
 import expo.modules.orpheus.telemetry.LogTags
 import expo.modules.orpheus.util.GeneralStorage
+import expo.modules.orpheus.util.LoudnessStorage
 import kotlin.math.abs
+import kotlin.math.log10
 
 /**
  * 歌曲之间的淡入淡出（crossfade）。
@@ -48,6 +50,8 @@ class CrossfadeController(
     private val onEvent: (name: String, body: Map<String, Any?>) -> Unit = { _, _ -> },
     /** 过渡历史（调试页用），为 null 时不记 */
     private val history: TransitionHistory? = null,
+    /** AutoMix 学习模型；为 null 或加载失败时一直走旧规则 */
+    private val autoMix: AutoMixScorer? = null,
 ) {
     /**
      * ARMED：辅助播放器在预载，等切点。SPLICED：上一首已经交给辅助 deck，主播放器还静音放着上一首，等下一首该进来。
@@ -78,6 +82,25 @@ class CrossfadeController(
     private var shownPlan: TransitionPlanner.Plan? = null
     private var shownFromId: String? = null
     private var shownToId: String? = null
+
+    /** 这次规划时模型和旧规则的对比结果，记录到过渡历史里 */
+    private data class AutoMixShadow(
+        val legacy: TransitionPlanner.Plan,
+        val model: TransitionPlanner.Plan,
+        val legacyScore: Double?,
+        val modelScore: Double?,
+        val candidates: Int,
+        val tailProfile: Boolean,
+        val headProfile: Boolean,
+    )
+
+    private val autoMixShadow = object : LinkedHashMap<String, AutoMixShadow>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AutoMixShadow>?) = size > 32
+    }
+
+    /** 同一首歌、同样的 FULL 数据只评一次，避免每次 poll 都重新生成候选并打分 */
+    private var autoMixEvalKey: String? = null
+    private var autoMixCached: AutoMixShadow? = null
     private var publishedSignature: String? = null
 
     /** 当前这次过渡的计划和两首歌，记过渡历史用 */
@@ -240,8 +263,8 @@ class CrossfadeController(
         if (positionMs >= durationMs - ANALYZE_LEAD_MS) {
             analyzer.request(item, TransitionAnalyzer.Kind.TAIL, durationMs)
             nextItem?.let { analyzer.request(it, TransitionAnalyzer.Kind.HEAD) }
-            analyzer.requestFull(item.mediaId, durationMs)
-            nextItem?.let { analyzer.requestFull(it.mediaId, nextDurationMs) }
+            analyzer.requestFull(item, durationMs)
+            nextItem?.let { analyzer.requestFull(it, nextDurationMs) }
         }
         val fixed = TransitionPlanner.fixed(durationMs, maxFadeMs)
         val choice = userChoice?.takeIf { it.first == key }?.second
@@ -250,27 +273,23 @@ class CrossfadeController(
         val head = TransitionPlanner.head(headEnv)
         val tailEnv = analyzer.tailEnvelope(item.mediaId, durationMs)
         val tailStatus = analyzer.status(item.mediaId, TransitionAnalyzer.Kind.TAIL)
-        val plan = when {
-            tailEnv != null ->
-                tailEnv
-                    .let { TransitionPlanner.plan(it, durationMs, maxFadeMs, head) }
-                    ?.let {
-                        // 用户选了普通过渡就不对拍
-                        if (choice == Choice.PLAIN) {
-                            it.copy(beatSkip = "user")
-                        } else {
-                            TransitionPlanner.alignBeats(
-                                it,
-                                tailEnv?.beats,
-                                headEnv?.beats,
-                                tailEnv?.key,
-                                headEnv?.key,
-                                tailEnv?.vocal,
-                                headEnv?.vocal,
-                            )
-                        }
-                    }
-                    ?: fixed
+        val rawPlan = tailEnv?.let { TransitionPlanner.plan(it, durationMs, maxFadeMs, head) }
+        val legacy = when {
+            rawPlan != null ->
+                // 用户选了普通过渡就不对拍
+                if (choice == Choice.PLAIN) {
+                    rawPlan.copy(beatSkip = "user")
+                } else {
+                    TransitionPlanner.alignBeats(
+                        rawPlan,
+                        tailEnv?.beats,
+                        headEnv?.beats,
+                        tailEnv?.key,
+                        headEnv?.key,
+                        tailEnv?.vocal,
+                        headEnv?.vocal,
+                    )
+                }
 
             // 分析还在跑，固定切点还没到准备的时候就再等等
             tailStatus == TransitionAnalyzer.Status.PENDING || tailStatus == TransitionAnalyzer.Status.NONE ->
@@ -278,6 +297,26 @@ class CrossfadeController(
 
             else -> fixed
         }
+        val shadowEnabled = GeneralStorage.isAutoMixShadowEnabled()
+        val modelEnabled = GeneralStorage.isAutoMixModelEnabled()
+        val profileKey = if (nextItem != null) {
+            "${analyzer.fullProfile(item.mediaId) != null}:${analyzer.fullProfile(nextItem.mediaId) != null}"
+        } else {
+            "none"
+        }
+        val evalKey = "$key|$profileKey|${tailEnv != null}:${headEnv != null}|${TransitionPlanner.ignoreGuards}:${TransitionPlanner.allowIntroSkip}"
+        val auto = if (rawPlan != null && choice == null && autoMix != null && (shadowEnabled || modelEnabled)) {
+            if (autoMixEvalKey != evalKey) {
+                autoMixEvalKey = evalKey
+                autoMixCached = evaluateAutoMix(rawPlan, legacy, tailEnv, headEnv, item, nextItem)
+            }
+            autoMixCached
+        } else {
+            null
+        }
+        // 模型选了一个已经来不及准备的切点就退回旧方案
+        val modelReady = auto != null && auto.model.cutMs - positionMs >= MIN_PREPARE_LEAD_MS
+        val plan = if (modelEnabled && modelReady) auto!!.model else legacy
         val cutMs = plan.cutMs
         // 下一首的开头还在分析：先不发计划，免得界面先画上一首、几秒后再补下一首（还会多一次重排）。
         // 到了该准备的时候就不等了
@@ -357,6 +396,8 @@ class CrossfadeController(
                 }
             }
         }
+        // Beatmix 两首都在唱时，对上一首的中频做人声 duck；深浅由 VocalDuck 统一决定
+        val vocalDuckGain = VocalDuck.gain(plan)
         val request = OrpheusMixer.TransitionRequest(
             sourceStartUs = sourceStartMs * 1000,
             cutUs = cutMs * 1000,
@@ -371,6 +412,7 @@ class CrossfadeController(
             echoDelayUs = (plan.echoDelayMs ?: 0L) * 1000,
             washBeforeUs = if (plan.wash) TransitionPlanner.WASH_BEFORE_MS * 1000 else 0,
             washAfterUs = if (plan.wash) TransitionPlanner.WASH_AFTER_MS * 1000 else 0,
+            vocalDuckGain = vocalDuckGain,
             outRateRampUs = TEMPO_RAMP_MS * 1000,
             sourceEndUs = mainPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { it * 1000 } ?: C.TIME_UNSET,
         )
@@ -434,6 +476,11 @@ class CrossfadeController(
                 "crossfade.cost" to plan.cost?.let { "%.2f".format(it) },
                 "crossfade.wash" to plan.wash,
                 "crossfade.vocal_clash" to plan.vocalClash?.let { "%.2f".format(it) },
+                "crossfade.vocal_duck_db" to if (vocalDuckGain < 0.999f) {
+                    "%.1f".format(20 * log10(vocalDuckGain.toDouble()))
+                } else {
+                    null
+                },
                 "crossfade.tail_beat_ms" to plan.beats?.tailBeatMs,
                 "crossfade.head_beat_ms" to plan.beats?.headBeatMs,
                 "track.duration_ms" to durationMs,
@@ -587,6 +634,170 @@ class CrossfadeController(
         return true
     }
 
+    /**
+     * Shadow 评测：只算模型会选哪个候选、和旧规则差多少，不改变这次实际播放的计划。
+     * [modelEnabled] 打开时调用方会改用返回的 [AutoMixShadow.model]，这里不区分。
+     */
+    private fun evaluateAutoMix(
+        raw: TransitionPlanner.Plan,
+        legacy: TransitionPlanner.Plan,
+        tailEnv: Envelope?,
+        headEnv: Envelope?,
+        from: MediaItem,
+        to: MediaItem?,
+    ): AutoMixShadow? {
+        val scorer = autoMix ?: return null
+        val maxFadeMs = GeneralStorage.getCrossfadeDurationMs().toLong()
+        val candidates = runCatching {
+            TransitionPlanner.candidates(
+                raw,
+                tailEnv?.beats,
+                headEnv?.beats,
+                tailEnv?.key,
+                headEnv?.key,
+                tailEnv?.vocal,
+                headEnv?.vocal,
+                tailEnv = tailEnv,
+                maxFadeMs = maxFadeMs,
+            )
+        }.onFailure {
+            NativeLog.warning(LogTags.AUDIO, "crossfade.automix_candidates_failed", error = it)
+        }.getOrNull() ?: return null
+        if (candidates.size < 2) return null
+
+        val tailProfile = analyzer.fullProfile(from.mediaId)
+        val headProfile = to?.let { analyzer.fullProfile(it.mediaId) }
+        // FULL 还没算好时用 B 站随流返回并已落盘的整曲 LUFS；都没有就让 resolver 退回 loud_p90
+        fun bilibiliLufs(item: MediaItem?): Double? {
+            val uri = item?.localConfiguration?.uri?.toString() ?: return null
+            return LoudnessStorage.getLoudnessData(uri).takeIf { it != 0.0 && it.isFinite() }
+        }
+        val tailSide = TransitionFeatureResolver.SideProfile(
+            tailEnv,
+            tailProfile?.lufs ?: bilibiliLufs(from),
+            tailProfile?.embedding,
+            tailProfile?.tags ?: emptyMap(),
+        )
+        val headSide = TransitionFeatureResolver.SideProfile(
+            headEnv,
+            headProfile?.lufs ?: bilibiliLufs(to),
+            headProfile?.embedding,
+            headProfile?.tags ?: emptyMap(),
+        )
+        fun evaluate(plan: TransitionPlanner.Plan): Triple<TransitionPlanner.Plan, DoubleArray, Double>? =
+            runCatching {
+                val features = TransitionFeatureResolver.resolve(plan, tailSide, headSide)
+                scorer.score(features)?.let { Triple(plan, features, it) }
+            }.getOrNull()
+
+        val legacyEval = evaluate(legacy)
+        val scored = candidates.mapNotNull { evaluate(it) }
+        val bestEval = scored.maxByOrNull { it.third } ?: return null
+        val model = bestEval.first
+        val bestScore = bestEval.third
+        val legacyScore = legacyEval?.third
+        val shadow = AutoMixShadow(
+            legacy = legacy,
+            model = model,
+            legacyScore = legacyScore,
+            modelScore = bestScore,
+            candidates = candidates.size,
+            tailProfile = tailProfile != null,
+            headProfile = headProfile != null,
+        )
+        autoMixShadow["${from.mediaId}->${to?.mediaId}"] = shadow
+
+        fun fmt(value: Double): String = if (value.isNaN()) "nan" else "%.3f".format(value)
+        fun featureFields(features: DoubleArray): Map<String, Any?> = mapOf(
+            "overlap_sec" to fmt(features[FeatureSchema.OVERLAP_SEC]),
+            "overlap_beats" to fmt(features[FeatureSchema.OVERLAP_BEATS]),
+            "stretch_ratio_abs" to fmt(features[FeatureSchema.STRETCH_RATIO_ABS]),
+            "cut_outro_sec" to fmt(features[FeatureSchema.CUT_OUTRO_SEC]),
+            "cut_intro_sec" to fmt(features[FeatureSchema.CUT_INTRO_SEC]),
+            "win_vocal_overlap_sec" to fmt(features[FeatureSchema.WIN_VOCAL_OVERLAP_SEC]),
+            "win_vocal_a_mean" to fmt(features[FeatureSchema.WIN_VOCAL_A_MEAN]),
+            "win_vocal_b_mean" to fmt(features[FeatureSchema.WIN_VOCAL_B_MEAN]),
+            "win_energy_bump_db" to fmt(features[FeatureSchema.WIN_ENERGY_BUMP_DB]),
+            "win_loud_jump_abs_db" to fmt(features[FeatureSchema.WIN_LOUD_JUMP_ABS_DB]),
+            "grid_align_err_ms" to fmt(features[FeatureSchema.GRID_ALIGN_ERR_MS]),
+            "bpm_diff_pct" to fmt(features[FeatureSchema.BPM_DIFF_PCT]),
+            "camelot_dist" to fmt(features[FeatureSchema.CAMELOT_DIST]),
+            "is_phrase_aligned" to fmt(features[FeatureSchema.IS_PHRASE_ALIGNED]),
+        )
+        val modeCounts = scored.groupingBy { it.first.mode.name }.eachCount()
+            .entries.joinToString(",") { "${it.key}:${it.value}" }
+        NativeLog.info(
+            LogTags.AUDIO,
+            "crossfade.automix_pool",
+            mapOf(
+                "from" to from.mediaId,
+                "to" to to?.mediaId,
+                "candidates" to scored.size,
+                "modes" to modeCounts,
+                "max_fade_ms" to maxFadeMs,
+                "intro_skip" to TransitionPlanner.allowIntroSkip,
+                "guards_off" to TransitionPlanner.ignoreGuards,
+                "tail_beats" to (tailEnv?.beats != null),
+                "head_beats" to (headEnv?.beats != null),
+                "tail_vocal_curve" to (tailEnv?.vocal != null),
+                "head_vocal_curve" to (headEnv?.vocal != null),
+                "tail_full_profile" to (tailProfile != null),
+                "head_full_profile" to (headProfile != null),
+            ),
+        )
+        scored.sortedByDescending { it.third }.take(5).forEachIndexed { index, item ->
+            NativeLog.info(
+                LogTags.AUDIO,
+                "crossfade.automix_candidate",
+                buildMap {
+                    put("rank", index + 1)
+                    put("mode", item.first.mode.name)
+                    put("cut_ms", item.first.cutMs)
+                    put("in_start_ms", item.first.inStartMs)
+                    put("out_hold_ms", item.first.outHoldMs)
+                    put("out_fade_ms", item.first.outFadeMs)
+                    put("in_offset_ms", item.first.inOffsetMs)
+                    put("in_fade_ms", item.first.inFadeMs)
+                    put("score", item.third)
+                    putAll(featureFields(item.second))
+                },
+            )
+        }
+        legacyEval?.let {
+            NativeLog.info(
+                LogTags.AUDIO,
+                "crossfade.automix_legacy",
+                buildMap {
+                    put("mode", it.first.mode.name)
+                    put("cut_ms", it.first.cutMs)
+                    put("in_start_ms", it.first.inStartMs)
+                    put("score", it.third)
+                    putAll(featureFields(it.second))
+                },
+            )
+        }
+        NativeLog.info(
+            LogTags.AUDIO,
+            "crossfade.automix_shadow",
+            mapOf(
+                "from" to from.mediaId,
+                "to" to to?.mediaId,
+                "legacy_mode" to legacy.mode.name,
+                "legacy_cut_ms" to legacy.cutMs,
+                "legacy_score" to legacyScore,
+                "model_mode" to model.mode.name,
+                "model_cut_ms" to model.cutMs,
+                "model_score" to bestScore,
+                "candidates" to candidates.size,
+                "tail_full_profile" to (tailProfile != null),
+                "head_full_profile" to (headProfile != null),
+                "guards_off" to TransitionPlanner.ignoreGuards,
+                "changed" to (model.mode != legacy.mode || model.cutMs != legacy.cutMs || model.inStartMs != legacy.inStartMs),
+            ),
+        )
+        return shadow
+    }
+
     /** 记一条过渡历史：[outcome] 是 done、skipped、aborted、cancelled、interrupted */
     private fun record(
         outcome: String,
@@ -610,6 +821,7 @@ class CrossfadeController(
             fun key(env: Envelope?) = env?.key?.let {
                 mapOf("name" to it.name, "camelot" to it.camelot, "confidence" to it.confidence)
             }
+            val auto = from?.mediaId?.let { fromId -> autoMixShadow["$fromId->${to?.mediaId}"] }
             h.add(
                 mapOf(
                     "at" to System.currentTimeMillis(),
@@ -626,6 +838,20 @@ class CrossfadeController(
                     "headKey" to key(head),
                     "mixer" to mixerStats,
                     "userChoice" to userChoice?.second,
+                    "automix" to auto?.let {
+                        mapOf(
+                            "legacyMode" to it.legacy.mode.name,
+                            "legacyCutMs" to it.legacy.cutMs,
+                            "legacyScore" to it.legacyScore,
+                            "modelMode" to it.model.mode.name,
+                            "modelCutMs" to it.model.cutMs,
+                            "modelInStartMs" to it.model.inStartMs,
+                            "modelScore" to it.modelScore,
+                            "candidates" to it.candidates,
+                            "tailProfile" to it.tailProfile,
+                            "headProfile" to it.headProfile,
+                        )
+                    },
                 ),
             )
         }.onFailure { NativeLog.warning(LogTags.AUDIO, "crossfade.history_failed", error = it) }
@@ -639,8 +865,8 @@ class CrossfadeController(
         toId: String? = null,
         skipReason: String? = null,
     ) {
-        val signature = "$phase|$fromId|$toId|${plan?.mode}|${plan?.cutMs}|${plan?.inOffsetMs}|${plan?.inStartMs}|" +
-            "${plan?.beatSkip}|${plan?.source}|$skipReason|${userChoice?.second}"
+        // 面板展示的字段都要进签名；只比 mode/切点会让 wash、auxSpeed 等变化被吞掉
+        val signature = "$phase|$fromId|$toId|${plan?.let { TransitionReport.plan(it) }}|$skipReason|${userChoice?.second}"
         if (signature == publishedSignature) return
         publishedSignature = signature
         shownPlan = plan

@@ -1,0 +1,1495 @@
+<doc>
+  <h1 id="aZ_o8HxL">AutoMix Transition Value Function (Q(s, a)) 设计与实施规格书</h1>
+  <p id="V2Fy-R5g">这份文档把现有 AutoMix 规划器从“手写条件树直接选模式”改成“先生成合法候选，再用学习型动作价值函数排序”。目标不是让模型接管所有决策，而是把<b>在合法候选里选哪个</b>交给数据，同时保留现有节拍网格、混音器和硬物理护栏。</p>
+  <alert id="xXrQ-5xG" type="important">
+    <p><b>契约修正：</b>原方案标题写的是 32 维，但特征表实际有 36 项（索引 0..35）。本规格书统一以 <code>FEATURE_VERSION = 1</code>、<code>FEATURE_COUNT = 36</code> 为准。实现、导出、训练和 Kotlin 推理都必须按 36 维校验；不要按 32 维落地。</p>
+  </alert>
+  <p id="h9mjUmPO">本文把 <code>Q(s_A, s_B, a)</code> 当作一个<b>候选动作排序分数</b>使用，不把它解释成强化学习里的概率价值。训练目标是 pairwise preference：同一对 A/B 的两个合法候选，哪个在盲听里更好。线上只用 <code>argmax</code> 排序，不做阈值决策。</p>
+  <h2 id="oszbw70E">1. 目标、边界与不可违背的约束</h2>
+  <h3 id="cAHYVXU7">1.1 目标</h3>
+  <ul id="oCpeAPgM">
+    <li id="wgDioLoP">用数据驱动模型替换 <code>TransitionPlanner</code> 里“多条件打分 + 模式选择”的最终决策部分。</li>
+    <li id="7B2HvMvc">保留现有 <code>CandidateGenerator</code> 的合法性约束、节拍网格、锚点计算和 <code>OrpheusMixer</code> 执行层。</li>
+    <li id="tyAy-y3l">离线训练与端侧推理共用同一份 Kotlin 特征提取代码，做到 0% training-serving skew。</li>
+    <li id="RvggfAI9">模型不可用、特征全缺失或候选池为空时，能无感回退到当前规划器。</li>
+  </ul>
+  <h3 id="sZFdjf4p">1.2 非目标</h3>
+  <ul id="20NKDpa6">
+    <li id="5sSzpUwM">不引入 ONNX Runtime、LightGBM C++ SO 或任何新的原生推理依赖。</li>
+    <li id="UHZviiFA">不让模型决定“能不能切”“能不能截断前奏/尾奏”“会不会削波”这类物理底线。</li>
+    <li id="BYBjXaQo">不在首版做在线学习、强化学习探索或按用户实时反馈更新模型。</li>
+    <li id="fuOUrG9F">不替换 BeatTracker、KeyDetector、VocalDetector 或混音器 DSP。</li>
+  </ul>
+  <h2 id="TPMe16N4">2. 分层架构</h2>
+  <mermaid id="TrQ2-qMg">flowchart LR
+  DB[(SQLite&lt;br/&gt;TRACK / ANALYSIS_SEGMENT&lt;br/&gt;TRACK_FEATURES / EMBEDDING / TAG_SCORE)]
+  CG[CandidateGenerator&lt;br/&gt;合法动作枚举&lt;br/&gt;硬护栏预过滤]
+  FR[&quot;FeatureResolver&lt;br/&gt;作用域回退 + 切片&lt;br/&gt;DoubleArray[36]&quot;]
+  TS[TransitionScorer&lt;br/&gt;Kotlin GBDT&lt;br/&gt;逐候选 logit]
+  SEL[Selector&lt;br/&gt;argmax + 确定性 tie-break]
+  EXEC[OrpheusMixer&lt;br/&gt;执行现有过渡]
+  TRACE[TraceLogger&lt;br/&gt;Top-K / 特征 / 版本]
+  FALLBACK[Legacy Planner&lt;br/&gt;回退路径]
+
+  DB --&gt; CG
+  CG --&gt; FR
+  FR --&gt; TS
+  TS --&gt; SEL
+  SEL --&gt; EXEC
+  SEL --&gt; TRACE
+  CG -. 无合法候选 .-&gt; FALLBACK
+  TS -. 模型不可用 .-&gt; FALLBACK
+  FALLBACK --&gt; EXEC</mermaid>
+  <table id="YOZrP4ft">
+    <tr>
+      <th>
+        <p>层</p>
+      </th>
+      <th>
+        <p>职责</p>
+      </th>
+      <th>
+        <p>不做什么</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><code>CandidateGenerator</code></p>
+      </td>
+      <td>
+        <p>从当前 A/B 状态枚举合法动作与参数；执行硬护栏；输出候选列表和动作元数据。</p>
+      </td>
+      <td>
+        <p>不计算学习特征，不调用模型，不用旧规则分数提前淘汰候选。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>FeatureResolver</code></p>
+      </td>
+      <td>
+        <p>按作用域回退协议读取摘要、payload、embedding 和标签；计算 36 维定长向量；缺失保留 <code>NaN</code>。</p>
+      </td>
+      <td>
+        <p>不做模式选择，不把缺失填成 0，不在 Python 里复制一套逻辑。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>TransitionScorer</code></p>
+      </td>
+      <td>
+        <p>加载扁平 GBDT 模型，对每个候选输出一个标量 logit。</p>
+      </td>
+      <td>
+        <p>不做特征工程，不做硬拦截，不输出概率解释。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>Selector</code></p>
+      </td>
+      <td>
+        <p>取最高分候选；同分时按稳定规则 tie-break；记录 Top-K。</p>
+      </td>
+      <td>
+        <p>不修改候选参数，不越过硬护栏。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>TraceLogger</code></p>
+      </td>
+      <td>
+        <p>记录候选、分数、特征向量、模型版本和回退原因，供调试页与离线复盘。</p>
+      </td>
+      <td>
+        <p>不在主线程做重 IO。</p>
+      </td>
+    </tr>
+  </table>
+  <h2 id="Rw_6D7c4">3. 硬物理护栏</h2>
+  <p id="Kzlv-2nK">以下条件全部在 <code>CandidateGenerator</code> 内拦截，不进入打分池。任何一个候选被拦截都要记录原因；如果全部候选被拦截，直接走 <code>Legacy Planner</code> 的安全路径。</p>
+  <table id="kA82puSm">
+    <tr>
+      <th>
+        <p>护栏</p>
+      </th>
+      <th>
+        <p>判定</p>
+      </th>
+      <th>
+        <p>处理</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>音频长度不足</p>
+      </td>
+      <td>
+        <p>A 尾段或 B 头段不足以支撑候选所需的重叠、淡出、淡入或锚点。</p>
+      </td>
+      <td>
+        <p>丢弃候选；不靠模型判断。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>Natural 模式禁止截断</p>
+      </td>
+      <td>
+        <p><code>cut_intro_sec</code> 或 <code>cut_outro_sec</code> 大于 0。</p>
+      </td>
+      <td>
+        <p>Natural 模式硬拦截；只有显式允许截断的模式才生成。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>预测削波不可恢复</p>
+      </td>
+      <td>
+        <p>按候选增益、重叠和限幅器余量预测仍会超过安全峰值。</p>
+      </td>
+      <td>
+        <p>丢弃候选；不允许模型用“听感好”抵消削波。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>BPM 拉伸越界</p>
+      </td>
+      <td>
+        <p><code>stretch_ratio</code> 超出混音器硬上限，或变速后有效 BPM 超出可执行范围。</p>
+      </td>
+      <td>
+        <p>丢弃候选；倍速/半速折叠只允许在合法范围内。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>节拍网格无效</p>
+      </td>
+      <td>
+        <p>候选锚点落在网格有效区间外，或所需拍数无法覆盖。</p>
+      </td>
+      <td>
+        <p>丢弃候选；不把 <code>grid_align_err_ms</code> 当成“可以容忍”。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>动作定义不成立</p>
+      </td>
+      <td>
+        <p>例如 Echo-Out 没有可用的上一首尾部网格，或候选参数互相矛盾。</p>
+      </td>
+      <td>
+        <p>丢弃候选并记录动作级原因。</p>
+      </td>
+    </tr>
+  </table>
+  <h2 id="2Cae2Zd_">4. 候选动作空间</h2>
+  <p id="ZTjH8Yw8">首版保持现有混音器能执行的四种动作，不新增 DSP 能力。候选由动作参数唯一标识，避免同一组参数被重复打分。</p>
+  <p id="cg-impl-20261211">实现落点：<code>TransitionPlanner.candidates(...)</code> 复用 <code>beatMix</code> 的代价寻优循环，返回按代价排序、上限 16 且确定性的候选；同时保留未经节拍对齐的原始 <code>Plan</code> 与 <code>ECHO_OUT</code> 作为可选动作。两侧节拍都不可靠时追加一个 3 秒普通交叉，保证至少两个可听候选。是否存在 <code>FULL</code> 不影响候选生成。</p>
+  <table id="LyuRAb-Z">
+    <tr>
+      <th>
+        <p>动作</p>
+      </th>
+      <th>
+        <p>含义</p>
+      </th>
+      <th>
+        <p>关键参数</p>
+      </th>
+      <th>
+        <p>硬约束</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><code>BEAT_MIX</code></p>
+      </td>
+      <td>
+        <p>按拍对齐的交叉混合，可带 BPM 拉伸与低音互换。</p>
+      </td>
+      <td>
+        <p><code>beats</code>、锚点、<code>stretch_ratio</code>、<code>bass_swap</code></p>
+      </td>
+      <td>
+        <p>两侧网格有效；锚点不越界；拉伸不越界。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>ECHO_OUT</code></p>
+      </td>
+      <td>
+        <p>上一首在尾部锚点停住，送进回声，再让下一首进入。</p>
+      </td>
+      <td>
+        <p>尾部锚点、回声间隔、进入延迟</p>
+      </td>
+      <td>
+        <p>尾部网格有效；人声避让和回声间隔可执行。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>CROSSFADE</code></p>
+      </td>
+      <td>
+        <p>固定重叠时长的普通交叉淡化，不要求对拍。</p>
+      </td>
+      <td>
+        <p><code>overlap_sec</code>、曲线</p>
+      </td>
+      <td>
+        <p>两侧音频长度足够；不触发削波。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>FADE_THEN_CUT</code></p>
+      </td>
+      <td>
+        <p>先淡出再切，适合不能对拍或需要硬收的场景。</p>
+      </td>
+      <td>
+        <p><code>cut_outro_sec</code>、<code>cut_intro_sec</code>、淡出时长</p>
+      </td>
+      <td>
+        <p>Natural 模式禁止截断；Aggressive 模式受上限约束。</p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="O5TE52R_">4.1 候选生成规则</h3>
+  <ul id="PLVOkcYc">
+    <li id="2LrjKfcJ">从现有 <code>TransitionPlanner</code> 的候选枚举逻辑中抽出纯函数，输出带动作签名的候选对象。</li>
+    <li id="ulTT_R06">候选合法性只依赖 TAIL/HEAD 或可切片的 FULL；<b>没有 FULL 不能成为拒绝生成候选的理由</b>，否则只有头尾数据的歌会被系统性跳过。</li>
+    <li id="FrkEukt-">每个候选的签名建议为 <code>(mode, cut_outro_ms, cut_intro_ms, overlap_ms, stretch_ppm, bass_swap, anchor_beat)</code>，签名相同只保留一个。</li>
+    <li id="ev3uwRJv">首版候选上限 <code>K = 16</code>。超过上限时按动作分层和切点分桶做确定性抽样，保留策略不同、切点差异大的候选；<b>不要用旧规则分数提前裁剪</b>，否则模型只能学到旧规则的影子。</li>
+    <li id="973gKvcd">候选生成必须可复现：同一输入、同一随机种子，输出顺序一致；tie-break 也必须是确定性的。</li>
+  </ul>
+  <h2 id="JGSG8hUM">5. FeatureResolver 协议</h2>
+  <h3 id="laP3E62F">5.1 作用域回退</h3>
+  <table id="6zCC8V0M">
+    <tr>
+      <th>
+        <p>对象</p>
+      </th>
+      <th>
+        <p>首选</p>
+      </th>
+      <th>
+        <p>降级</p>
+      </th>
+      <th>
+        <p>说明</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>A 歌切出侧</p>
+      </td>
+      <td>
+        <p><code>TAIL</code> 且 <code>status = OK</code></p>
+      </td>
+      <td>
+        <p><code>FULL</code> 的末尾窗口</p>
+      </td>
+      <td>
+        <p><code>TAIL</code> 缺失、版本不匹配或状态非 OK 时降级；<code>FULL</code> 只取最后 45 秒对应区域。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>B 歌切入侧</p>
+      </td>
+      <td>
+        <p><code>HEAD</code> 且 <code>status = OK</code></p>
+      </td>
+      <td>
+        <p><code>FULL</code> 的开头窗口</p>
+      </td>
+      <td>
+        <p><code>HEAD</code> 缺失、版本不匹配或状态非 OK 时降级；<code>FULL</code> 只取最前 30 秒对应区域。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>lufs</code></p>
+      </td>
+      <td>
+        <p>各自 <code>FULL</code> 行的 <code>integrated_lufs</code></p>
+      </td>
+      <td>
+        <p>两侧 <code>loud_p90</code> 的差值</p>
+      </td>
+      <td>
+        <p>任一 <code>lufs</code> 缺失才退回 <code>loud_p90</code>；不要混用两种口径。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>perc</code></p>
+      </td>
+      <td>
+        <p><code>TAIL</code> / <code>HEAD</code> 行</p>
+      </td>
+      <td>
+        <p>无</p>
+      </td>
+      <td>
+        <p>降级到 <code>FULL</code> 时该侧 <code>perc</code> 填 <code>NaN</code>。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>EffNet / 标签</p>
+      </td>
+      <td>
+        <p>A、B 都有 <code>discogs-effnet/FULL</code></p>
+      </td>
+      <td>
+        <p>无</p>
+      </td>
+      <td>
+        <p>任一缺失则所有语义特征填 <code>NaN</code>；标签还要求 <code>TAG_SCORE</code> 非空。</p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="4ygpuVvB">5.2 时间轴与切片</h3>
+  <ul id="xBILN76O">
+    <li id="z3gr6ixQ"><code>payload</code> 里的 <code>startUs</code>、<code>blockUs</code>、<code>vocal.firstCenterUs</code>、<code>vocal.hopUs</code>、节拍时间全部先换算到原曲绝对微秒坐标。</li>
+    <li id="XOnGTclI">交接窗以候选的切出锚点和切入锚点为中心，A 侧取切出前、B 侧取切入后；任何越界窗口直接产生 <code>NaN</code>，不要 clamp 成看似合法的值。</li>
+    <li id="JnrudUBX"><code>vocal</code> 曲线的采样是约 512ms 一窗、每窗约 2.06 秒音频；计算重叠积分时按窗口中心对齐，不假设逐音频帧。</li>
+    <li id="4Q--pTPd">如果 <code>payload</code> 版本、<code>analyzer_version</code> 或时长与当前分析器不匹配，按缺失处理，不要把旧曲线混进新网格。</li>
+  </ul>
+  <h3 id="-N4Z7MuF">5.3 缺失值规则</h3>
+  <ul id="GV_borSK">
+    <li id="2FjICwcR">所有缺失特征保留 <code>Double.NaN</code>；禁止填 <code>0.0</code>，禁止用全局均值代替。</li>
+    <li id="WE4wNMkp">只有“动作本身没有这个维度”的字段才填固定值，例如非对拍动作的 <code>overlap_beats</code> 填 <code>NaN</code>、<code>is_octave_folded</code> 填 <code>0.0</code>，按特征表定义执行。</li>
+    <li id="Lfs9exo-">JSONL 不能表达 NaN，导出时写 <code>null</code>；Python 载入后显式映射为 <code>numpy.nan</code>，并校验数组长度和顺序。</li>
+  </ul>
+  <h3 id="-nBMZafk">5.4 只有 TAIL/HEAD、没有 FULL 的路径</h3>
+  <p id="IzpV8LDg">没有 <code>FULL</code> 不是异常分支，而是线上常态。A 只有 <code>TAIL</code>、B 只有 <code>HEAD</code> 时，模型仍应正常打分；<code>CandidateGenerator</code> 也不能把“存在 FULL”当作生成候选的前提。</p>
+  <table id="g0V9YKu7">
+    <tr>
+      <th>
+        <p>数据形态</p>
+      </th>
+      <th>
+        <p>仍可计算</p>
+      </th>
+      <th>
+        <p>填 NaN</p>
+      </th>
+      <th>
+        <p>说明</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>A 只有 <code>TAIL</code></p>
+      </td>
+      <td>
+        <p>动作 0..10、交接窗 11..17、切缝 18..28 中的尾奏/节拍/人声特征、<code>a_block_ms</code></p>
+      </td>
+      <td>
+        <p><code>lufs</code>、语义 29..33</p>
+      </td>
+      <td>
+        <p><code>macro_loud_diff_abs_db</code> 改用 A/B 各自的 <code>loud_p90</code>；<code>a_perc</code> 和 <code>a_tail_fade_sec</code> 仍可用。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>B 只有 <code>HEAD</code></p>
+      </td>
+      <td>
+        <p>动作 0..10、交接窗 11..17、切缝 18..28 中的前奏/节拍/人声特征、<code>b_block_ms</code></p>
+      </td>
+      <td>
+        <p><code>lufs</code>、语义 29..33</p>
+      </td>
+      <td>
+        <p><code>macro_loud_diff_abs_db</code> 改用 <code>loud_p90</code>；<code>b_perc</code> 和 <code>b_head_is_sharp</code> 仍可用。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>A/B 都没有 <code>FULL</code></p>
+      </td>
+      <td>
+        <p>动作、交接窗、切缝和精度特征；尤其是双人声重叠、响度跳变、节拍对齐和 BPM 差</p>
+      </td>
+      <td>
+        <p>EffNet 余弦、标签 Jaccard、三个曲风特征</p>
+      </td>
+      <td>
+        <p>模型必须仅凭“可执行动作 + 头尾窗口 + 节拍/响度/人声”做决定；这是冷启动主路径。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>一侧 FULL、一侧只有头/尾</p>
+      </td>
+      <td>
+        <p>两侧的动作与窗口特征；FULL 侧可提供 <code>lufs</code> 和语义信息</p>
+      </td>
+      <td>
+        <p>缺失侧的 <code>lufs</code>、语义特征；非 FULL 侧的 <code>perc</code></p>
+      </td>
+      <td>
+        <p>语义特征按“A、B 都有 FULL”规则处理；不要用单侧语义猜另一侧。</p>
+      </td>
+    </tr>
+  </table>
+  <h2 id="xp5SYfZO">6. 36 维特征契约</h2>
+  <p id="-PcmgKWK"><code>FeatureSchema.kt</code> 必须同时保存版本、维度、名称和索引常量。以下顺序是训练与推理的共同契约；任何增删、重排或语义变化都必须递增 <code>FEATURE_VERSION</code>，并重新训练模型。</p>
+  <h3 id="HmMN2q7h">6.1 动作与切缝参数（0..10）</h3>
+  <table id="flCRVHzT">
+    <tr>
+      <th>
+        <p>索引</p>
+      </th>
+      <th>
+        <p>名称</p>
+      </th>
+      <th>
+        <p>定义</p>
+      </th>
+      <th>
+        <p>缺失</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>0</p>
+      </td>
+      <td>
+        <p><code>is_beat_mix</code></p>
+      </td>
+      <td>
+        <p>候选为 <code>BEAT_MIX</code> 时 1.0，否则 0.0。</p>
+      </td>
+      <td>
+        <p>无</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>1</p>
+      </td>
+      <td>
+        <p><code>is_echo_out</code></p>
+      </td>
+      <td>
+        <p>候选为 <code>ECHO_OUT</code> 时 1.0，否则 0.0。</p>
+      </td>
+      <td>
+        <p>无</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>2</p>
+      </td>
+      <td>
+        <p><code>is_fade_then_cut</code></p>
+      </td>
+      <td>
+        <p>候选为 <code>FADE_THEN_CUT</code> 时 1.0，否则 0.0。</p>
+      </td>
+      <td>
+        <p>无</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>3</p>
+      </td>
+      <td>
+        <p><code>is_crossfade</code></p>
+      </td>
+      <td>
+        <p>普通 <code>CROSSFADE</code> 或其余兜底策略时 1.0，否则 0.0。</p>
+      </td>
+      <td>
+        <p>无</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>4</p>
+      </td>
+      <td>
+        <p><code>overlap_sec</code></p>
+      </td>
+      <td>
+        <p>候选重叠总时长，秒。</p>
+      </td>
+      <td>
+        <p>无</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>5</p>
+      </td>
+      <td>
+        <p><code>overlap_beats</code></p>
+      </td>
+      <td>
+        <p>候选重叠拍数。</p>
+      </td>
+      <td>
+        <p>非对拍策略填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>6</p>
+      </td>
+      <td>
+        <p><code>stretch_ratio_abs</code></p>
+      </td>
+      <td>
+        <p><code>abs(stretch_ratio - 1.0)</code>；无变速为 0.0。</p>
+      </td>
+      <td>
+        <p>无</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>7</p>
+      </td>
+      <td>
+        <p><code>is_octave_folded</code></p>
+      </td>
+      <td>
+        <p>是否触发倍速/半速折叠。</p>
+      </td>
+      <td>
+        <p>非对拍策略填 0.0</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>8</p>
+      </td>
+      <td>
+        <p><code>cut_outro_sec</code></p>
+      </td>
+      <td>
+        <p>A 歌被截断的可听尾奏时长，秒。</p>
+      </td>
+      <td>
+        <p>无</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>9</p>
+      </td>
+      <td>
+        <p><code>cut_intro_sec</code></p>
+      </td>
+      <td>
+        <p>B 歌被跳过的可听前奏时长，秒。</p>
+      </td>
+      <td>
+        <p>无</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>10</p>
+      </td>
+      <td>
+        <p><code>has_bass_swap</code></p>
+      </td>
+      <td>
+        <p>是否启用 LR4 低音互换。</p>
+      </td>
+      <td>
+        <p>无</p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="gVyExl0Y">6.2 交接窗特征（11..17）</h3>
+  <table id="FY9ifjvc">
+    <tr>
+      <th>
+        <p>索引</p>
+      </th>
+      <th>
+        <p>名称</p>
+      </th>
+      <th>
+        <p>定义</p>
+      </th>
+      <th>
+        <p>缺失</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>11</p>
+      </td>
+      <td>
+        <p><code>win_vocal_overlap_sec</code></p>
+      </td>
+      <td>
+        <p>交接窗内双人声软重叠积分 <code>sum(pA(t) * pB(t) * dt)</code>，秒。</p>
+      </td>
+      <td>
+        <p>任一侧无人声曲线填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>12</p>
+      </td>
+      <td>
+        <p><code>win_vocal_a_mean</code></p>
+      </td>
+      <td>
+        <p>A 歌交接窗内平均人声激活概率，范围 0..1。</p>
+      </td>
+      <td>
+        <p>无曲线填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>13</p>
+      </td>
+      <td>
+        <p><code>win_vocal_b_mean</code></p>
+      </td>
+      <td>
+        <p>B 歌交接窗内平均人声激活概率，范围 0..1。</p>
+      </td>
+      <td>
+        <p>无曲线填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>14</p>
+      </td>
+      <td>
+        <p><code>win_loud_jump_abs_db</code></p>
+      </td>
+      <td>
+        <p><code>abs(B 切入后 4 秒中位响度 - A 切出前 4 秒中位响度)</code>，dB。</p>
+      </td>
+      <td>
+        <p>无包络填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>15</p>
+      </td>
+      <td>
+        <p><code>win_energy_bump_db</code></p>
+      </td>
+      <td>
+        <p>重叠段模拟叠加峰值相对 <code>max(A 前 4 秒, B 后 4 秒)</code> 的能量鼓包，dB。</p>
+      </td>
+      <td>
+        <p>无包络填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>16</p>
+      </td>
+      <td>
+        <p><code>grid_align_err_ms</code></p>
+      </td>
+      <td>
+        <p>候选锚点处两首歌节拍网格的对齐残差，毫秒。<code>BEAT_MIX</code> 按拍点直接摆好，恒为 <code>0</code>；其他带锚点的策略记录为对齐把入口挪动的距离 <code>|shift_ms|</code>。</p>
+      </td>
+      <td>
+        <p>没有锚点信息（<code>beats == null</code>）填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>17</p>
+      </td>
+      <td>
+        <p><code>is_phrase_aligned</code></p>
+      </td>
+      <td>
+        <p>A 切出点与 B 切入点均落在小节强拍或乐句边界时 1.0，否则 0.0。</p>
+      </td>
+      <td>
+        <p>无节拍网格填 <code>NaN</code></p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="5fSPKbEe">6.3 切缝与宏观特征（18..28）</h3>
+  <table id="VuMcDFIP">
+    <tr>
+      <th>
+        <p>索引</p>
+      </th>
+      <th>
+        <p>名称</p>
+      </th>
+      <th>
+        <p>定义</p>
+      </th>
+      <th>
+        <p>缺失</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>18</p>
+      </td>
+      <td>
+        <p><code>bpm_mean</code></p>
+      </td>
+      <td>
+        <p>折叠对齐后的两侧平均 BPM：<code>(bpm_A + bpm_B_folded) / 2</code>。</p>
+      </td>
+      <td>
+        <p>任一缺失填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>19</p>
+      </td>
+      <td>
+        <p><code>bpm_diff_pct</code></p>
+      </td>
+      <td>
+        <p>考虑 1x、2x、0.5x 后的最小相对 BPM 差百分比。</p>
+      </td>
+      <td>
+        <p>任一缺失填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>20</p>
+      </td>
+      <td>
+        <p><code>beat_conf_min</code></p>
+      </td>
+      <td>
+        <p><code>min(beat_conf_A, beat_conf_B)</code>。</p>
+      </td>
+      <td>
+        <p>任一缺失填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>21</p>
+      </td>
+      <td>
+        <p><code>bar_match</code></p>
+      </td>
+      <td>
+        <p>两侧 <code>bar</code> 拍号一致为 1.0，冲突为 0.0。</p>
+      </td>
+      <td>
+        <p>任一缺失填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>22</p>
+      </td>
+      <td>
+        <p><code>camelot_dist</code></p>
+      </td>
+      <td>
+        <p><code>min(abs(nA - nB), 12 - abs(nA - nB)) + I(mA != mB)</code>，范围 0..7。</p>
+      </td>
+      <td>
+        <p>任一缺失填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>23</p>
+      </td>
+      <td>
+        <p><code>key_conf_min</code></p>
+      </td>
+      <td>
+        <p><code>min(key_conf_A, key_conf_B)</code>。</p>
+      </td>
+      <td>
+        <p>任一缺失填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>24</p>
+      </td>
+      <td>
+        <p><code>a_tail_fade_sec</code></p>
+      </td>
+      <td>
+        <p>A 歌 <code>tail_fade_ms / 1000.0</code>，秒。</p>
+      </td>
+      <td>
+        <p>缺失填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>25</p>
+      </td>
+      <td>
+        <p><code>b_head_is_sharp</code></p>
+      </td>
+      <td>
+        <p>B 歌 <code>head_shape == SHARP</code> 为 1.0，其余非空形态为 0.0。</p>
+      </td>
+      <td>
+        <p>缺失填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>26</p>
+      </td>
+      <td>
+        <p><code>a_perc</code></p>
+      </td>
+      <td>
+        <p>A 歌切出段打击乐比例 <code>perc</code>。</p>
+      </td>
+      <td>
+        <p>降级 <code>FULL</code> 等缺失场景填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>27</p>
+      </td>
+      <td>
+        <p><code>b_perc</code></p>
+      </td>
+      <td>
+        <p>B 歌切入段打击乐比例 <code>perc</code>。</p>
+      </td>
+      <td>
+        <p>降级 <code>FULL</code> 等缺失场景填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>28</p>
+      </td>
+      <td>
+        <p><code>macro_loud_diff_abs_db</code></p>
+      </td>
+      <td>
+        <p>优先 <code>abs(lufs_B - lufs_A)</code>；任一缺失则退回 <code>abs(loud_p90_B - loud_p90_A)</code>。</p>
+      </td>
+      <td>
+        <p>两种口径都缺失填 <code>NaN</code></p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="NJptyAPp">6.4 语义与精度特征（29..35）</h3>
+  <table id="PHd5az9X">
+    <tr>
+      <th>
+        <p>索引</p>
+      </th>
+      <th>
+        <p>名称</p>
+      </th>
+      <th>
+        <p>定义</p>
+      </th>
+      <th>
+        <p>缺失</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>29</p>
+      </td>
+      <td>
+        <p><code>effnet_cosine_sim</code></p>
+      </td>
+      <td>
+        <p>A、B 的 <code>discogs-effnet/FULL</code> 经 L2 归一化后的余弦相似度 <code>dot(u, v) / (norm(u) * norm(v))</code>。</p>
+      </td>
+      <td>
+        <p>任一非 <code>FULL</code> 填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>30</p>
+      </td>
+      <td>
+        <p><code>tag_weighted_jaccard</code></p>
+      </td>
+      <td>
+        <p><code>sum(min(pA, pB)) / sum(max(pA, pB))</code>，标签字典加权 Jaccard。</p>
+      </td>
+      <td>
+        <p>任一无标签填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>31</p>
+      </td>
+      <td>
+        <p><code>genre_elec_min</code></p>
+      </td>
+      <td>
+        <p>按 <code>---</code> 切分后，<code>Electronic</code> 根大类最高分，取 <code>min(eA, eB)</code>。</p>
+      </td>
+      <td>
+        <p>任一无标签填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>32</p>
+      </td>
+      <td>
+        <p><code>genre_rock_max</code></p>
+      </td>
+      <td>
+        <p><code>Rock</code> 根大类最高分，取 <code>max(rA, rB)</code>，用于捕捉音墙风险。</p>
+      </td>
+      <td>
+        <p>任一无标签填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>33</p>
+      </td>
+      <td>
+        <p><code>genre_ballad_max</code></p>
+      </td>
+      <td>
+        <p>子标签含 <code>Ballad</code>、<code>Acoustic</code> 或 <code>Classical</code> 的最高分，取 <code>max(bA, bB)</code>。</p>
+      </td>
+      <td>
+        <p>任一无标签填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>34</p>
+      </td>
+      <td>
+        <p><code>a_block_ms</code></p>
+      </td>
+      <td>
+        <p>A 侧实际使用的 <code>ANALYSIS_SEGMENT.block_us / 1000.0</code>，即 10、50 或 100。</p>
+      </td>
+      <td>
+        <p>缺失填 <code>NaN</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>35</p>
+      </td>
+      <td>
+        <p><code>b_block_ms</code></p>
+      </td>
+      <td>
+        <p>B 侧实际使用的 <code>ANALYSIS_SEGMENT.block_us / 1000.0</code>。</p>
+      </td>
+      <td>
+        <p>缺失填 <code>NaN</code></p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="x3heMryX">6.5 Kotlin 契约常量</h3>
+  <codeblock id="oxz8fQlx" lang="kotlin">object FeatureSchema {
+    const val VERSION = 1
+    const val COUNT = 36
+
+    const val IS_BEAT_MIX = 0
+    const val IS_ECHO_OUT = 1
+    const val IS_FADE_THEN_CUT = 2
+    const val IS_CROSSFADE = 3
+    const val OVERLAP_SEC = 4
+    const val OVERLAP_BEATS = 5
+    const val STRETCH_RATIO_ABS = 6
+    const val IS_OCTAVE_FOLDED = 7
+    const val CUT_OUTRO_SEC = 8
+    const val CUT_INTRO_SEC = 9
+    const val HAS_BASS_SWAP = 10
+    const val WIN_VOCAL_OVERLAP_SEC = 11
+    const val WIN_VOCAL_A_MEAN = 12
+    const val WIN_VOCAL_B_MEAN = 13
+    const val WIN_LOUD_JUMP_ABS_DB = 14
+    const val WIN_ENERGY_BUMP_DB = 15
+    const val GRID_ALIGN_ERR_MS = 16
+    const val IS_PHRASE_ALIGNED = 17
+    const val BPM_MEAN = 18
+    const val BPM_DIFF_PCT = 19
+    const val BEAT_CONF_MIN = 20
+    const val BAR_MATCH = 21
+    const val CAMELOT_DIST = 22
+    const val KEY_CONF_MIN = 23
+    const val A_TAIL_FADE_SEC = 24
+    const val B_HEAD_IS_SHARP = 25
+    const val A_PERC = 26
+    const val B_PERC = 27
+    const val MACRO_LOUD_DIFF_ABS_DB = 28
+    const val EFFNET_COSINE_SIM = 29
+    const val TAG_WEIGHTED_JACCARD = 30
+    const val GENRE_ELEC_MIN = 31
+    const val GENRE_ROCK_MAX = 32
+    const val GENRE_BALLAD_MAX = 33
+    const val A_BLOCK_MS = 34
+    const val B_BLOCK_MS = 35
+
+    val NAMES = arrayOf(
+        &quot;is_beat_mix&quot;, &quot;is_echo_out&quot;, &quot;is_fade_then_cut&quot;, &quot;is_crossfade&quot;,
+        &quot;overlap_sec&quot;, &quot;overlap_beats&quot;, &quot;stretch_ratio_abs&quot;, &quot;is_octave_folded&quot;,
+        &quot;cut_outro_sec&quot;, &quot;cut_intro_sec&quot;, &quot;has_bass_swap&quot;,
+        &quot;win_vocal_overlap_sec&quot;, &quot;win_vocal_a_mean&quot;, &quot;win_vocal_b_mean&quot;,
+        &quot;win_loud_jump_abs_db&quot;, &quot;win_energy_bump_db&quot;, &quot;grid_align_err_ms&quot;,
+        &quot;is_phrase_aligned&quot;, &quot;bpm_mean&quot;, &quot;bpm_diff_pct&quot;, &quot;beat_conf_min&quot;,
+        &quot;bar_match&quot;, &quot;camelot_dist&quot;, &quot;key_conf_min&quot;, &quot;a_tail_fade_sec&quot;,
+        &quot;b_head_is_sharp&quot;, &quot;a_perc&quot;, &quot;b_perc&quot;, &quot;macro_loud_diff_abs_db&quot;,
+        &quot;effnet_cosine_sim&quot;, &quot;tag_weighted_jaccard&quot;, &quot;genre_elec_min&quot;,
+        &quot;genre_rock_max&quot;, &quot;genre_ballad_max&quot;, &quot;a_block_ms&quot;, &quot;b_block_ms&quot;,
+    )
+}</codeblock>
+  <h2 id="hdI6IZF9">7. 离线采样、盲测与标注</h2>
+  <h3 id="_x-r7rwG">7.1 候选对采样</h3>
+  <ul id="SmCnqg3y">
+    <li id="65aKlt0D">在现有离线评测台新增导出命令，对每对抽样歌曲 <code>(A, B)</code> 绕过旧规则的最终 <code>argmax</code>，从合法候选池中选 2–3 个策略不同或切点差异显著的候选。</li>
+    <li id="2pBq6YnL">每个候选渲染 25 秒过渡音频：切点前 10 秒 + 重叠段 + 切点后 10 秒；左右盲测时随机交换，只暴露音频，不暴露特征和参数。</li>
+    <li id="eUHYpnGM">离线导出必须调用 Kotlin 侧同一个 <code>FeatureResolver</code>，不能在 Python 侧重新实现特征。Python 只读取导出的 36 维数组。</li>
+  </ul>
+  <h3 id="-s27FTEE">7.2 JSONL 记录格式</h3>
+  <codeblock id="2E-vfxB_" lang="json">{
+  &quot;pair_id&quot;: &quot;p_0001&quot;,
+  &quot;feature_version&quot;: 1,
+  &quot;feature_count&quot;: 36,
+  &quot;track_a_id&quot;: &quot;bilibili::BV1xJbZ62EoW&quot;,
+  &quot;track_b_id&quot;: &quot;bilibili::BV1xxxxxxxxx&quot;,
+  &quot;left&quot;: {
+    &quot;cand_id&quot;: &quot;c1&quot;,
+    &quot;audio_path&quot;: &quot;renders/p_0001_L.wav&quot;,
+    &quot;features&quot;: [1.0, 0.0, null, 10.0, 8.0, null, 0.0, 0.0, 0.0, 0.0, 1.0]
+  },
+  &quot;right&quot;: {
+    &quot;cand_id&quot;: &quot;c2&quot;,
+    &quot;audio_path&quot;: &quot;renders/p_0001_R.wav&quot;,
+    &quot;features&quot;: [0.0, 1.0, null, 6.0, null, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  },
+  &quot;label&quot;: 1,
+  &quot;meta&quot;: { &quot;mode&quot;: &quot;natural&quot; }
+}</codeblock>
+  <p id="xIoMZV7c">实际导出的 <code>features</code> 必须正好 36 项；<code>null</code> 是 <code>NaN</code> 的 JSON 表示。建议同时生成 <code>feature_schema.json</code>，记录 <code>feature_version</code>、<code>feature_count</code> 和 <code>feature_names</code>，训练脚本启动时做强校验。</p>
+  <h3 id="RwgRlApH">7.3 标注语义</h3>
+  <table id="91pwIqlB">
+    <tr>
+      <th>
+        <p>label</p>
+      </th>
+      <th>
+        <p>含义</p>
+      </th>
+      <th>
+        <p>训练处理</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><code>1</code></p>
+      </td>
+      <td>
+        <p>左边更好</p>
+      </td>
+      <td>
+        <p>左胜；展开为 ranker 的胜者/败者两行。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>-1</code></p>
+      </td>
+      <td>
+        <p>右边更好</p>
+      </td>
+      <td>
+        <p>右胜；展开为 ranker 的胜者/败者两行。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>0</code></p>
+      </td>
+      <td>
+        <p>差不多/都行（<code>verdict = tie</code>）</p>
+      </td>
+      <td>
+        <p>不丢：拆成两个方向相反的对（左胜、右胜各一组），每组权重 <code>0.3</code> 喂给 ranker，让模型学到“这一对没有明确偏好”，同时不压过明确胜负。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>0</code></p>
+      </td>
+      <td>
+        <p>都烂/跳过（<code>verdict = both_bad</code>）</p>
+      </td>
+      <td>
+        <p>直接过滤，不进训练集；单独导出到 <code>both_bad_review.jsonl</code>，用于复盘 CandidateGenerator 漏网和上游特征 Bug。</p>
+      </td>
+    </tr>
+  </table>
+  <p id="mMnN55by">配套单文件本地 HTML 盲测页：隐藏参数、随机左右置换、支持 <code>1</code>（左好）/ <code>2</code>（右好）/ <code>3</code>（差不多）/ <code>4</code>（都烂）快捷键、导出 JSONL。页面只做播放和打标，不负责特征计算。旧数据只有 <code>label</code> 没有 <code>verdict</code>：<code>label = 0</code> 一律按 <code>tie</code> 处理，导出时自动补齐字段。</p>
+  <h2 id="WGQAyRVk">8. 训练管线</h2>
+  <h3 id="EaxCm_YC">8.1 分组交叉验证</h3>
+  <p id="R4ZehLDg">按曲目分组的 5 折交叉验证，不能随机按样本切分。把每对 <code>(track_a_id, track_b_id)</code> 建成无向图，取连通分量作为分组；同一首歌永远不能同时出现在训练折和验证折。这样能避免同一首歌的 embedding、标签和切点泄漏到验证集。</p>
+  <h3 id="Bc5KCQic">8.2 缺失值增强</h3>
+  <p id="88ZkDW82">只在训练折内做增强，验证折保持真实缺失分布。每条有效 A/B 样本生成三份视图；同一条 pair 的左右候选必须使用<b>同一视图</b>，否则会破坏左右可比性。增强不能替代真实样本：训练集和验证集都必须包含“只有 TAIL/HEAD、没有 FULL”的真实 pair。</p>
+  <ol id="cQHv9kTE">
+    <li id="TENdQOaQ"><b>完整视图：</b>保留原始 36 维特征。</li>
+    <li id="9hg78wX4"><b>冷启动视图：</b>把索引 29..33（EffNet 余弦、标签 Jaccard、三个曲风特征）置为 <code>NaN</code>；同时把 <code>macro_loud_diff_abs_db</code> 改成 <code>loud_p90</code> 口径。</li>
+    <li id="HR1rFfwE"><b>头尾淘汰降级视图：</b>随机把 A 侧或 B 侧的 <code>perc</code>（26 或 27）置为 <code>NaN</code>，对应 <code>block_ms</code> 改为 100.0。</li>
+  </ol>
+  <p id="V4Yyn_dT">验证折的 no-FULL 切片不能被增强覆盖掉；否则报告会高估模型在真实冷启动歌上的能力。建议按数据形态分层统计：双侧 FULL、单侧 FULL、双侧仅 TAIL/HEAD。</p>
+  <h3 id="fiPTvIyf">8.3 Baseline：Pairwise 逻辑回归</h3>
+  <ul id="bgZO1NsH">
+    <li id="9Xb65fwJ">输入差值 <code>delta = x_win - x_lose</code>；对 <code>NaN</code> 做中位数填补并增加逐特征缺失指示列。</li>
+    <li id="OWlhavla">Z-score 标准化，使用 L2 正则；打印特征权重表做物理合理性检查。</li>
+    <li id="aeAXs3JT">至少检查 <code>win_vocal_overlap_sec</code> 权重为负、<code>win_loud_jump_abs_db</code> 权重为负、<code>macro_loud_diff_abs_db</code> 权重为负；如果方向反了，先查标签或特征，不要直接进 LightGBM。</li>
+  </ul>
+  <h3 id="2nhCD_ME">8.4 主力模型：LightGBM Pairwise Ranker</h3>
+  <ul id="OL7S5UPT">
+    <li id="B2YEdVbi">每条明确胜负标注展开为 2 行，设为 1 个独立 Query Group（<code>group = [2, 2, ...]</code>）；胜者 <code>y = 1</code>，败者 <code>y = 0</code>，行权重 <code>1.0</code>。</li>
+    <li id="tie-20261211"><code>verdict = tie</code> 同样展开为 2 行，但要生成<b>两个方向相反</b>的 Query Group（左胜、右胜各一组），每组行权重 <code>0.3</code>；这样模型不会把“差不多”误学成某一侧更好，权重也低于明确胜负。</li>
+    <li id="both-bad-20261211"><code>verdict = both_bad</code> 不进入训练集；训练脚本把它单独写到 <code>both_bad_review.jsonl</code>，复盘时人工看候选参数和特征。</li>
+    <li id="eval-clear-only">验证集 Pairwise Accuracy 只统计明确胜负（<code>label = ±1</code>）的样本；<code>tie</code> 组只用于训练，不进入准确率分子/分母。</li>
+    <li id="PhGxhwRQ">使用 <code>lightgbm.LGBMRanker(objective=&quot;lambdarank&quot;)</code>；组大小恒为 2 时，其梯度等价于 Bradley-Terry Pairwise Logistic Loss。</li>
+    <li id="gR9qxyXK">小样本 300–600 对推荐强正则：<code>max_depth=3</code>、<code>num_leaves=6</code>、<code>min_child_samples=20</code>、<code>learning_rate=0.05</code>、<code>n_estimators=80</code>、<code>colsample_bytree=0.7</code>、<code>subsample=0.8</code>、<code>subsample_freq=1</code>、<code>reg_lambda=5.0</code>、<code>reg_alpha=0.5</code>。</li>
+    <li id="8okzJ_q3">早停看验证折的 pairwise accuracy 或 NDCG@1；不要在训练折上早停。</li>
+  </ul>
+  <h3 id="WvTFOgs4">8.5 必看指标</h3>
+  <table id="gvv_Vpxs">
+    <tr>
+      <th>
+        <p>指标</p>
+      </th>
+      <th>
+        <p>用途</p>
+      </th>
+      <th>
+        <p>门槛建议</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>完整特征 Pairwise Accuracy</p>
+      </td>
+      <td>
+        <p>与旧手写规则基线对比</p>
+      </td>
+      <td>
+        <p>至少不低于旧规则；建议高出 3 个百分点以上再考虑默认启用</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>冷启动 Pairwise Accuracy</p>
+      </td>
+      <td>
+        <p>抹掉 29..33 语义特征后的表现</p>
+      </td>
+      <td>
+        <p>不建议低于旧规则 1 个百分点</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>真实 no-FULL Pairwise Accuracy</p>
+      </td>
+      <td>
+        <p>验证折中至少一侧只有 TAIL/HEAD、没有 FULL 的真实样本</p>
+      </td>
+      <td>
+        <p>单独报告，不能和冷启动增强结果混在一起；不低于旧规则 1 个百分点再考虑默认启用</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>特征重要性</p>
+      </td>
+      <td>
+        <p>检查模型是否依赖不物理的特征</p>
+      </td>
+      <td>
+        <p>Top 特征应能用人话解释</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>Top-10 错判回放</p>
+      </td>
+      <td>
+        <p>人工听辨最严重的错判</p>
+      </td>
+      <td>
+        <p>逐条记录原因；若集中在某类动作，回到候选或特征层修</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>硬护栏违规数</p>
+      </td>
+      <td>
+        <p>模型输出是否越过底线</p>
+      </td>
+      <td>
+        <p>必须为 0</p>
+      </td>
+    </tr>
+  </table>
+  <h2 id="P1b7bbVN">9. 端侧部署：纯 Kotlin GBDT</h2>
+  <p id="KCClQ-Hq">禁止引入 LightGBM C++ SO、ONNX Runtime 或第三方推理库。Python 训练完成后导出精简 JSON，Kotlin 侧用约 30 行解释器遍历。</p>
+  <h3 id="Zajb8_BZ">9.1 模型 JSON 契约</h3>
+  <codeblock id="W6ajHwnf" lang="json">{
+  &quot;model_version&quot;: 1,
+  &quot;feature_version&quot;: 1,
+  &quot;feature_count&quot;: 36,
+  &quot;bias&quot;: 0.0,
+  &quot;trees&quot;: [
+    {
+      &quot;split_feature&quot;: [4, 11, 14],
+      &quot;threshold&quot;: [8.0, 0.25, 2.5],
+      &quot;default_left&quot;: [true, false, true],
+      &quot;left_child&quot;: [1, -1, -1],
+      &quot;right_child&quot;: [2, -1, -1],
+      &quot;leaf_value&quot;: [0.0, -0.12, 0.08]
+    }
+  ]
+}</codeblock>
+  <ul id="zjd1fE4l">
+    <li id="l2BBrwWT">只保留数值分裂；导出时断言没有 categorical split。</li>
+    <li id="j31Sx0Qg">叶子节点用负的 child index 或单独的 <code>is_leaf</code> 标记；解释器只依赖扁平数组，不依赖树对象。</li>
+    <li id="nV-zj4R5">模型体积目标 10–25 KB；超过 50 KB 先查树数和特征重要性，不要盲目加树。</li>
+    <li id="-31sPbkL">模型资产带 <code>model_version</code>、<code>feature_version</code> 和文件哈希；加载时两者与 <code>FeatureSchema</code> 不匹配就拒绝使用并回退。</li>
+  </ul>
+  <h3 id="f1KU1MR3">9.2 Kotlin 解释器</h3>
+  <codeblock id="VhhEiarB" lang="kotlin">class GbdtScorer(private val model: Model) {
+    fun score(features: DoubleArray): Double {
+        require(features.size == model.featureCount)
+        var sum = model.bias
+        for (tree in model.trees) {
+            var node = 0
+            while (tree.leftChild[node] &gt;= 0) {
+                val v = features[tree.splitFeature[node]]
+                val goLeft = if (v.isNaN()) {
+                    tree.defaultLeft[node]
+                } else {
+                    v &lt;= tree.threshold[node]
+                }
+                node = if (goLeft) tree.leftChild[node] else tree.rightChild[node]
+            }
+            sum += tree.leafValue[node]
+        }
+        return sum
+    }
+}</codeblock>
+  <alert id="jfalgn3r" type="warning">
+    <p><b>NaN 比较陷阱：</b>Kotlin 里 <code>Double.NaN &lt;= threshold</code> 永远为 <code>false</code>。必须显式判断 <code>v.isNaN()</code> 后走 <code>defaultLeft</code>，否则 LightGBM 学到的缺失分裂会全部错位。</p>
+  </alert>
+  <h3 id="3lrHk-2E">9.3 单元测试门禁</h3>
+  <ul id="yZ3dqfPh">
+    <li id="B-2AtXcE">Python 导出模型时同步导出至少 50 条测试用例，覆盖全字段、每个特征单独缺失、全 <code>NaN</code> 和边界值，并附 LightGBM 原生 <code>expected_score</code>。</li>
+    <li id="Hbd6vWWI">Kotlin 单元测试逐条断言 <code>abs(kotlinScore - expectedScore) &lt; 1e-6</code>。</li>
+    <li id="2_Wq_ShH">另外做一次“同一输入导出两次特征向量”的哈希一致性测试，防止 FeatureResolver 被无意改动。</li>
+    <li id="lmC-xVDT">CI 门禁：模型 JSON 校验、特征维度校验、NaN 测试和 golden score 测试全部通过才允许合入。</li>
+  </ul>
+  <h2 id="9LuSDrSG">10. 运行时接线、回滚与观测</h2>
+  <h3 id="DGxVgQut">10.1 接线顺序</h3>
+  <ol id="0LxGdwL2">
+    <li id="N9TAQmEc"><code>TransitionPlanner</code> 继续负责时间轴、网格、候选参数和混音器所需字段。</li>
+    <li id="ZqayKLfz">新增 <code>CandidateGenerator</code> 输出候选列表；旧规则不再直接返回最终 <code>Plan</code>。</li>
+    <li id="TVQXrPlA"><code>FeatureResolver</code> 为每个候选填充 36 维向量。</li>
+    <li id="LyhgZteU"><code>TransitionScorer</code> 输出 logit，<code>Selector</code> 取 argmax。</li>
+    <li id="e9ts4qsR">选中的候选转换回现有 <code>Plan</code>，交给 <code>OrpheusMixer</code> 执行；执行层不改。</li>
+  </ol>
+  <h3 id="grF9nd5K">10.2 回退策略</h3>
+  <ul id="iC3KA56e">
+    <li id="OQtGI5Dd">模型资产缺失、版本不匹配、JSON 解析失败、特征向量长度错误：直接走 <code>Legacy Planner</code>，并记录 <code>fallback_reason</code>。</li>
+    <li id="fm2V7_y-">候选池为空：走安全兜底路径；不要临时构造一个未经护栏检查的候选。</li>
+    <li id="n_YxWzYJ">模型分数出现 <code>NaN</code> 或无穷：视为模型故障，整次决策回退，不要把该候选排到最后继续用。</li>
+  </ul>
+  <h3 id="3_xZMJZv">10.3 Shadow 与灰度</h3>
+  <ul id="ZAKCZfFc">
+    <li id="auH5WXKy">第一阶段 Shadow：实际执行旧规划器，模型只打分并记录 Top-K、特征和与旧选择的一致率。</li>
+    <li id="EvcXKn1B">第二阶段 Canary：只对少量设备或显式实验开关启用模型执行，保留一键回退。</li>
+    <li id="nWPC3rNq">第三阶段默认：完整特征和冷启动指标都达标后，再默认启用；旧规划器至少保留一个版本周期作为 fallback。</li>
+  </ul>
+  <h3 id="JKokrvJo">10.4 调试面板</h3>
+  <p id="WDSnRNrk">每次决策记录：<code>pair_id</code>、<code>model_version</code>、<code>feature_version</code>、候选数、Top-K 的 <code>cand_id</code> 与分数、选中候选、36 维特征、被硬护栏拦截的候选及原因、是否回退。敏感度允许时，特征向量只在本地调试页展示，不上传。</p>
+  <h2 id="7KdHQjxi">11. 实施顺序</h2>
+  <steps id="FpnUPmDa">
+    <step id="s_h5c8twyd" title="冻结特征契约">
+      <p>落 <code>FeatureSchema.kt</code>，写 36 维名称、索引、版本和长度校验；补一个纯 JVM 的 schema 单元测试。</p>
+    </step>
+    <step id="s_6kr3zrs2" title="抽出候选生成">
+      <p>从现有 <code>TransitionPlanner</code> 抽出 <code>CandidateGenerator</code>，保持原有候选参数和硬护栏行为；先用旧规则跑回归，确认候选集合没有意外变化。</p>
+    </step>
+    <step id="s_s3vilbp6" title="实现 FeatureResolver">
+      <p>按作用域回退、payload 时间轴和缺失值协议实现；先在离线评测台导出 36 维特征，和数据库抽查结果对齐。</p>
+    </step>
+    <step id="s_prh0a47a" title="采集盲测数据">
+      <p>做本地 HTML 盲测页；采集 300–600 对有效标注；按曲目连通分量做 GroupKFold；完成缺失值增强。</p>
+    </step>
+    <step id="s_2655xotx" title="训练与导出">
+      <p>先跑 pairwise 逻辑回归检查特征方向，再训练 LightGBM Ranker；导出模型 JSON、50 条 golden cases 和特征 schema。</p>
+    </step>
+    <step id="s_5ckxxlz4" title="Kotlin 推理与门禁">
+      <p>实现 <code>GbdtScorer</code>，通过 NaN、全缺失、边界值和 1e-6 误差测试；接入调试面板。</p>
+    </step>
+    <step id="s_6fnpiovf" title="Shadow 到灰度">
+      <p>先只记录不执行，比较模型与旧规则的一致率和错判；再小流量执行，最后默认启用并保留回退。</p>
+    </step>
+  </steps>
+  <h2 id="JaDg3HAz">12. 验收标准</h2>
+  <ul id="ax-UhruP" type="check">
+    <li id="lWuGlkJa" checked="false">Kotlin 与 Python 共用同一份特征提取源；导出特征与运行时特征逐位一致。</li>
+    <li id="qDMymBLI" checked="false">特征向量恒为 36 维；<code>null</code> 正确映射为 <code>NaN</code>，没有 0.0 误填。</li>
+    <li id="ZUEn2jgn" checked="false">硬护栏违规数为 0；候选池为空或模型故障时能回退。</li>
+    <li id="rX6ust2q" checked="false">Kotlin <code>GbdtScorer</code> 对 50 条 golden cases 的误差小于 <code>1e-6</code>。</li>
+    <li id="s44Boeb5" checked="false">完整特征 pairwise accuracy 不低于旧规则；冷启动不低于旧规则 1 个百分点。</li>
+    <li id="ZbQGw_wr" checked="false">验证集中至少一侧只有 TAIL/HEAD、没有 FULL 的真实样本单独报告，且不低于旧规则 1 个百分点。</li>
+    <li id="L5D_rmpI" checked="false">模型 JSON 小于 50 KB，端侧单候选打分不引入可感知卡顿。</li>
+    <li id="zLUCKteB" checked="false">没有新增 ONNX、LightGBM SO 或其他第三方推理依赖。</li>
+  </ul>
+  <h2 id="M_HyNy0v">13. 风险与待验证项</h2>
+  <table id="uwhaI3z3">
+    <tr>
+      <th>
+        <p>风险</p>
+      </th>
+      <th>
+        <p>表现</p>
+      </th>
+      <th>
+        <p>缓解</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>标注噪声</p>
+      </td>
+      <td>
+        <p>300–600 对里主观分歧大，模型学到个人偏好而非普遍听感。</p>
+      </td>
+      <td>
+        <p>同一对至少两人复核关键样本；保留 <code>label=0</code> 诊断；Top-10 错判必须人工回放。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>候选池偏差</p>
+      </td>
+      <td>
+        <p>只从旧规则候选里采样，模型无法发现旧规则没生成的更好切点。</p>
+      </td>
+      <td>
+        <p>候选生成按动作和切点分桶，保留差异大的候选；后续再评估更大候选空间。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>分析器版本漂移</p>
+      </td>
+      <td>
+        <p><code>ANALYZER_VERSION</code> 或 payload 版本变化后，特征语义变了但模型没重训。</p>
+      </td>
+      <td>
+        <p>模型元数据记录 <code>feature_version</code> 与 <code>analyzer_version</code>；不匹配直接回退。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>FULL 覆盖偏差</p>
+      </td>
+      <td>
+        <p>离线曲库 FULL 比例高，线上冷启动多，模型过度依赖语义特征。</p>
+      </td>
+      <td>
+        <p>强制冷启动增强；把冷启动 accuracy 作为发布门槛，而不是只看完整特征。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>Echo-Out 样本稀少</p>
+      </td>
+      <td>
+        <p>模型对该动作打分不稳，容易在少数场景翻车。</p>
+      </td>
+      <td>
+        <p>按动作分层采样；Echo-Out 单独报告准确率和错判；必要时保留动作级硬规则。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>分数不可解释</p>
+      </td>
+      <td>
+        <p>logit 不是概率，不能直接对用户展示“好 80%”。</p>
+      </td>
+      <td>
+        <p>只用于同组候选排序；调试页展示 Top-K 和特征，不展示伪概率。</p>
+      </td>
+    </tr>
+  </table>
+  <p id="wPbNyDoV">首版不解决“模型能否发现全新动作”的问题。它只回答：在现有可执行动作空间里，哪个候选更可能被听感偏好选中。等数据量和候选空间都稳定后，再讨论扩展动作或在线学习。</p>
+  <h2 id="q1212hd">14. 落地记录（12 月 12 日）</h2>
+  <p id="q1212p1">这一节记录实际实现和上面规格书的差异，避免以后再按旧表对齐。</p>
+  <h3 id="q1212fv">14.1 特征契约：36 → 37 维，VERSION = 3</h3>
+  <ul id="q1212ul1">
+    <li id="q1212a">动作 one-hot 从 4 个扩到 6 个：<code>is_beat_mix=0</code>、<code>is_echo_out=1</code>、<code>is_fade_then_cut=2</code>、<code>is_crossfade=3</code>、<code>is_hard_cut=4</code>、<code>is_fade_in=5</code>。原来索引 4 之后的字段整体后移 2 位，当前 <code>a_block_ms=35</code>、<code>b_block_ms=36</code>。</li>
+    <li id="q1212b">当前生产模型 <code>automix_model.json</code> 的 <code>feature_version = 3</code>、<code>feature_count = 37</code>，并带 <code>feature_names</code> 和 <code>self_test</code>；<code>AutoMixScorer.fromJson()</code> 先校验版本、维度和自检分数，任一不符就返回 null 回退旧规则。</li>
+    <li id="q1212c">缺失值仍严格保留 <code>Double.NaN</code>；推理时 <code>default_left</code> 优先于阈值比较。这条在 <code>AutoMixScorer</code> 和 Python 导出脚本里各有一份，golden self-test 的误差为 0。</li>
+  </ul>
+  <h3 id="q1212cd">14.2 候选空间的实际实现</h3>
+  <ul id="q1212ul2">
+    <li id="q1212d">候选池不是“先生成再截断”，而是<b>先保底、再填满</b>：CROSSFADE、FADE_THEN_CUT、HARD_CUT、ECHO_OUT 全部先放入，剩余名额（上限 20）再给 BEAT_MIX。这样模型永远能看到非对拍兜底，不会被十几个对拍候选淹没。</li>
+    <li id="q1212e">Crossfade 始终生成一个 <code>maxFadeMs</code> 候选；只有 <code>maxFadeMs ≥ 4000ms</code> 时才额外生成 3s 候选，避免重复和超限。</li>
+    <li id="q1212f">新增两个不变速的格点候选：格点硬切、1 拍格点短交叉。A 收在最后一个完整小节/乐句线，B 从跳过静音后的第一个小节第一拍进；只有两边都有可信拍号和网格时才生成。它们是对拍做不了时唯一的“踩拍”退路。</li>
+    <li id="q1212g">BEAT_MIX 重叠窗里新增 <code>VocalDuck</code>：只压上一首中频，clash 0.15 以下不压、0.75 以上压满 −6 dB，窗口两端各 1/8 平滑。混音和特征提取共用同一份实现。</li>
+  </ul>
+  <h3 id="q1212dt">14.3 数据与模型</h3>
+  <ul id="q1212ul3">
+    <li id="q1212h">标注：412 次投票 / 493 组 / 307 组有明确胜负，93 组 tie、12 组 both_bad；评估按歌分组做留一歌交叉验证。</li>
+    <li id="q1212i">上线 v4：80 棵树、60,461 字节，LOLO pairwise accuracy 74.67%；逻辑回归基线 70.85%。v3-b 74.84%、v6 73.45%、v7b 72.80%，差距在折间噪声内，按真机试听和黄金用例选 v4。</li>
+    <li id="q1212j">尝试把 duck 深度折进特征（v5 实验）后 LOLO 从 74.7% 降到 72.8%，已回退：duck 只留在混音器，不进特征向量。</li>
+    <li id="q1212k">端侧不引 LightGBM / ONNX：扁平 JSON 树数组 + 约 30 行 Kotlin 遍历；模型加载失败、维度不符或 self-test 不过时整体回退旧规划器。</li>
+  </ul>
+  <h3 id="q1212fb">14.4 反馈闭环</h3>
+  <p id="q1212p2">过渡完成后可弹一次“好听 / 一般 / 不好”，写入应用私有目录 <code>automix-feedback.jsonl</code>，一行 <code>{schema:1, at, rating, from, to, record}</code>。开关在过渡调试页，默认关；后台完成的过渡不补弹。后续重训直接消费这份数据，不需要再搭一套标注。</p>
+  <h3 id="q1212mv">14.5 实验目录</h3>
+  <p id="q1212p3">评测台、黄金集、盲测页、训练脚本和安装包已集中到仓库外 <code>/Volumes/vault7/Programming/automix-lab/</code>。bench 通过 <code>BBPLAYER_REPO</code> 读仓库源码和 Android assets，训练产物按 <code>out/train-*/</code> 保留，当前上线模型对应 <code>out/train-v4/model.json</code>。</p>
+</doc>
+

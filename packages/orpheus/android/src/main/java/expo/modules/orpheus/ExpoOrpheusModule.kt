@@ -50,6 +50,7 @@ import expo.modules.orpheus.model.DownloadTaskRecord
 import expo.modules.orpheus.model.TrackRecord
 import expo.modules.orpheus.service.OrpheusDownloadService
 import expo.modules.orpheus.service.OrpheusMusicService
+import expo.modules.orpheus.service.TransitionPlanner
 import expo.modules.orpheus.telemetry.LogTags
 import expo.modules.bbplayernative.telemetry.NativeLog
 import expo.modules.orpheus.telemetry.OrpheusTelemetry
@@ -495,6 +496,12 @@ class ExpoOrpheusModule : Module() {
                 .let { history -> withContext(Dispatchers.IO) { history.clear() } }
         }
 
+        // 最近一条过渡记录（评价弹窗用），没有时返回 null
+        AsyncFunction("getLastTransitionRecord") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.transitionHistory }
+                .let { history -> withContext(Dispatchers.IO) { history.last() } }
+        }
+
         // 分析结果磁盘缓存的统计（调试页用）
         AsyncFunction("getAnalysisStats") Coroutine { ->
             withServiceAndPlayerOnMainThread { service, _ -> service.analysisStore }
@@ -548,6 +555,31 @@ class ExpoOrpheusModule : Module() {
         Property("crossfadeDurationMs")
             .get { GeneralStorage.getCrossfadeDurationMs() }
             .set { durationMs: Int -> GeneralStorage.setCrossfadeDurationMs(durationMs) }
+
+        // 学习型过渡：shadow 只记日志，model 才真正接管
+        Property("autoMixShadowEnabled")
+            .get { GeneralStorage.isAutoMixShadowEnabled() }
+            .set { enabled: Boolean -> GeneralStorage.setAutoMixShadowEnabled(enabled) }
+
+        Property("autoMixModelEnabled")
+            .get { GeneralStorage.isAutoMixModelEnabled() }
+            .set { enabled: Boolean -> GeneralStorage.setAutoMixModelEnabled(enabled) }
+
+        // 实验：关闭过渡规划器的全部音乐性硬护栏，只保留时间轴安全
+        Property("autoMixIgnoreGuards")
+            .get { GeneralStorage.isAutoMixIgnoreGuardsEnabled() }
+            .set { enabled: Boolean ->
+                GeneralStorage.setAutoMixIgnoreGuardsEnabled(enabled)
+                TransitionPlanner.ignoreGuards = enabled
+            }
+
+        // 实验：允许跳过下一首没拍子的前奏，从拍子可信处开始对拍
+        Property("autoMixIntroSkipEnabled")
+            .get { GeneralStorage.isAutoMixIntroSkipEnabled() }
+            .set { enabled: Boolean ->
+                GeneralStorage.setAutoMixIntroSkipEnabled(enabled)
+                TransitionPlanner.allowIntroSkip = enabled
+            }
 
         Property("autoplayOnStartEnabled")
             .get { GeneralStorage.isAutoplayOnStartEnabled() }

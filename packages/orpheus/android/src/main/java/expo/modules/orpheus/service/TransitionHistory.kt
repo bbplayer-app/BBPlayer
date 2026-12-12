@@ -60,6 +60,9 @@ class TransitionHistory(context: Context) {
         }
     }.get()
 
+    /** 最近一条记录的单行 JSON，没有时 null（评价弹窗用） */
+    fun last(): String? = io.submit<String?> { loaded().lastOrNull() }.get()
+
     fun clear() {
         io.submit {
             records = ArrayList()

@@ -36,6 +36,7 @@ import expo.modules.orpheus.service.OrpheusDownloadService
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import io.sentry.SpanStatus
 
 @UnstableApi
@@ -425,13 +426,54 @@ object DownloadUtil {
         val httpDataSourceFactory = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(
             expo.modules.orpheus.network.OkHttpClientManager.okHttpClient
         )
-            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Edg/155.0.0.0")
+            .setUserAgent(STREAM_UA)
 
         return ResolvingDataSource.Factory(
             DataSource.Factory { BilibiliFallbackDataSource(httpDataSourceFactory) },
             BilibiliResolver(forPlayback, cache)
         )
     }
+
+    /**
+     * 取这条流的总字节数。B 站不支持 HEAD，只能发 `Range: bytes=0-0`，
+     * 从 `Content-Range: bytes 0-0/<total>` 里拿。镜像挨个试，全失败就返回 null，不影响播放。
+     *
+     * 音源校验用（见 [SourceVariant] / [AnalysisStore]）：同一个 cid 的源被替换时 B 站不给版本号，
+     * 只有整文件长度能覆盖头/中/尾任意位置和等时长改动。
+     */
+    private fun probeContentLength(urls: List<String>): Long? {
+        // 正常几十毫秒就回来了；镜像不响应就跳过，别把起播拖住
+        for (url in urls.take(2)) {
+            val length = runCatching {
+                val request = okhttp3.Request.Builder()
+                    .url(url)
+                    .header("User-Agent", STREAM_UA)
+                    .header("Referer", "https://www.bilibili.com/")
+                    .header("Range", "bytes=0-0")
+                    .build()
+                val call = expo.modules.orpheus.network.OkHttpClientManager.okHttpClient.newCall(request)
+                call.timeout().timeout(2, TimeUnit.SECONDS)
+                call
+                    .execute()
+                    .use { response ->
+                        if (!response.isSuccessful) return@use null
+                        response.header("Content-Range")
+                            ?.substringAfterLast('/')
+                            ?.toLongOrNull()
+                            ?: response.header("Content-Length")
+                                ?.toLongOrNull()
+                                ?.takeIf { response.code == 200 }
+                    }
+            }.onFailure {
+                NativeLog.warning(LogTags.STREAM, "stream.length_probe_failed", mapOf("url" to url.take(120)), it)
+            }.getOrNull()
+            if (length != null && length > 0) return length
+        }
+        return null
+    }
+
+    private const val STREAM_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Edg/155.0.0.0"
 
     @Synchronized
     fun getDownloadNotificationHelper(context: Context): DownloadNotificationHelper {
@@ -540,6 +582,10 @@ object DownloadUtil {
                         parent = resolveSpan,
                     )
                     val urls = resolved.urls
+                    // 播放侧只有开了智能过渡才做音源校验；下载侧照常记，之后播放下载文件时要用
+                    val contentLength =
+                        if (forPlayback && !GeneralStorage.isCrossfadeEnabled()) null
+                        else probeContentLength(urls)
                     // 缓存 key 要和外层 CacheDataSource 的 key 工厂一致
                     val cacheKey = if (forPlayback) playbackCacheKeyOf(requestUri) else downloadCacheKeyOf(requestUri)
                     checkStreamIdentity(
@@ -553,6 +599,7 @@ object DownloadUtil {
                         actualStreamId = resolved.streamId,
                         codecs = resolved.codecs,
                         bandwidth = resolved.bandwidth,
+                        contentLength = contentLength,
                         isFallback = AudioQualityStore.isFallback(preferred, resolved.kind, resolved.streamId),
                         isFromDownloadCache = false,
                         availableQualities = resolved.availableQualities,

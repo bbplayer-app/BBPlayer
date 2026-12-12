@@ -8,7 +8,7 @@ import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
- * 把一次候选过渡解析成 [FeatureSchema] 的 36 维向量。
+ * 把一次候选过渡解析成 [FeatureSchema] 的 37 维向量。
  *
  * 只依赖已经解码好的 [Envelope] 和可选的整曲语义数据；不读数据库、不做 Android IO，
  * 因此离线 bench 和手机上可以调用同一个实现。
@@ -40,11 +40,9 @@ object TransitionFeatureResolver {
         f[FeatureSchema.IS_BEAT_MIX] = bool(mode == TransitionPlanner.Mode.BEAT_MIX)
         f[FeatureSchema.IS_ECHO_OUT] = bool(mode == TransitionPlanner.Mode.ECHO_OUT)
         f[FeatureSchema.IS_FADE_THEN_CUT] = bool(mode == TransitionPlanner.Mode.FADE_THEN_CUT)
-        f[FeatureSchema.IS_CROSSFADE] = bool(
-            mode == TransitionPlanner.Mode.CROSSFADE ||
-                mode == TransitionPlanner.Mode.HARD_CUT ||
-                mode == TransitionPlanner.Mode.FADE_IN,
-        )
+        f[FeatureSchema.IS_CROSSFADE] = bool(mode == TransitionPlanner.Mode.CROSSFADE)
+        f[FeatureSchema.IS_HARD_CUT] = bool(mode == TransitionPlanner.Mode.HARD_CUT)
+        f[FeatureSchema.IS_FADE_IN] = bool(mode == TransitionPlanner.Mode.FADE_IN)
 
         val overlap = overlapWindow(plan)
         val speed = if (plan.mode == TransitionPlanner.Mode.BEAT_MIX) plan.auxSpeed.coerceAtLeast(0.1) else 1.0
@@ -62,15 +60,16 @@ object TransitionFeatureResolver {
             (audioEndMs - used).coerceAtLeast(0) / 1000.0
         }
         f[FeatureSchema.CUT_INTRO_SEC] = plan.inStartMs.coerceAtLeast(0) / 1000.0
-        f[FeatureSchema.HAS_BASS_SWAP] = bool(plan.bassSwapMs != null)
 
         val tailVocal = tail.envelope?.vocal
         val headVocal = head.envelope?.vocal
         if (overlap == null) {
-            f[FeatureSchema.WIN_VOCAL_OVERLAP_SEC] = Double.NaN
+            // 没有重叠窗口时，重叠时长和能量鼓包的真实值就是 0，而不是“缺失”。
+            // 均值没有窗口可统计，仍保留为 NaN，避免被模型读成“交接时完全没人声”。
+            f[FeatureSchema.WIN_VOCAL_OVERLAP_SEC] = 0.0
             f[FeatureSchema.WIN_VOCAL_A_MEAN] = Double.NaN
             f[FeatureSchema.WIN_VOCAL_B_MEAN] = Double.NaN
-            f[FeatureSchema.WIN_ENERGY_BUMP_DB] = Double.NaN
+            f[FeatureSchema.WIN_ENERGY_BUMP_DB] = 0.0
         } else {
             val from = overlap.first
             val to = overlap.second

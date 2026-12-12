@@ -11,10 +11,12 @@ import * as Clipboard from 'expo-clipboard'
 import { useFocusEffect, useRouter } from 'expo-router'
 import { useCallback, useMemo, useState } from 'react'
 import { FlatList, Platform, Pressable, StyleSheet, View } from 'react-native'
+import { useMMKVBoolean } from 'react-native-mmkv'
 import {
 	Appbar,
 	Chip,
 	Divider,
+	Switch,
 	Text,
 	useTheme,
 	type MD3Theme,
@@ -28,6 +30,8 @@ import {
 	TRANSITION_MODE_LABELS,
 } from '@/features/player/utils/transition'
 import { MAX_WIDTH } from '@/hooks/ui/useResponsiveLayout'
+import { AUTOMIX_FEEDBACK_ENABLED_KEY } from '@/lib/player/transitionFeedback'
+import { mmkv } from '@/utils/mmkv-instance'
 import toast from '@/utils/toast'
 
 const OUTCOME_LABELS: Record<TransitionOutcome, string> = {
@@ -697,6 +701,21 @@ function RecordDetail({
 
 	if (record.userChoice) rows.push(['用户选择', record.userChoice])
 
+	if (record.automix) {
+		const a = record.automix
+
+		rows.push(
+			[
+				'AutoMix',
+				`旧 ${modeLabel(a.legacyMode.toLowerCase())} ${fmt(a.legacyCutMs / 1000, 2, 's')}（${fmt(a.legacyScore, 2)}）→ 模型 ${modeLabel(a.modelMode.toLowerCase())} ${fmt(a.modelCutMs / 1000, 2, 's')}（${fmt(a.modelScore, 2)}）`,
+			],
+			[
+				'AutoMix 输入',
+				`候选 ${a.candidates} · 整曲向量 A${a.tailProfile ? '✓' : '✗'} B${a.headProfile ? '✓' : '✗'}`,
+			],
+		)
+	}
+
 	return (
 		<View style={styles.detail}>
 			{rows.map(([label, value]) => (
@@ -782,6 +801,27 @@ export default function TransitionDebugScreen() {
 	const [cache, setCache] = useState<AnalysisStats | null>(null)
 	const [track, setTrack] = useState<Track | null>(null)
 	const [profile, setProfile] = useState<SoundProfile | null>(null)
+
+	const [autoMixShadow, setAutoMixShadow] = useState(
+		() => Platform.OS === 'android' && Orpheus.autoMixShadowEnabled,
+	)
+
+	const [autoMixModel, setAutoMixModel] = useState(
+		() => Platform.OS === 'android' && Orpheus.autoMixModelEnabled,
+	)
+
+	const [autoMixIgnoreGuards, setAutoMixIgnoreGuards] = useState(
+		() => Platform.OS === 'android' && Orpheus.autoMixIgnoreGuards,
+	)
+
+	const [autoMixIntroSkip, setAutoMixIntroSkip] = useState(
+		() => Platform.OS === 'android' && Orpheus.autoMixIntroSkipEnabled,
+	)
+
+	const [feedbackEnabled, setFeedbackEnabled] = useMMKVBoolean(
+		AUTOMIX_FEEDBACK_ENABLED_KEY,
+		mmkv,
+	)
 
 	const load = useCallback(async () => {
 		if (Platform.OS !== 'android') return
@@ -916,6 +956,68 @@ export default function TransitionDebugScreen() {
 									theme={theme}
 									onClear={() => void clearCache()}
 								/>
+								<Section
+									title='AutoMix 模型'
+									theme={theme}
+								>
+									<View style={styles.row}>
+										<Text style={styles.rowLabel}>Shadow（只记录）</Text>
+										<Switch
+											value={autoMixShadow}
+											onValueChange={(value) => {
+												Orpheus.autoMixShadowEnabled = value
+												setAutoMixShadow(value)
+											}}
+										/>
+									</View>
+									<View style={styles.row}>
+										<Text style={styles.rowLabel}>模型接管</Text>
+										<Switch
+											value={autoMixModel}
+											onValueChange={(value) => {
+												Orpheus.autoMixModelEnabled = value
+												setAutoMixModel(value)
+											}}
+										/>
+									</View>
+									<View style={styles.row}>
+										<Text style={styles.rowLabel}>关闭全部硬护栏（实验）</Text>
+										<Switch
+											value={autoMixIgnoreGuards}
+											onValueChange={(value) => {
+												Orpheus.autoMixIgnoreGuards = value
+												setAutoMixIgnoreGuards(value)
+											}}
+										/>
+									</View>
+									<View style={styles.row}>
+										<Text style={styles.rowLabel}>跳过无拍前奏（实验）</Text>
+										<Switch
+											value={autoMixIntroSkip}
+											onValueChange={(value) => {
+												Orpheus.autoMixIntroSkipEnabled = value
+												setAutoMixIntroSkip(value)
+											}}
+										/>
+									</View>
+									<View style={styles.row}>
+										<Text style={styles.rowLabel}>过渡后评价</Text>
+										<Switch
+											value={feedbackEnabled ?? false}
+											onValueChange={setFeedbackEnabled}
+										/>
+									</View>
+									<Text
+										variant='bodySmall'
+										style={{ opacity: 0.7, paddingTop: 4 }}
+									>
+										Shadow 只写入过渡历史和 logcat；模型接管会直接改播放方案。
+										关闭硬护栏会放开节拍置信度、速度差、拍号、变速上限等限制；
+										跳过无拍前奏会让下一首从拍子可信处开始。两项都只用于实验。
+										过渡后评价会在每次过渡完成后弹出一张卡片，选择只写入
+										automix-feedback.jsonl，不影响播放。
+									</Text>
+								</Section>
 								<Stats
 									records={records}
 									theme={theme}

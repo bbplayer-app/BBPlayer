@@ -245,6 +245,8 @@ class OrpheusMusicService : MediaLibraryService() {
         NativeLog.info(LogTags.SERVICE, "player.service.created")
 
         GeneralStorage.initialize(this)
+        TransitionPlanner.ignoreGuards = GeneralStorage.isAutoMixIgnoreGuardsEnabled()
+        TransitionPlanner.allowIntroSkip = GeneralStorage.isAutoMixIntroSkipEnabled()
         GeneralStorage.restoreEqualizerConfigToHolder()
         AudioQualityStore.init(applicationContext)
         DownloadQualityStore.init(applicationContext)
@@ -453,9 +455,13 @@ class OrpheusMusicService : MediaLibraryService() {
                 sleepTimerStopAt = { sleepTimerManager?.getStopTimeMs() },
                 onEvent = { name, body -> transitionEventListeners.forEach { it(name, body) } },
                 history = transitionHistory,
+                autoMix = autoMixScorer,
             )
         }
     }
+
+    /** 学习型 AutoMix 模型，加载失败时为 null，过渡继续走旧规则 */
+    private val autoMixScorer: AutoMixScorer? by lazy { AutoMixModel.load(this) }
 
     /** 过渡计划的变化（主线程回调），事件名见 [CrossfadeController] */
     private val transitionEventListeners = CopyOnWriteArrayList<(String, Map<String, Any?>) -> Unit>()
@@ -723,7 +729,7 @@ class OrpheusMusicService : MediaLibraryService() {
         val uriString = uri.toString()
         if (!DownloadUtil.isBilibiliUri(uri)) {
             val preferred = AudioQualityStore.normalizePreference(GeneralStorage.getPreferredAudioQuality())
-            return AudioQualityInfo(preferred, AudioQualityStore.KIND_LOCAL, null, null, null, false, false)
+            return AudioQualityInfo(preferred, AudioQualityStore.KIND_LOCAL, null, null, null, null, false, false)
         }
         // 以这次播放打开数据源时的选择为准：起播后才下载完的歌这次仍在线播放
         val fromDownload = DownloadUtil.pinnedPlaybackSourceIsDownloadOf(uriString)
@@ -736,12 +742,12 @@ class OrpheusMusicService : MediaLibraryService() {
             inferPlaybackQuality(uri, preferred)?.let { return it.copy(isFallback = false, isFromDownloadCache = true) }
             // AAC 的三档从格式上分不出来，只带上编码，界面显示「已下载 · AAC」
             val codecs = currentInputFormatOf(uri)?.let { it.codecs?.takeIf(String::isNotBlank) ?: it.sampleMimeType }
-            return AudioQualityInfo(preferred, AudioQualityStore.KIND_LOCAL, null, codecs, null, false, true)
+            return AudioQualityInfo(preferred, AudioQualityStore.KIND_LOCAL, null, codecs, null, null, false, true)
         }
         val preferred = playbackQualityOf(uriString)
         AudioQualityStore.get(uriString, preferred)?.let { return it }
         return inferPlaybackQuality(uri, preferred)
-            ?: AudioQualityInfo(preferred, AudioQualityStore.KIND_UNKNOWN, null, null, null, false, false)
+            ?: AudioQualityInfo(preferred, AudioQualityStore.KIND_UNKNOWN, null, null, null, null, false, false)
     }
 
     private fun currentInputFormatOf(uri: android.net.Uri): Format? {

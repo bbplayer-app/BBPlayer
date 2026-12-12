@@ -1,0 +1,286 @@
+{
+  "version": 1,
+  "threads": [
+    {
+      "id": "3RniFLnzAP",
+      "anchor": {
+        "blockId": "THTB5uF8",
+        "quote": "",
+        "ask": "offload-mode",
+        "choice": "disable",
+        "answer": null
+      },
+      "status": "open",
+      "statusAt": "2026-11-25T02:55:15.831Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "qEyPgbucWa",
+          "author": "human",
+          "name": "roitium",
+          "avatar": "/api/avatar/gravatar/7359625e2693afd1068dc5a6a5c0854cc79d8552ebfcad3dc2a5108985e7b45a",
+          "text": "disable",
+          "at": "2026-11-25T02:55:15.831Z"
+        }
+      ]
+    },
+    {
+      "id": "tYFabfHHdD",
+      "anchor": {
+        "blockId": "THTB5uF8",
+        "quote": "",
+        "ask": "other-notes",
+        "choice": null,
+        "answer": "响度均衡可以做到实时测量并应用吗？"
+      },
+      "status": "open",
+      "statusAt": "2026-11-25T02:55:49.073Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "tRZD9QExv2",
+          "author": "human",
+          "name": "roitium",
+          "avatar": "/api/avatar/gravatar/7359625e2693afd1068dc5a6a5c0854cc79d8552ebfcad3dc2a5108985e7b45a",
+          "text": "响度均衡可以做到实时测量并应用吗？",
+          "at": "2026-11-25T02:55:49.073Z"
+        }
+      ]
+    },
+    {
+      "id": "SgzCvIFiOL",
+      "anchor": {
+        "blockId": "*",
+        "quote": "",
+        "submit": true,
+        "asks": [
+          "offload-mode",
+          "positive-gain",
+          "ios-scope",
+          "local-measure",
+          "other-notes"
+        ]
+      },
+      "status": "open",
+      "statusAt": "2026-11-25T02:55:54.025Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "_GzmpP5Qdj",
+          "author": "human",
+          "name": "roitium",
+          "avatar": "/api/avatar/gravatar/7359625e2693afd1068dc5a6a5c0854cc79d8552ebfcad3dc2a5108985e7b45a",
+          "text": "Submitted the answers",
+          "at": "2026-11-25T02:55:54.025Z"
+        }
+      ]
+    },
+    {
+      "id": "agViUj_BMI",
+      "anchor": {
+        "blockId": "THTB5uF8",
+        "quote": "",
+        "ask": "offload-mode",
+        "note": true
+      },
+      "status": "open",
+      "statusAt": "2026-11-25T02:56:49.929Z",
+      "statusBy": "agent",
+      "messages": [
+        {
+          "id": "PPEVmBdQ6v",
+          "author": "agent",
+          "name": "Claude Code",
+          "text": "已改 offload 警告为“已定”：均衡开启时关闭 offload，写明实现点与耗电代价；落地顺序第 2 步同步更新",
+          "at": "2026-11-25T02:56:49.929Z"
+        }
+      ]
+    },
+    {
+      "id": "Q3SDQbTO3s",
+      "anchor": {
+        "blockId": "THTB5uF8",
+        "quote": "",
+        "ask": "positive-gain",
+        "note": true
+      },
+      "status": "open",
+      "statusAt": "2026-11-25T02:56:50.104Z",
+      "statusBy": "agent",
+      "messages": [
+        {
+          "id": "qpmitmwyAi",
+          "author": "agent",
+          "name": "Claude Code",
+          "text": "落地顺序第 3 步：确认 measured_tp，存储扩为 I+TP，按 TP 留余量 + 硬限幅",
+          "at": "2026-11-25T02:56:50.104Z"
+        }
+      ]
+    },
+    {
+      "id": "gLuWGgPf4y",
+      "anchor": {
+        "blockId": "THTB5uF8",
+        "quote": "",
+        "ask": "ios-scope",
+        "note": true
+      },
+      "status": "open",
+      "statusAt": "2026-11-25T02:56:50.267Z",
+      "statusBy": "agent",
+      "messages": [
+        {
+          "id": "yrNakBDTrt",
+          "author": "agent",
+          "name": "Claude Code",
+          "text": "iOS 移到落地顺序第 5 步（下一轮）",
+          "at": "2026-11-25T02:56:50.267Z"
+        }
+      ]
+    },
+    {
+      "id": "Ci7SIHg65W",
+      "anchor": {
+        "blockId": "THTB5uF8",
+        "quote": "",
+        "ask": "local-measure",
+        "note": true
+      },
+      "status": "open",
+      "statusAt": "2026-11-25T02:56:50.434Z",
+      "statusBy": "agent",
+      "messages": [
+        {
+          "id": "AVnrkJjL9X",
+          "author": "agent",
+          "name": "Claude Code",
+          "text": "本地文件后台扫描放到下一轮（第 5 步）；新增“能不能实时测量”一节讨论边播边测作为过渡",
+          "at": "2026-11-25T02:56:50.434Z"
+        }
+      ]
+    },
+    {
+      "id": "5_Qrn6EzYE",
+      "anchor": {
+        "blockId": "THTB5uF8",
+        "quote": "",
+        "ask": "other-notes",
+        "note": true
+      },
+      "status": "open",
+      "statusAt": "2026-11-25T02:56:50.600Z",
+      "statusBy": "agent",
+      "messages": [
+        {
+          "id": "omt5lydShG",
+          "author": "agent",
+          "name": "Claude Code",
+          "text": "新增“能不能实时测量并应用？”一节：解释 momentary/short-term/integrated 区别，提出边播边测+收敛+缓存方案，并加了新问题 realtime-measure",
+          "at": "2026-11-25T02:56:50.600Z"
+        }
+      ]
+    },
+    {
+      "id": "qpct5MB7iK",
+      "anchor": {
+        "blockId": "SDn64Nxn",
+        "quote": "",
+        "ask": "realtime-measure",
+        "choice": "none",
+        "answer": null
+      },
+      "status": "open",
+      "statusAt": "2026-11-25T02:58:57.245Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "_fhXovZIfq",
+          "author": "human",
+          "name": "roitium",
+          "avatar": "/api/avatar/gravatar/7359625e2693afd1068dc5a6a5c0854cc79d8552ebfcad3dc2a5108985e7b45a",
+          "text": "none",
+          "at": "2026-11-25T02:58:57.245Z"
+        }
+      ]
+    },
+    {
+      "id": "FhZTVSDSL-",
+      "anchor": {
+        "blockId": "*",
+        "quote": "",
+        "submit": true,
+        "asks": [
+          "realtime-measure"
+        ]
+      },
+      "status": "open",
+      "statusAt": "2026-11-25T02:58:58.605Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "MffyOwVDzJ",
+          "author": "human",
+          "name": "roitium",
+          "avatar": "/api/avatar/gravatar/7359625e2693afd1068dc5a6a5c0854cc79d8552ebfcad3dc2a5108985e7b45a",
+          "text": "Submitted the answers",
+          "at": "2026-11-25T02:58:58.605Z"
+        }
+      ]
+    },
+    {
+      "id": "g73cnv5dJn",
+      "anchor": {
+        "blockId": "SDn64Nxn",
+        "quote": "",
+        "ask": "realtime-measure",
+        "note": true
+      },
+      "status": "open",
+      "statusAt": "2026-11-25T03:09:25.081Z",
+      "statusBy": "agent",
+      "messages": [
+        {
+          "id": "kpvww1lruz",
+          "author": "agent",
+          "name": "Claude Code",
+          "text": "按“这次不做”实现：没有 B 站数据的歌保持 0dB；记录在“实现记录”一节",
+          "at": "2026-11-25T03:09:25.081Z"
+        }
+      ]
+    },
+    {
+      "id": "mezNUz5NzO",
+      "anchor": {
+        "blockId": "0XOFQTP0",
+        "quote": "去 android 虚拟机上测试一下，先给我说说你的测试计划。"
+      },
+      "status": "open",
+      "statusAt": "2026-11-25T03:19:28.282Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "R_C2bk2a1j",
+          "author": "human",
+          "name": "roitium",
+          "avatar": "/api/avatar/gravatar/7359625e2693afd1068dc5a6a5c0854cc79d8552ebfcad3dc2a5108985e7b45a",
+          "text": "1",
+          "at": "2026-11-25T03:19:20.117Z"
+        },
+        {
+          "id": "GRCozCVfW1",
+          "author": "agent",
+          "name": "Claude Code",
+          "text": "测试计划已发在终端，等你确认后开始。要点：emulator-5554 装 dev 包；挑 3 首响度不同的 B 站歌；看 logcat 每首的增益记录，再用临时加的“每个流处理了多少帧”日志对照歌曲时长，验证切换点；覆盖自然切歌、跳歌、seek、倍速、中途开关均衡、MediaCodec/FFmpeg 两条解码路径。听感（爆音、掉音）模拟器上判断不了，需要你在真机上听。",
+          "at": "2026-11-25T03:20:37.436Z"
+        },
+        {
+          "id": "W9NM9FJoMI",
+          "author": "agent",
+          "name": "Claude Code",
+          "text": "测试完成，结果见文档末尾“模拟器测试结果”一节：三首歌的增益与预期一致（-4.90 / 0 / +6.70 dB，按峰值比值实测），切换点误差 10 帧（0.23ms），FFmpeg 和 MediaCodec 两条路径一致，拖进度、倍速、跳歌都正常，offload 跟着开关变化。听感需要在真机上确认。",
+          "at": "2026-11-25T03:46:41.429Z"
+        }
+      ]
+    }
+  ]
+}

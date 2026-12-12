@@ -1,0 +1,358 @@
+<doc>
+  <h1 id="MJbmi5ip">响度均衡：从 player.volume 改为 PCM 增益</h1>
+  <p id="oL30dl4l">范围：<code>packages/orpheus</code> 的 Android（Media3 1.9）与 iOS（AVPlayer）。这份文档写清现状的问题、PCM 方案怎么落地，以及需要你拍板的几个取舍。</p>
+  <h2 id="oy1zZ4Nm">现在怎么做的</h2>
+  <ol id="K8ECkq5g">
+    <li id="82kL1_FN">解析 B 站播放流时拿到 <code>volume.measured_i</code>，按原始 URI 存进 MMKV（<code>DownloadUtil.kt</code> → <code>LoudnessStorage</code>）。</li>
+    <li id="bibCgUe2"><code>onMediaItemTransition</code> 回调里读出来，算 <code>gain = 10^((-14 - I) / 20)</code>，再 <code>coerceIn(0, 1)</code>（<code>util/Volume.kt</code>）。</li>
+    <li id="rDis8INC">先把 <code>player.volume</code> 置 0，再用协程每 16ms 一步、600ms 爬到目标值（<code>fadeInTo</code>）。</li>
+    <li id="Q5DcdgYZ">iOS 也是 <code>player.volume = min(1, …)</code>，只是没有淡入（<code>OrpheusPlayerManager.swift:701</code>）。</li>
+  </ol>
+  <h2 id="C7SUDW8G">问题</h2>
+  <ul id="M5qqugUg">
+    <li id="DwD7Sjd9"><b>只降不升。</b>音量上限是 1.0，比 -14 LUFS 安静的歌没法提上来。真正被拉平的只有偏响的歌，偏轻的歌（老投稿、古典、翻唱人声）依旧偏轻，均衡只做了一半。</li>
+    <li id="g5VPUqie"><b>切换点对不上。</b><code>onMediaItemTransition</code> 要先从播放线程转到主线程才触发，可 <code>player.volume</code> 作用的是整条 AudioTrack，而 AudioTrack 里还缓冲着几百毫秒的音频，所以新增益会落在上一首的尾巴上，或者新歌开头还在用旧增益。</li>
+    <li id="ZbhMu1hx"><b>淡入是拿来遮切换点的。</b>每首歌开头都从 0 爬 600ms：前奏的起音被吃掉，无缝专辑和现场串烧在曲间会有明显的掉音。每一步还打一条 debug 日志（一首歌约 37 条）。</li>
+    <li id="UvHc0AFX"><b>volume 一个参数管了两件事。</b>以后要加用户音量、闪避（ducking）、淡出，都会和响度增益抢同一个值。</li>
+    <li id="WrZNDZYz"><b>没数据就不起作用。</b>本地文件和非 B 站来源没有 <code>measured_i</code>，均衡直接跳过。</li>
+  </ul>
+  <chart id="Occn8TeE"><![CDATA[{
+  "version": 1,
+  "type": "bar",
+  "title": "示意：不同响度的歌最终播放出来的响度",
+  "subtitle": "目标 -14 LUFS；假设峰值余量足够",
+  "x": "track",
+  "xLabel": "原始响度（measured_i）",
+  "series": [
+    {"key": "current", "label": "现状（只降不升）"},
+    {"key": "pcm", "label": "PCM 增益（可升可降）"}
+  ],
+  "data": [
+    {"track": "-8 LUFS", "current": -14, "pcm": -14},
+    {"track": "-11 LUFS", "current": -14, "pcm": -14},
+    {"track": "-14 LUFS", "current": -14, "pcm": -14},
+    {"track": "-18 LUFS", "current": -18, "pcm": -14},
+    {"track": "-22 LUFS", "current": -22, "pcm": -14}
+  ],
+  "format": {"unit": " LUFS"},
+  "y": {"min": -24, "max": 0},
+  "refs": [{"y": -14, "label": "目标"}],
+  "highlight": "pcm"
+}]]></chart>
+  <h2 id="rWbR8SLT">方案：在 AudioSink 里做增益</h2>
+  <p id="andWbxWA">Android 已经用 <code>SpectrumCaptureAudioSink</code>（一个 <code>ForwardingAudioSink</code>）拿到了播放器自己的 PCM，增益可以放在同一条链路上。</p>
+  <mermaid id="M_vvgMx2">flowchart LR
+  dec[&quot;MediaCodec / FFmpeg 解码&quot;] --&gt; gain[&quot;LoudnessGainProcessor&lt;br/&gt;增益 + 峰值保护&quot;]
+  gain --&gt; spec[&quot;频谱采集&quot;]
+  spec --&gt; track[&quot;AudioTrack&quot;]
+  ds[&quot;BilibiliDataSource&lt;br/&gt;measured_i / measured_tp&quot;] -. 每首歌的增益 .-&gt; gain
+  svc[&quot;Service&lt;br/&gt;开关 / 目标值&quot;] -. 配置 .-&gt; gain</mermaid>
+  <steps id="bkFCXBFG">
+    <step id="s_k4vl1a9l" title="增益处理器">
+      <p>写一个 <code>BaseAudioProcessor</code>，通过 <code>DefaultAudioSink.Builder.setAudioProcessors()</code> 挂上去（MediaCodec 和 FFmpeg 两个 sink 都要挂）。在 float 下逐样本乘增益；增益变化时在约 20–50ms 内线性过渡，避免咔哒声。<code>player.volume</code> 从此只留给用户音量和淡入淡出。</p>
+    </step>
+    <step id="s_ihqbictx" title="增益和每一首歌对齐">
+      <p>这是唯一需要先做原型验证的地方：无缝切歌、格式相同的时候，sink 不会重新 <code>configure</code>。可行的做法是在 sink 包装层截获渲染器切流时调用的 <code>setOutputStreamOffsetUs</code> / <code>handleDiscontinuity</code>，按播放列表顺序取出下一首的增益，在第一个新流的 buffer 上生效。这样增益正好落在采样级的边界上，也就不再需要淡入来遮掩。</p>
+    </step>
+    <step id="s_br1cv21z" title="正增益与峰值保护">
+      <p>B 站的 <code>volume</code> 字段看起来就是 ffmpeg <code>loudnorm</code> 的测量输出，除了 <code>measured_i</code>，应该还有 <code>measured_tp</code>（真峰值，待确认）。增益可以取 <code>min(-14 - I, -1 - TP)</code>，用余量本身保证不削波，这和 ReplayGain 的峰值保护是同一个思路。再在后面加一个很轻的硬限幅，兜住估算误差。</p>
+    </step>
+    <step id="s_3iiizjyo" title="iOS">
+      <p>频谱用的 <code>MTAudioProcessingTap</code> 已经接好了，增益可以在 tap 的 process 回调里直接改 buffer。但 HLS item 挂不上 tap（代码注释里写过），<code>AVAudioMix</code> 的 volume 也被限制在 0–1 之间，所以 HLS 时只能退回 <code>player.volume</code> 做衰减。</p>
+    </step>
+  </steps>
+  <alert id="ZelF2o5V" type="important">
+    <p><b>已定：开了响度均衡就关闭 offload。</b>offload 时解码交给 DSP，播放器拿不到 PCM，AudioProcessor 不会执行。实现上，<code>applyAudioOffloadPreferences</code> 的启用条件里加上 <code>!isLoudnessNormalizationEnabled()</code>，切换均衡开关时调用 <code>refreshAudioOffloadPreferences()</code>。代价是均衡开启时 CPU 无法长时间休眠，息屏播放耗电会和打开频谱时差不多。</p>
+  </alert>
+  <h2 id="XOWLGpjA">需要你决定</h2>
+  <ul id="THTB5uF8">
+    <li id="s3rEwRg_">offload 期间怎么处理：<ask id="offload-mode" recommend="hybrid"><option value="hybrid">混合：offload 时退回 player.volume（只降），PCM 时用处理器</option><option value="disable">开了响度均衡就关闭 offload</option><option value="setting">给用户一个开关来选</option></ask></li>
+    <li id="ODl-WvES">要不要正增益：<ask id="positive-gain" recommend="tp-headroom"><option value="tp-headroom">要，按 measured_tp 留余量，再加硬限幅兜底</option><option value="limiter">要，固定上限（如 +6dB）加前瞻限幅器</option><option value="attenuate-only">不要，只把实现挪到 PCM 层，解决对齐和淡入问题</option></ask></li>
+    <li id="mLsUfPm6">iOS 的节奏：<ask id="ios-scope" recommend="android-first"><option value="android-first">Android 先做，iOS 下一轮</option><option value="together">两端一起做</option></ask></li>
+    <li id="HI6Tq_gp">没有 B 站数据的歌（本地文件等）：<ask id="local-measure" recommend="later"><option value="later">这次不做，以后在设备上用 EBU R128 扫描</option><option value="now">这次一起做后台扫描</option><option value="skip">不打算做</option></ask></li>
+    <li id="N0CqMjuo">其他想法或限制：<ask id="other-notes" placeholder="比如专辑模式、目标响度可调……" /></li>
+  </ul>
+  <h2 id="UW4zRufo">能不能实时测量并应用？</h2>
+  <p id="vwjwfrDL">能测，但测出来的东西和“整首歌的响度”不是一回事。EBU R128 有三个尺度：</p>
+  <table id="k-_nWaWM">
+    <tr>
+      <th>
+        <p>指标</p>
+      </th>
+      <th>
+        <p>窗口</p>
+      </th>
+      <th>
+        <p>实时可得</p>
+      </th>
+      <th>
+        <p>直接拿来调增益的效果</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>Momentary</p>
+      </td>
+      <td>
+        <p>400ms</p>
+      </td>
+      <td>
+        <p>是</p>
+      </td>
+      <td>
+        <p>等于压缩器 / AGC：主歌被推响、副歌被压，动态被抹平，还有“抽吸”感</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>Short-term</p>
+      </td>
+      <td>
+        <p>3s</p>
+      </td>
+      <td>
+        <p>是</p>
+      </td>
+      <td>
+        <p>同上，只是慢一些，安静前奏会被抬得很响</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>Integrated（measured_i）</p>
+      </td>
+      <td>
+        <p>整首，带门限</p>
+      </td>
+      <td>
+        <p>要播完才最终确定</p>
+      </td>
+      <td>
+        <p>真正的响度均衡：整首一个固定增益，保留原有动态</p>
+      </td>
+    </tr>
+  </table>
+  <p id="TYL_yPY2">所以“实时测、实时调”本质上是动态压缩，不是均衡。可行的折中是<b>边播边测、逐步收敛、播完缓存</b>：</p>
+  <ul id="g4auv0Vr">
+    <li id="5CNlE4dT">处理器里本来就逐样本过 PCM，顺手跑 K 加权滤波（两个 biquad）和 400ms 块的均方。每个样本只多十几次乘加，CPU 开销可以忽略；因为 offload 已经关了，这条链路一定在跑。</li>
+    <li id="BS4TWmns">没有数据的歌先用 0dB 或全库平均值起步，前 20–30 秒按门限后的 integrated 估计值慢慢改增益（每秒不超过约 0.5dB，总范围 ±6dB）。之后锁定增益，避免整首歌里音量来回漂移。</li>
+    <li id="Kso6Tsd9">整首播完后把 integrated 和 true peak 写进 <code>LoudnessStorage</code>，下次播放就和 B 站数据一样精确。</li>
+    <li id="PpRDRkfb">已有 <code>measured_i</code> 的 B 站流不走这条路，B 站的数据比边播边测准。</li>
+  </ul>
+  <p id="AL3jPhWC">短板：前奏很长、很安静的歌（古典、后摇），前 30 秒的估计会偏轻，增益会先被抬高，之后再慢慢回落；第一次播放时这一点能听出来。真正准确的办法仍然是播放前在后台把整首解码扫一遍，也就是之前定的“以后做”的那一项。</p>
+  <p id="SDn64Nxn">要不要把边播边测纳入这次：<ask id="realtime-measure" recommend="cache-only"><option value="cache-only">只测不调：第一次播放时测出来存下，第二次才生效</option><option value="converge">边播边测，前 30 秒逐步收敛后锁定，同时缓存</option><option value="none">这次不做，没数据的歌保持 0dB</option></ask></p>
+  <h2 id="OIP7IBc6">落地顺序</h2>
+  <ol id="btVtJTGL">
+    <li id="27u-lt6B">原型：只验证增益在无缝切歌时能对齐到采样级边界（第 2 步），这是整个方案的前提。</li>
+    <li id="tHMXNzEG">Android 增益处理器，开启均衡时关闭 offload，删掉 <code>fadeInTo</code>。</li>
+    <li id="E63I1uQw">确认 B 站接口有 <code>measured_tp</code>，存储从单个 <code>Double</code> 扩成 I + TP；做正增益，按 TP 留余量，再加硬限幅兜底。</li>
+    <li id="5bASxGxc">没数据的歌按上面选的方式处理。</li>
+    <li id="qy_CkjCL">下一轮：iOS tap 增益（MP4），HLS 退回衰减；本地文件后台 EBU R128 扫描。</li>
+  </ol>
+  <h2 id="YRTIa349">实现记录（Android，第一轮）</h2>
+  <ul id="f5TkmKAr">
+    <li id="dfYUw1Rd"><b>接口：</b>B 站请求带 <code>voice_balance=1</code> 时确实返回 <code>measured_tp</code>，实测两首分别是 +4.0 和 +1.1 dBTP（I = -9.6 / -13.5）。很多歌的真峰值在 0 以上，所以 TP 只用来限制<b>提升</b>，衰减不受影响。</li>
+    <li id="KfcLWZvS"><b>增益：</b><code>calculateLoudnessGainDb</code>：先算 <code>-14 - I</code>；结果为正（要提升）时，不超过 <code>-1 - TP</code> 的余量；没有 TP 数据时不提升。</li>
+    <li id="bhgeV9KJ"><b>切换点：</b>确认了 Media3 1.9 源码的行为：<code>setOutputStreamOffsetUs</code> 总是出现在旧流最后一个 buffer 之后、新流第一个 buffer 之前，之后 DefaultAudioSink 会把处理器链 drain 到底再 flush。处理器在 flush 时才切换增益，所以切换落在采样级边界上。流和歌的对应关系由包在渲染器外面的 <code>ForwardingRenderer</code> 记录（<code>FfmpegAudioRenderer</code> 是 final 的，没法继承）。</li>
+    <li id="YjAnOxf8"><b>代码：</b>新文件 <code>manager/LoudnessNormalizer.kt</code>；删掉了 <code>fadeInTo</code> 和 <code>applyVolumeForCurrentItem</code>，<code>player.volume</code> 不再改动；开启均衡时关闭 offload；真峰值存在单独的 MMKV store 里，备份里多一个可选字段 <code>loudnessTruePeak</code>；调试面板单独显示“响度均衡增益”。</li>
+    <li id="QkuvYWJw"><b>没数据的歌：</b>保持 0dB（按 realtime-measure 的选择）。</li>
+    <li id="4sSKH_pZ"><b>校验：</b><code>gradlew :bbplayer-orpheus:build</code>、<code>pnpm type-check</code>、<code>pnpm lint</code> 都通过。<b>还没在设备上听过</b>。</li>
+  </ul>
+  <p id="S2wQe8ER" />
+  <p id="0XOFQTP0">去 android 虚拟机上测试一下，先给我说说你的测试计划。</p>
+  <h2 id="xzKVydEq">模拟器测试结果</h2>
+  <p id="DPf-c7Fw">Medium_Phone（Android 16）dev 包。临时加了每个流的帧数和峰值日志，测完已删除。测试曲目：A <code>BV1RdZEY8E8T</code>（I -9.1 / TP +2.0），C <code>BV1S1oeYbEe1</code>（I -22.4 / TP -0.2），B <code>BV1H8ZvYpEdw</code>（I -20.9 / TP -7.7）。</p>
+  <table id="lb9pgXO5">
+    <tr>
+      <th>
+        <p>项目</p>
+      </th>
+      <th>
+        <p>预期</p>
+      </th>
+      <th>
+        <p>实测</p>
+      </th>
+      <th>
+        <p>结论</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>A 的增益</p>
+      </td>
+      <td>
+        <p>-4.9 dB</p>
+      </td>
+      <td>
+        <p>峰值 6192 → 3522，比值 0.5688（-4.90 dB）</p>
+      </td>
+      <td>
+        <p>通过</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>C 的增益（峰值太高，不提升）</p>
+      </td>
+      <td>
+        <p>0 dB</p>
+      </td>
+      <td>
+        <p>0.0 dB，音频原样通过</p>
+      </td>
+      <td>
+        <p>通过</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>B 的增益（提升，受峰值余量限制）</p>
+      </td>
+      <td>
+        <p>+6.7 dB</p>
+      </td>
+      <td>
+        <p>峰值 13378 → 28933，比值 2.163（+6.70 dB），输出峰值约 -1.07 dBFS，没有削波</p>
+      </td>
+      <td>
+        <p>通过</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>自然切歌的切换点（C → B）</p>
+      </td>
+      <td>
+        <p>C 时长 66,710,702µs = 2,941,941.96 帧</p>
+      </td>
+      <td>
+        <p>三次运行都是 2,941,952 帧，相差 10 帧（0.23ms）；FFmpeg 和 MediaCodec 两条路径一致</p>
+      </td>
+      <td>
+        <p>通过</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>上一首、下一首、跳到指定曲目</p>
+      </td>
+      <td>
+        <p>每次用对应那首的增益</p>
+      </td>
+      <td>
+        <p>C 0.0 / B +6.7 / A -4.9 都正确</p>
+      </td>
+      <td>
+        <p>通过</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>同一首歌里拖进度（3 次）</p>
+      </td>
+      <td>
+        <p>不重新切换</p>
+      </td>
+      <td>
+        <p>没有新的切换记录</p>
+      </td>
+      <td>
+        <p>通过</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>1.5 倍速</p>
+      </td>
+      <td>
+        <p>不重新切换</p>
+      </td>
+      <td>
+        <p>MediaSession 显示 speed=1.5，没有新的切换记录</p>
+      </td>
+      <td>
+        <p>通过</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>开关均衡和 offload</p>
+      </td>
+      <td>
+        <p>关闭时启用 offload，开启时关闭</p>
+      </td>
+      <td>
+        <p>11:38:39 enabled → 11:38:42 disabled</p>
+      </td>
+      <td>
+        <p>通过</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>错误</p>
+      </td>
+      <td>
+        <p>没有新错误</p>
+      </td>
+      <td>
+        <p>没有 onPlayerError、AudioSink 错误或意外的不连续</p>
+      </td>
+      <td>
+        <p>通过</p>
+      </td>
+    </tr>
+  </table>
+  <ul id="yOoh8c66">
+    <li id="KInKGa80"><b>没测到的：</b>听感（爆音、掉音）在模拟器上听不出来。模拟器不支持 offload，所以只验证了偏好开关本身，没验证真正走 offload 的情况。</li>
+    <li id="KhR5OuYq"><b>顺带发现（和这次改动无关的现有 bug）：</b>搜索框里直接输入大小写混合的 BV 号，会被当成 URL 解析，主机名被转成小写，BV 号也跟着变小写，结果查询失败（<code>apps/mobile/src/utils/search.ts</code>）。输入完整的视频链接则正常。</li>
+  </ul>
+  <h2 id="1VoKjxVc">组件放在哪里</h2>
+  <p id="nIPjOW8U">所有对象都在 <code>OrpheusMusicService</code> 创建播放器时，由自定义的 <code>DefaultRenderersFactory</code> 组装。左边这条是音频数据走的路，虚线是“这段数据属于哪首歌”的控制信息。</p>
+  <mermaid id="biwO6YsD">flowchart TB
+  subgraph R1[&quot;LoudnessTrackingRenderer（包装）&quot;]
+    MC[&quot;OffloadAwareMediaCodecAudioRenderer&lt;br/&gt;解码&quot;]
+  end
+  subgraph R2[&quot;LoudnessTrackingRenderer（包装）&quot;]
+    FF[&quot;FfmpegAudioRenderer&lt;br/&gt;解码&quot;]
+  end
+  subgraph SINK[&quot;每个渲染器各有一套 sink（由外到内）&quot;]
+    SP[&quot;SpectrumCaptureAudioSink&lt;br/&gt;复制一份 PCM 给频谱&quot;]
+    LS[&quot;LoudnessAudioSink&lt;br/&gt;只拦截 setOutputStreamOffsetUs&quot;]
+    subgraph DAS[&quot;DefaultAudioSink 内部的处理器链&quot;]
+      T[&quot;Trimming&quot;] --&gt; CM[&quot;ChannelMapping&quot;] --&gt; I16[&quot;ToInt16&quot;] --&gt; G[&quot;LoudnessGainProcessor&lt;br/&gt;乘增益&quot;] --&gt; SS[&quot;SilenceSkipping&quot;] --&gt; SO[&quot;Sonic（倍速）&quot;]
+    end
+    SP --&gt; LS --&gt; T
+  end
+  MC -- &quot;PCM&quot; --&gt; SP
+  FF -- &quot;PCM&quot; --&gt; SP
+  SO --&gt; AT[&quot;AudioTrack → 扬声器&quot;]
+  TR[(&quot;LoudnessStreamTracker&lt;br/&gt;offset → 哪首歌&lt;br/&gt;（整个服务共用一个）&quot;)]
+  R1 -. &quot;enable / replaceStream / setTimeline&quot; .-&gt; TR
+  R2 -. &quot;enable / replaceStream / setTimeline&quot; .-&gt; TR
+  LS -. &quot;新流开始（记为待生效）&quot; .-&gt; G
+  G -. &quot;flush 时查：这个 offset 是哪首歌&quot; .-&gt; TR
+  TR -. &quot;URI&quot; .-&gt; ST[(&quot;LoudnessStorage&lt;br/&gt;I / TP&quot;)]</mermaid>
+  <p id="2IKShcg7">切歌时各组件的先后顺序：</p>
+  <mermaid id="K3wSmsTV">sequenceDiagram
+  participant P as ExoPlayer
+  participant W as LoudnessTrackingRenderer
+  participant D as 解码渲染器
+  participant S as LoudnessAudioSink
+  participant G as LoudnessGainProcessor
+  participant T as LoudnessStreamTracker
+  P-&gt;&gt;W: replaceStream(下一首, offset, periodId)
+  W-&gt;&gt;T: 记下 offset → 下一首
+  W-&gt;&gt;D: 转发
+  Note over D,G: 旧歌的 PCM 继续按旧增益处理
+  D-&gt;&gt;S: setOutputStreamOffsetUs(offset)（旧歌最后一块之后）
+  S-&gt;&gt;G: 待生效 offset
+  D-&gt;&gt;S: handleDiscontinuity
+  Note over G: DefaultAudioSink 把处理器链 drain 到底，旧歌数据全部按旧增益输出
+  S-&gt;&gt;G: flush
+  G-&gt;&gt;T: offset 是哪首歌？
+  T--&gt;&gt;G: URI → 查 LoudnessStorage → 新增益
+  Note over D,G: 新歌第一块 PCM 开始，用新增益</mermaid>
+</doc>
+

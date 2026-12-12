@@ -37,7 +37,14 @@ class TransitionAnalyzer(
 
     enum class Status { NONE, PENDING, READY, FAILED }
 
-    private class Job(val item: MediaItem, val kind: Kind, val startUs: Long, val endUs: Long, val durationMs: Long) {
+    private class Job(
+        val item: MediaItem,
+        val sourceKey: String,
+        val kind: Kind,
+        val startUs: Long,
+        val endUs: Long,
+        val durationMs: Long,
+    ) {
         val blockUs = if (kind == Kind.HEAD) HEAD_BLOCK_US else TAIL_BLOCK_US
 
         /** 包络只要这么长；再往后只喂给节拍检测 */
@@ -82,6 +89,9 @@ class TransitionAnalyzer(
     /** 磁盘里的整首结果，只用于头尾结果缺失时兜底 */
     private val fullResults = object : LinkedHashMap<String, Envelope?>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Envelope?>?) = size > MAX_RESULTS
+    }
+    private val fullProfiles = object : LinkedHashMap<String, FullProfile>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FullProfile>?) = size > MAX_RESULTS
     }
     private val fullPending = HashSet<String>()
     private val fullMissAt = HashMap<String, Long>()
@@ -161,6 +171,9 @@ class TransitionAnalyzer(
 
     fun fullEnvelope(mediaId: String): Envelope? = fullResults[mediaId]
 
+    /** 整首语义摘要（EffNet 向量 / 风格 / LUFS），还没读到时为 null */
+    fun fullProfile(mediaId: String): FullProfile? = fullProfiles[mediaId]
+
     /** 上一首结尾：优先 TAIL 的 50ms 包络，缺失时从 FULL 的整首包络切最后 45 秒 */
     fun tailEnvelope(mediaId: String, durationMs: Long): Envelope? {
         results[Key(mediaId, Kind.TAIL)]?.let { return it }
@@ -174,7 +187,8 @@ class TransitionAnalyzer(
     }
 
     /** 异步读磁盘里的 FULL 明细；没有就留空，不触发任何解码分析 */
-    fun requestFull(mediaId: String, durationMs: Long) {
+    fun requestFull(item: MediaItem, durationMs: Long) {
+        val mediaId = item.mediaId
         if (released || fullResults.containsKey(mediaId) || mediaId in fullPending) return
         val now = System.currentTimeMillis()
         if (now - (fullMissAt[mediaId] ?: 0L) < FULL_RETRY_MS) return
@@ -185,7 +199,7 @@ class TransitionAnalyzer(
             return
         }
         val e = epoch
-        s.loadFull(mediaId, durationMs) { envelope ->
+        s.loadFull(mediaId, SourceVariant.of(item), durationMs) { envelope, profile ->
             if (released || e != epoch) return@loadFull
             fullPending.remove(mediaId)
             if (envelope != null) {
@@ -194,6 +208,7 @@ class TransitionAnalyzer(
             } else {
                 fullMissAt[mediaId] = System.currentTimeMillis()
             }
+            if (profile != null) fullProfiles[mediaId] = profile
         }
     }
 
@@ -207,17 +222,18 @@ class TransitionAnalyzer(
         if (released || results.containsKey(key) || key in pending) return
         if (kind == Kind.TAIL && (durationMs == C.TIME_UNSET || durationMs <= 0)) return
         pending.add(key)
+        val sourceKey = SourceVariant.of(item)
         val s = store
         if (s == null) {
-            enqueue(item, kind, durationMs)
+            enqueue(item, sourceKey, kind, durationMs)
             return
         }
         // 先查磁盘；读的时候状态是 PENDING
         val e = epoch
-        s.load(item.mediaId, kind, durationMs) { envelope ->
+        s.load(item.mediaId, sourceKey, kind, durationMs) { envelope ->
             if (released || e != epoch || key !in pending) return@load
             if (envelope == null) {
-                enqueue(item, kind, durationMs)
+                enqueue(item, sourceKey, kind, durationMs)
                 return@load
             }
             pending.remove(key)
@@ -241,6 +257,7 @@ class TransitionAnalyzer(
         epoch++
         results.clear()
         fullResults.clear()
+        fullProfiles.clear()
         fullPending.clear()
         fullMissAt.clear()
         // 还在等磁盘的那些不会再回来了，让下次 request 重新发
@@ -248,15 +265,22 @@ class TransitionAnalyzer(
         pending.removeAll(waiting.toSet())
     }
 
-    private fun enqueue(item: MediaItem, kind: Kind, durationMs: Long) {
+    private fun enqueue(item: MediaItem, sourceKey: String, kind: Kind, durationMs: Long) {
         val job = when (kind) {
             Kind.TAIL -> {
                 // 解码到标称时长前一点就算完成，不必等播放器进入 ENDED（实际更长的部分也会继续收，直到 ENDED）
                 val durationUs = durationMs * 1000
-                Job(item, kind, (durationUs - TAIL_WINDOW_US).coerceAtLeast(0), durationUs - TAIL_END_MARGIN_US, durationMs)
+                Job(
+                    item,
+                    sourceKey,
+                    kind,
+                    (durationUs - TAIL_WINDOW_US).coerceAtLeast(0),
+                    durationUs - TAIL_END_MARGIN_US,
+                    durationMs,
+                )
             }
 
-            Kind.HEAD -> Job(item, kind, 0, HEAD_BEAT_WINDOW_US, durationMs)
+            Kind.HEAD -> Job(item, sourceKey, kind, 0, HEAD_BEAT_WINDOW_US, durationMs)
         }
         queue.addLast(job)
         startNext()
@@ -363,7 +387,7 @@ class TransitionAnalyzer(
         results[job.key] = envelope
         val elapsedMs = (System.nanoTime() - runningStartedAt) / 1_000_000
         if (envelope != null) {
-            store?.save(job.item.mediaId, job.kind, job.durationMs, envelope)
+            store?.save(job.item.mediaId, job.sourceKey, job.kind, job.durationMs, envelope)
             val attrs = mutableMapOf<String, Any>(
                 "track.id" to job.item.mediaId,
                 "track.title" to (job.item.mediaMetadata.title?.toString() ?: ""),
@@ -589,7 +613,7 @@ class TransitionAnalyzer(
         /**
          * 分析算法的版本，存进 [AnalysisStore]。模型、块长、节拍或调性算法变了就加一，旧结果自动作废。
          * 2：分析用原样的 PCM（不再带响度增益、均衡器），加了全曲分析的 PARTIAL 段
-         * 3：人声模型带出 EffNet embedding 和风格分数，头尾、全曲都写进 embedding 表
+         * 3：人声模型带出 EffNet embedding 和风格分数（后来只保留全曲平均，头尾段不再单写）
          * 4：全曲追加 PARTIAL 段
          * 5：FULL 带整首明细并在晋升后删掉 PARTIAL；全曲 embedding 的 start_us 改为 -1
          */

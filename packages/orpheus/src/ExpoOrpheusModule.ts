@@ -200,7 +200,7 @@ export interface TransitionPlan {
 	vocalClash: number | null
 	/** 回声收尾的回声间隔（上一首的一拍或两拍），不是回声收尾时为 null */
 	echoDelayMs: number | null
-	/** 想回声收尾但没做的原因：vocal、no_vocal_data、long_fade、fade_in、no_end、outside_valid、too_early */
+	/** 想回声收尾但没做的原因：no_end、outside_valid、too_early */
 	echoSkip: string | null
 	/** 回声点附近的人声概率（没做时是找过的里面最大的） */
 	echoVocal: number | null
@@ -356,6 +356,19 @@ export interface TransitionHistoryRecord {
 	headKey?: TransitionKey | null
 	mixer?: TransitionMixerStats | null
 	userChoice?: TransitionChoice | null
+	/** 学习型过渡的 shadow 对比结果（开启后才有） */
+	automix?: {
+		legacyMode: string
+		legacyCutMs: number
+		legacyScore: number | null
+		modelMode: string
+		modelCutMs: number
+		modelInStartMs: number
+		modelScore: number | null
+		candidates: number
+		tailProfile: boolean
+		headProfile: boolean
+	} | null
 }
 
 export type OrpheusEvents = {
@@ -449,6 +462,14 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	crossfadeEnabled: boolean
 	/** 淡入淡出时长（毫秒），原生端限制在 1000–12000，默认 6000。 */
 	crossfadeDurationMs: number
+	/** 只记录学习型过渡的选择与旧规则差异，不改变实际播放。 */
+	autoMixShadowEnabled: boolean
+	/** 让学习型过渡模型真正接管过渡方案。 */
+	autoMixModelEnabled: boolean
+	/** 实验开关：关闭过渡规划器的全部音乐性硬护栏，只保留时间轴安全。 */
+	autoMixIgnoreGuards: boolean
+	/** 实验开关：允许跳过下一首没拍子的前奏，从拍子可信处开始对拍。 */
+	autoMixIntroSkipEnabled: boolean
 	/** 是否向 Android 系统媒体控件提供专辑封面；原始曲目信息不受影响。 */
 	isNotificationArtworkEnabled: boolean
 	/**
@@ -496,6 +517,8 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	getTransitionInfo(): Promise<TransitionInfo>
 	/** 仅 Android：过渡历史（调试页用），JSON 数组文本，从旧到新，元素见 TransitionHistoryRecord */
 	getTransitionHistory(): Promise<string>
+	/** 仅 Android：最近一条过渡记录的单行 JSON，没有时 null */
+	getLastTransitionRecord(): Promise<string | null>
 	/** 仅 Android：清空过渡历史 */
 	clearTransitionHistory(): Promise<void>
 	/** 仅 Android：分析结果磁盘缓存的统计 */
