@@ -27,6 +27,39 @@ const listeningSummaryQuery = db
 	.innerJoin(tracks, eq(playHistory.trackId, tracks.id))
 	.where(eq(playHistory.completed, true))
 
+function HeaderLink({
+	testID,
+	label,
+	textColor,
+	onPress,
+}: {
+	testID: string
+	label: string
+	textColor: string
+	onPress: () => void
+}) {
+	return (
+		<Touchable
+			testID={testID}
+			accessibilityRole='button'
+			onPress={onPress}
+			style={styles.statisticsLink}
+		>
+			<Text
+				variant='bodyMedium'
+				style={{ color: textColor }}
+			>
+				{label}
+			</Text>
+			<Icon
+				source='chevron-right'
+				size={20}
+				color={textColor}
+			/>
+		</Touchable>
+	)
+}
+
 export default function ListeningRecordSection({
 	compact = false,
 }: {
@@ -69,24 +102,20 @@ export default function ListeningRecordSection({
 				>
 					听歌记录
 				</Text>
-				<Touchable
-					testID='listening-record-overall'
-					accessibilityRole='button'
-					onPress={() => router.navigate('/history/overall')}
-					style={styles.statisticsLink}
-				>
-					<Text
-						variant='bodyMedium'
-						style={{ color: colors.onSurfaceVariant }}
-					>
-						全部统计
-					</Text>
-					<Icon
-						source='chevron-right'
-						size={20}
-						color={colors.onSurfaceVariant}
+				<View style={styles.headerLinks}>
+					<HeaderLink
+						testID='listening-record-history'
+						label='播放历史'
+						textColor={colors.onSurfaceVariant}
+						onPress={() => router.navigate('/history/log')}
 					/>
-				</Touchable>
+					<HeaderLink
+						testID='listening-record-overall'
+						label='全部统计'
+						textColor={colors.onSurfaceVariant}
+						onPress={() => router.navigate('/history/overall')}
+					/>
+				</View>
 			</View>
 			<View style={styles.metrics}>
 				{[
@@ -186,6 +215,7 @@ const styles = StyleSheet.create({
 		gap: 8,
 		flexWrap: 'wrap',
 	},
+	headerLinks: { flexDirection: 'row', alignItems: 'center', gap: 4 },
 	bold: { fontWeight: 'bold' },
 	statisticsLink: { flexDirection: 'row', alignItems: 'center', minHeight: 40 },
 	metrics: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
