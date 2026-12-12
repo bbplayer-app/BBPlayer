@@ -50,6 +50,7 @@ import expo.modules.orpheus.model.DownloadTaskRecord
 import expo.modules.orpheus.model.TrackRecord
 import expo.modules.orpheus.service.OrpheusDownloadService
 import expo.modules.orpheus.service.OrpheusMusicService
+import expo.modules.orpheus.service.TransitionPlanner
 import expo.modules.orpheus.telemetry.LogTags
 import expo.modules.bbplayernative.telemetry.NativeLog
 import expo.modules.orpheus.telemetry.OrpheusTelemetry
@@ -484,15 +485,27 @@ class ExpoOrpheusModule : Module() {
             // 过渡控制器每次判断时读取，写入即生效
             .set { enabled: Boolean -> GeneralStorage.setCrossfadeEnabled(enabled) }
 
-        // 当前这首结尾的过渡：{ phase: idle|planned|armed|mixing|done|skipped, plan?, 包络, 节拍 }
-        AsyncFunction("getTransitionHistory") Coroutine { ->
+        // 过渡历史的一页（从新到旧），limit/offset 分页
+        AsyncFunction("getTransitionHistory") Coroutine { limit: Int, offset: Int ->
             withServiceAndPlayerOnMainThread { service, _ -> service.transitionHistory }
-                .let { history -> withContext(Dispatchers.IO) { history.json() } }
+                .let { history -> withContext(Dispatchers.IO) { history.json(limit, offset) } }
+        }
+
+        // 过渡历史总条数和按 outcome 的条数，调试页筛选计数用
+        AsyncFunction("getTransitionCounts") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.transitionHistory }
+                .let { history -> withContext(Dispatchers.IO) { history.counts() } }
         }
 
         AsyncFunction("clearTransitionHistory") Coroutine { ->
             withServiceAndPlayerOnMainThread { service, _ -> service.transitionHistory }
                 .let { history -> withContext(Dispatchers.IO) { history.clear() } }
+        }
+
+        // 最近一条过渡记录（评价弹窗用），没有时返回 null
+        AsyncFunction("getLastTransitionRecord") Coroutine { ->
+            withServiceAndPlayerOnMainThread { service, _ -> service.transitionHistory }
+                .let { history -> withContext(Dispatchers.IO) { history.last() } }
         }
 
         // 分析结果磁盘缓存的统计（调试页用）
@@ -548,6 +561,29 @@ class ExpoOrpheusModule : Module() {
         Property("crossfadeDurationMs")
             .get { GeneralStorage.getCrossfadeDurationMs() }
             .set { durationMs: Int -> GeneralStorage.setCrossfadeDurationMs(durationMs) }
+
+        // 各过渡方式的偏好等级（-2..2）的 JSON；只影响模型最终排序
+        Property("autoMixBiasJson")
+            .get { GeneralStorage.getAutoMixBiasJson() }
+            .set { json: String -> GeneralStorage.setAutoMixBiasJson(json) }
+
+        // 实验：允许跳过下一首没拍子的前奏，从拍子可信处开始对拍
+        Property("autoMixIntroSkipEnabled")
+            .get { GeneralStorage.isAutoMixIntroSkipEnabled() }
+            .set { enabled: Boolean ->
+                GeneralStorage.setAutoMixIntroSkipEnabled(enabled)
+                TransitionPlanner.allowIntroSkip = enabled
+            }
+
+        // 终极 opt-out：完全绕过混音器，播放回到原始管线
+        Property("mixerBypassed")
+            .get { GeneralStorage.isMixerBypassed() }
+            .set { enabled: Boolean ->
+                GeneralStorage.setMixerBypassed(enabled)
+                mainHandler.post {
+                    OrpheusMusicService.instance?.setMixerBypass(enabled)
+                }
+            }
 
         Property("autoplayOnStartEnabled")
             .get { GeneralStorage.isAutoplayOnStartEnabled() }

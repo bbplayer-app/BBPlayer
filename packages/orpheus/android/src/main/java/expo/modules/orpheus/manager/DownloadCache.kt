@@ -12,6 +12,7 @@ import java.io.File
 object DownloadCache {
     private const val STABLE_CACHE_DIR = "media_download"
     private const val LRU_CACHE_DIR = "media_cache_lru"
+    private const val LRU_CACHE_MAX_BYTES = 2L * 1024 * 1024 * 1024
 
     private var stableCache: SimpleCache? = null
     private var lruCache: SimpleCache? = null
@@ -31,7 +32,7 @@ object DownloadCache {
     fun getLruCache(context: Context): SimpleCache {
         if (lruCache == null) {
             val cacheDir = File(context.cacheDir, LRU_CACHE_DIR)
-            val evictor = LeastRecentlyUsedCacheEvictor(256 * 1024 * 1024)
+            val evictor = LeastRecentlyUsedCacheEvictor(LRU_CACHE_MAX_BYTES)
             val databaseProvider = StandaloneDatabaseProvider(context)
             lruCache = SimpleCache(cacheDir, evictor, databaseProvider)
         }

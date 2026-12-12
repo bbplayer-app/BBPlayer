@@ -18,6 +18,8 @@ data class AudioQualityInfo(
     val actualStreamId: Int?,
     val codecs: String?,
     val bandwidth: Long?,
+    /** 这条流的精确总字节数（B 站从 Content-Range 拿）；拿不到就是 null，不参与音源校验 */
+    val contentLength: Long? = null,
     val isFallback: Boolean,
     val isFromDownloadCache: Boolean,
     val availableQualities: List<String> = emptyList(),
@@ -30,6 +32,7 @@ data class AudioQualityInfo(
         "actualStreamId" to actualStreamId,
         "codecs" to codecs,
         "bandwidth" to bandwidth,
+        "contentLength" to contentLength,
         "isFallback" to isFallback,
         "isFromDownloadCache" to isFromDownloadCache,
         "availableQualities" to availableQualities,
@@ -249,6 +252,7 @@ object AudioQualityStore {
         put("actualStreamId", info.actualStreamId ?: JSONObject.NULL)
         put("codecs", info.codecs ?: JSONObject.NULL)
         put("bandwidth", info.bandwidth ?: JSONObject.NULL)
+        put("contentLength", info.contentLength ?: JSONObject.NULL)
         put("isFallback", info.isFallback)
         put("isFromDownloadCache", info.isFromDownloadCache)
         put("availableQualities", JSONArray(info.availableQualities))
@@ -262,6 +266,7 @@ object AudioQualityStore {
             actualStreamId = if (raw.isNull("actualStreamId")) null else raw.getInt("actualStreamId"),
             codecs = if (raw.isNull("codecs")) null else raw.getString("codecs"),
             bandwidth = if (raw.isNull("bandwidth")) null else raw.getLong("bandwidth"),
+            contentLength = raw.optLong("contentLength", 0L).takeIf { it > 0 },
             isFallback = raw.optBoolean("isFallback", false),
             isFromDownloadCache = raw.optBoolean("isFromDownloadCache", false),
             availableQualities = raw.optJSONArray("availableQualities")?.let { array ->

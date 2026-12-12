@@ -10,6 +10,15 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
+private data class EmbeddingKey(val mediaId: String, val sourceKey: String, val model: String, val startUs: Long)
+
+/** 整首语义摘要：LUFS、EffNet 向量、Discogs 风格分数。只有 FULL 分析完成后才有 */
+data class FullProfile(
+    val lufs: Double?,
+    val embedding: FloatArray?,
+    val tags: Map<String, Double>,
+)
+
 /**
  * 分析结果的磁盘缓存（原生侧自己的 SQLite，用 Room，表结构见 [AnalysisDatabase]；和 JS 侧的数据库无关）。
  *
@@ -17,7 +26,7 @@ import kotlin.math.abs
  * - `track`：每首歌一行，记分析时音频的时长和格式；
  * - `track_features`：每段（[TransitionAnalyzer.Kind] 加上以后的全曲）一行摘要，带索引，查询、排歌单用，一直保留；
  * - `analysis_segment`：完整结果（包络、拍点、结构、调性、人声曲线），超过 [detailCapBytes] 按档位淘汰；
- * - `embedding`：EffNet / 风格向量，超过 [embeddingCapBytes] 先删冗余窗口行，再删最久没听的整首向量；
+ * - `embedding`：整首 EffNet 向量，超过 [embeddingCapBytes] 按最久没听的整首向量淘汰；
  * - `tag_score`：分类分数，量很小，一直保留。
  *
  * 所有数据库操作都在自己的单线程上做；回调回到主线程。写失败只记日志。
@@ -47,40 +56,67 @@ class AnalysisStore(
     /** 写入以后累计的明细字节，超过一定量再检查一次是否要淘汰 */
     private var bytesSinceEvict = 0L
 
+    /** 第一次写入时顺手清掉旧版本留下的头尾/窗口 embedding */
+    private var cleanedLegacyEmbeddings = false
+
     /**
      * 读一段结果，在主线程上回调。没有、版本不对、时长对不上（换了音源）都给 null。
      *
+     * @param sourceKey 音源变体（见 [SourceVariant]），不同档位各存一套
      * @param durationMs 结尾分析要和存下来的时长对得上；开头分析不看
      */
-    fun load(mediaId: String, kind: TransitionAnalyzer.Kind, durationMs: Long, callback: (Envelope?) -> Unit) {
+    fun load(
+        mediaId: String,
+        sourceKey: String,
+        kind: TransitionAnalyzer.Kind,
+        durationMs: Long,
+        callback: (Envelope?) -> Unit,
+    ) {
         if (closed) {
             callback(null)
             return
         }
         io.execute {
-            val envelope = runCatching { loadSync(mediaId, kind.name, durationMs) }
+            val envelope = runCatching { loadSync(mediaId, sourceKey, kind.name, durationMs) }
                 .onFailure { NativeLog.warning(LogTags.AUDIO, "analysis_store.read_failed", error = it) }
                 .getOrNull()
             main.post { callback(envelope) }
         }
     }
 
-    /** 读整首结果（规划器兜底用），在主线程上回调。 */
-    fun loadFull(mediaId: String, durationMs: Long, callback: (Envelope?) -> Unit) {
+    /** 读整首结果和语义摘要（规划器兜底用），在主线程上回调。 */
+    fun loadFull(
+        mediaId: String,
+        sourceKey: String,
+        durationMs: Long,
+        callback: (Envelope?, FullProfile?) -> Unit,
+    ) {
         if (closed) {
-            callback(null)
+            callback(null, null)
             return
         }
         io.execute {
-            val envelope = runCatching { loadSync(mediaId, KIND_FULL, durationMs) }
+            val (envelope, profile) = runCatching { loadFullSync(mediaId, sourceKey, durationMs) }
                 .onFailure { NativeLog.warning(LogTags.AUDIO, "analysis_store.read_failed", error = it) }
-                .getOrNull()
-            main.post { callback(envelope) }
+                .getOrElse { null to null }
+            main.post { callback(envelope, profile) }
         }
     }
 
-    private fun loadSync(mediaId: String, kind: String, durationMs: Long): Envelope? {
-        val row = dao.payload(mediaId, kind, STATUS_OK) ?: return null
+    private fun loadFullSync(mediaId: String, sourceKey: String, durationMs: Long): Pair<Envelope?, FullProfile?> {
+        val envelope = loadSync(mediaId, sourceKey, KIND_FULL, durationMs) ?: return null to null
+        val features = dao.features(mediaId, sourceKey, SCOPE_FULL)
+            ?.takeIf { it.analyzerVersion == TransitionAnalyzer.ANALYZER_VERSION }
+            ?: return envelope to null
+        val embedding = dao.vector(mediaId, sourceKey, "$MODEL_EFFNET/$SCOPE_FULL", DTYPE_F32, START_FULL)
+            ?.let { runCatching { decodeF32(it.vector) }.getOrNull() }
+        val tags = dao.topTags(mediaId, sourceKey, MODEL_STYLES, TAG_MAX_COUNT)
+            .associate { it.label to it.score }
+        return envelope to FullProfile(features.integratedLufs, embedding, tags)
+    }
+
+    private fun loadSync(mediaId: String, sourceKey: String, kind: String, durationMs: Long): Envelope? {
+        val row = dao.payload(mediaId, sourceKey, kind, STATUS_OK) ?: return null
         val durationMismatch = durationMs > 0 && abs(row.durationMs - durationMs) > DURATION_TOLERANCE_MS
         val invalidDuration = when {
             kind == TransitionAnalyzer.Kind.TAIL.name -> durationMs <= 0 || durationMismatch
@@ -88,7 +124,7 @@ class AnalysisStore(
             else -> false
         }
         if (row.analyzerVersion != TransitionAnalyzer.ANALYZER_VERSION || invalidDuration) {
-            dao.deleteSegment(mediaId, kind)
+            dao.deleteSegment(mediaId, sourceKey, kind)
             return null
         }
         val payload = row.payload ?: return null
@@ -97,20 +133,26 @@ class AnalysisStore(
             .getOrNull() ?: return null
         val now = System.currentTimeMillis()
         database.runInTransaction {
-            dao.touchTrack(mediaId, now)
-            dao.touchSegment(mediaId, kind, now)
+            dao.touchTrack(mediaId, sourceKey, now)
+            dao.touchSegment(mediaId, sourceKey, kind, now)
         }
         return envelope
     }
 
     /** 存一段成功的结果（异步，不等） */
-    fun save(mediaId: String, kind: TransitionAnalyzer.Kind, durationMs: Long, envelope: Envelope) {
+    fun save(
+        mediaId: String,
+        sourceKey: String,
+        kind: TransitionAnalyzer.Kind,
+        durationMs: Long,
+        envelope: Envelope,
+    ) {
         if (closed) return
         val payload = runCatching { AnalysisCodec.encode(envelope) }
             .onFailure { NativeLog.warning(LogTags.AUDIO, "analysis_store.encode_failed", error = it) }
             .getOrNull() ?: return
         io.execute {
-            runCatching { saveSync(mediaId, kind.name, durationMs, envelope, payload) }
+            runCatching { saveSync(mediaId, sourceKey, kind.name, durationMs, envelope, payload) }
                 .onFailure { NativeLog.warning(LogTags.AUDIO, "analysis_store.write_failed", error = it) }
         }
     }
@@ -119,22 +161,22 @@ class AnalysisStore(
      * 读全曲分析的中间结果（阻塞，只在全曲分析线程上调用）。没有、版本不对、时长对不上、解不开都给 null；
      * 版本或时长对不上的旧结果顺手删掉。
      */
-    fun loadPartial(mediaId: String, durationMs: Long): PartialAnalysis? {
+    fun loadPartial(mediaId: String, sourceKey: String, durationMs: Long): PartialAnalysis? {
         if (closed) return null
         return runCatching {
             io.submit<PartialAnalysis?> {
-                val row = dao.payload(mediaId, KIND_PARTIAL, STATUS_OK) ?: return@submit null
+                val row = dao.payload(mediaId, sourceKey, KIND_PARTIAL, STATUS_OK) ?: return@submit null
                 if (row.analyzerVersion != TransitionAnalyzer.ANALYZER_VERSION ||
                     abs(row.durationMs - durationMs) > DURATION_TOLERANCE_MS
                 ) {
-                    dao.deleteSegment(mediaId, KIND_PARTIAL)
+                    dao.deleteSegment(mediaId, sourceKey, KIND_PARTIAL)
                     return@submit null
                 }
                 val payload = row.payload ?: return@submit null
                 val partial = runCatching { PartialAnalysis.decode(payload) }
                     .onFailure { NativeLog.warning(LogTags.AUDIO, "analysis_store.decode_failed", error = it) }
                     .getOrNull() ?: return@submit null
-                dao.touchSegment(mediaId, KIND_PARTIAL, System.currentTimeMillis())
+                dao.touchSegment(mediaId, sourceKey, KIND_PARTIAL, System.currentTimeMillis())
                 partial
             }.get(IO_WAIT_SECONDS, TimeUnit.SECONDS)
         }.onFailure { NativeLog.warning(LogTags.AUDIO, "analysis_store.read_failed", error = it) }
@@ -147,6 +189,7 @@ class AnalysisStore(
      */
     fun savePartial(
         mediaId: String,
+        sourceKey: String,
         durationMs: Long,
         payload: ByteArray,
         embedding: FloatArray? = null,
@@ -157,10 +200,11 @@ class AnalysisStore(
             runCatching {
                 val now = System.currentTimeMillis()
                 database.runInTransaction {
-                    upsertTrack(mediaId, durationMs, now)
+                    upsertTrack(mediaId, sourceKey, durationMs, now)
                     dao.putSegment(
                         SegmentRow(
                             mediaId = mediaId,
+                            sourceKey = sourceKey,
                             kind = KIND_PARTIAL,
                             analyzerVersion = TransitionAnalyzer.ANALYZER_VERSION,
                             status = STATUS_OK,
@@ -173,7 +217,7 @@ class AnalysisStore(
                             lastUsedAt = now,
                         ),
                     )
-                    putEffnet(mediaId, SCOPE_FULL, START_FULL, durationMs * 1000, embedding, styles, now)
+                    putEffnet(mediaId, sourceKey, SCOPE_FULL, START_FULL, durationMs * 1000, embedding, styles, now)
                 }
                 afterWrite(payload.size)
             }.onFailure { NativeLog.warning(LogTags.AUDIO, "analysis_store.write_failed", error = it) }
@@ -181,17 +225,120 @@ class AnalysisStore(
     }
 
     /** 开头分析不知道时长（≤ 0）：不覆盖结尾分析存下的 */
-    private fun upsertTrack(mediaId: String, durationMs: Long, now: Long) {
-        if (dao.updateTrack(mediaId, durationMs, now) == 0) {
-            dao.insertTrack(TrackRow(mediaId = mediaId, durationMs = durationMs.coerceAtLeast(0), createdAt = now, lastUsedAt = now))
+    private fun upsertTrack(mediaId: String, sourceKey: String, durationMs: Long, now: Long) {
+        if (dao.updateTrack(mediaId, sourceKey, durationMs, now) == 0) {
+            dao.insertTrack(
+                TrackRow(
+                    mediaId = mediaId,
+                    sourceKey = sourceKey,
+                    durationMs = durationMs.coerceAtLeast(0),
+                    createdAt = now,
+                    lastUsedAt = now,
+                ),
+            )
         }
+    }
+
+    /**
+     * 记下这个音源变体的整文件字节数。
+     *
+     * 之前没有就补上；之前有但对不上，说明同一个变体底下的音频换了（重传、替换源、剪辑），
+     * 把这个变体的分析结果全删掉、回到“没分析过”，返回 true，调用方好把内存里的状态也丢掉。
+     *
+     * 变体已经分开存了，所以这里不需要任何容忍度：对不上就是真换了。
+     * 阻塞，只在全曲分析线程上调用（和 [loadPartial] / [hasFull] 一样）。
+     */
+    fun verifySource(
+        mediaId: String,
+        sourceKey: String,
+        durationMs: Long,
+        sampleRate: Int,
+        channels: Int,
+        contentLength: Long,
+    ): Boolean {
+        if (closed) return false
+        return runCatching {
+            io.submit<Boolean> {
+                verifySourceSync(mediaId, sourceKey, durationMs, sampleRate, channels, contentLength)
+            }.get(IO_WAIT_SECONDS, TimeUnit.SECONDS)
+        }.onFailure {
+            NativeLog.warning(LogTags.AUDIO, "analysis_store.source_check_failed", error = it)
+        }.getOrDefault(false)
+    }
+
+    private fun verifySourceSync(
+        mediaId: String,
+        sourceKey: String,
+        durationMs: Long,
+        sampleRate: Int,
+        channels: Int,
+        contentLength: Long,
+    ): Boolean {
+        val now = System.currentTimeMillis()
+        val row = dao.track(mediaId, sourceKey)
+        if (row == null) {
+            dao.insertTrack(
+                TrackRow(
+                    mediaId = mediaId,
+                    sourceKey = sourceKey,
+                    durationMs = durationMs.coerceAtLeast(0),
+                    sampleRate = sampleRate,
+                    channels = channels,
+                    sourceContentLength = contentLength,
+                    createdAt = now,
+                    lastUsedAt = now,
+                ),
+            )
+            return false
+        }
+        val old = row.sourceContentLength
+        if (old == contentLength) return false
+        if (old == null) {
+            // 还没记过长度（老数据或第一次分析）：补上就行，不用重算
+            dao.setSource(mediaId, sourceKey, sampleRate, channels, contentLength, now)
+            NativeLog.debug(
+                LogTags.AUDIO,
+                "analysis_store.source_length_recorded",
+                mapOf(
+                    "track.id" to mediaId,
+                    "source.key" to sourceKey,
+                    "source.content_length" to contentLength,
+                ),
+            )
+            return false
+        }
+        database.runInTransaction {
+            dao.deleteSegmentsFor(mediaId, sourceKey)
+            dao.deleteEmbeddingsFor(mediaId, sourceKey)
+            dao.deleteFeaturesFor(mediaId, sourceKey)
+            dao.deleteTagScoresFor(mediaId, sourceKey)
+            dao.setSource(mediaId, sourceKey, sampleRate, channels, contentLength, now)
+        }
+        NativeLog.info(
+            LogTags.AUDIO,
+            "analysis_store.source_changed",
+            mapOf(
+                "track.id" to mediaId,
+                "source.key" to sourceKey,
+                "track.duration_ms" to row.durationMs,
+                "source.old_length" to old,
+                "source.new_length" to contentLength,
+            ),
+        )
+        return true
     }
 
     /**
      * 全曲分析晋升：写一行 FULL 段（带整首明细）和 FULL 特征，成功后删掉 PARTIAL。
      * [onComplete] 在 IO 线程上回调，true 表示整段写入和 PARTIAL 删除已经提交。
      */
-    fun saveFull(mediaId: String, durationMs: Long, summary: FullTrackSummary.Summary, onComplete: ((Boolean) -> Unit)? = null) {
+    fun saveFull(
+        mediaId: String,
+        sourceKey: String,
+        durationMs: Long,
+        summary: FullTrackSummary.Summary,
+        onComplete: ((Boolean) -> Unit)? = null,
+    ) {
         if (closed) {
             onComplete?.invoke(false)
             return
@@ -207,6 +354,7 @@ class AnalysisStore(
             val ok = runCatching {
                 saveSync(
                     mediaId,
+                    sourceKey,
                     KIND_FULL,
                     durationMs,
                     summary.envelope,
@@ -214,9 +362,9 @@ class AnalysisStore(
                     dropPartial = true,
                     extra = {
                         // 整首没听到开头、结尾的话，用头尾分析各自的结果
-                        val head = summary.headShape ?: dao.features(mediaId, TransitionAnalyzer.Kind.HEAD.name)
+                        val head = summary.headShape ?: dao.features(mediaId, sourceKey, TransitionAnalyzer.Kind.HEAD.name)
                             ?.takeIf { it.analyzerVersion == TransitionAnalyzer.ANALYZER_VERSION }?.headShape
-                        val tail = summary.tailFadeMs ?: dao.features(mediaId, TransitionAnalyzer.Kind.TAIL.name)
+                        val tail = summary.tailFadeMs ?: dao.features(mediaId, sourceKey, TransitionAnalyzer.Kind.TAIL.name)
                             ?.takeIf { it.analyzerVersion == TransitionAnalyzer.ANALYZER_VERSION }?.tailFadeMs
                         it.copyWith(summary.integratedLufs, head, tail)
                     },
@@ -228,6 +376,7 @@ class AnalysisStore(
 
     private fun saveSync(
         mediaId: String,
+        sourceKey: String,
         kind: String,
         durationMs: Long,
         e: Envelope,
@@ -240,10 +389,11 @@ class AnalysisStore(
         val st = b?.grid?.structure
         val k = e.key
         database.runInTransaction {
-            upsertTrack(mediaId, durationMs, now)
+            upsertTrack(mediaId, sourceKey, durationMs, now)
             dao.putSegment(
                 SegmentRow(
                     mediaId = mediaId,
+                    sourceKey = sourceKey,
                     kind = kind,
                     analyzerVersion = TransitionAnalyzer.ANALYZER_VERSION,
                     status = STATUS_OK,
@@ -271,19 +421,22 @@ class AnalysisStore(
                     lastUsedAt = now,
                 ),
             )
-            dao.putFeatures(extra(features(mediaId, kind, e, now)))
-            e.vocal?.let {
-                val startUs = if (kind == KIND_FULL) START_FULL else e.startUs
-                putEffnet(mediaId, kind, startUs, e.endUs, it.embedding, it.styles, now)
+            dao.putFeatures(extra(features(mediaId, sourceKey, kind, e, now)))
+            // 只有整首的平均向量有读取方（相似度）；头尾段的 embedding 没人用，不再写
+            if (kind == KIND_FULL) {
+                e.vocal?.let {
+                    putEffnet(mediaId, sourceKey, KIND_FULL, START_FULL, e.endUs, it.embedding, it.styles, now)
+                }
             }
-            if (dropPartial) dao.deleteSegment(mediaId, KIND_PARTIAL)
+            if (dropPartial) dao.deleteSegment(mediaId, sourceKey, KIND_PARTIAL)
         }
         afterWrite(payload?.size ?: 0)
     }
 
-    /** 一段的 EffNet 平均 embedding 和风格分数；风格只留够高的几类进 tag_score（全曲的才写），完整向量也存一份 */
+    /** 一段的 EffNet 平均 embedding 和风格分数；EffNet 向量进 embedding 表，风格只留够高的几类进 tag_score */
     private fun putEffnet(
         mediaId: String,
+        sourceKey: String,
         scope: String,
         startUs: Long,
         endUs: Long,
@@ -292,20 +445,17 @@ class AnalysisStore(
         now: Long,
     ) {
         if (embedding != null) {
-            dao.putEmbedding(vectorRow(mediaId, "$MODEL_EFFNET/$scope", startUs, endUs, embedding, now))
+            dao.putEmbedding(vectorRow(mediaId, sourceKey, "$MODEL_EFFNET/$scope", startUs, endUs, embedding, now))
         }
-        if (styles != null) {
-            dao.putEmbedding(vectorRow(mediaId, "$MODEL_STYLES/$scope", startUs, endUs, styles, now))
-            if (scope == SCOPE_FULL) {
-                val labels = styleLabels()
-                dao.deleteTagScores(mediaId, MODEL_STYLES)
-                val rows = styles.indices
-                    .filter { styles[it] >= TAG_MIN_SCORE && it < labels.size }
-                    .sortedByDescending { styles[it] }
-                    .take(TAG_MAX_COUNT)
-                    .map { TagScoreRow(mediaId, MODEL_STYLES, labels[it], styles[it].toDouble(), now) }
-                if (rows.isNotEmpty()) dao.putTagScores(rows)
-            }
+        if (styles != null && scope == SCOPE_FULL) {
+            val labels = styleLabels()
+            dao.deleteTagScores(mediaId, sourceKey, MODEL_STYLES)
+            val rows = styles.indices
+                .filter { styles[it] >= TAG_MIN_SCORE && it < labels.size }
+                .sortedByDescending { styles[it] }
+                .take(TAG_MAX_COUNT)
+                .map { TagScoreRow(mediaId, sourceKey, MODEL_STYLES, labels[it], styles[it].toDouble(), now) }
+            if (rows.isNotEmpty()) dao.putTagScores(rows)
         }
     }
 
@@ -321,7 +471,10 @@ class AnalysisStore(
      */
     fun similar(mediaId: String, limit: Int): List<Pair<String, Double>> = io.submit<List<Pair<String, Double>>> {
         val model = "$MODEL_EFFNET/$SCOPE_FULL"
-        val self = dao.vector(mediaId, model, DTYPE_F32, START_FULL)?.let { unit(decodeF32(it.vector)) } ?: return@submit emptyList()
+        // 调试接口没有音源信息，用这首歌最近用过的变体
+        val sourceKey = dao.recentSourceKey(mediaId) ?: return@submit emptyList()
+        val self = dao.vector(mediaId, sourceKey, model, DTYPE_F32, START_FULL)
+            ?.let { unit(decodeF32(it.vector)) } ?: return@submit emptyList()
         dao.vectors(model, DTYPE_F32, START_FULL)
             .asSequence()
             .filter { it.mediaId != mediaId }
@@ -330,26 +483,29 @@ class AnalysisStore(
                 if (v.size != self.size) null else row.mediaId to dot(self, v)
             }
             .sortedByDescending { it.second }
+            // 同一首歌可能存了几个变体，只留最像的那份
+            .distinctBy { it.first }
             .take(limit)
             .toList()
     }.get()
 
     /** 整首的摘要（晋升过的才有） */
     fun fullFeatures(mediaId: String): FeaturesRow? = io.submit<FeaturesRow?> {
-        dao.features(mediaId, SCOPE_FULL)?.takeIf { it.analyzerVersion == TransitionAnalyzer.ANALYZER_VERSION }
+        val sourceKey = dao.recentSourceKey(mediaId) ?: return@submit null
+        dao.features(mediaId, sourceKey, SCOPE_FULL)?.takeIf { it.analyzerVersion == TransitionAnalyzer.ANALYZER_VERSION }
     }.get()
 
     /** 是否有可用的 FULL 明细（带 payload、版本和时长都匹配）。阻塞，只在全曲分析线程上调用。 */
-    fun hasFull(mediaId: String, durationMs: Long): Boolean {
+    fun hasFull(mediaId: String, sourceKey: String, durationMs: Long): Boolean {
         if (closed) return false
         return runCatching {
             io.submit<Boolean> {
-                val info = dao.segmentInfo(mediaId, KIND_FULL, STATUS_OK) ?: return@submit false
+                val info = dao.segmentInfo(mediaId, sourceKey, KIND_FULL, STATUS_OK) ?: return@submit false
                 val stale = info.analyzerVersion != TransitionAnalyzer.ANALYZER_VERSION ||
                     !info.hasPayload ||
                     (durationMs > 0 && abs(info.durationMs - durationMs) > DURATION_TOLERANCE_MS)
                 if (stale) {
-                    dao.deleteSegment(mediaId, KIND_FULL)
+                    dao.deleteSegment(mediaId, sourceKey, KIND_FULL)
                     return@submit false
                 }
                 true
@@ -360,10 +516,23 @@ class AnalysisStore(
 
     /** 整首的风格前几名（标签, 分数） */
     fun topStyles(mediaId: String, limit: Int): List<Pair<String, Double>> = io.submit<List<Pair<String, Double>>> {
-        dao.topTags(mediaId, MODEL_STYLES, limit).map { it.label to it.score }
+        val sourceKey = dao.recentSourceKey(mediaId) ?: return@submit emptyList()
+        dao.topTags(mediaId, sourceKey, MODEL_STYLES, limit).map { it.label to it.score }
     }.get()
 
+    /** 这首歌最近用过的音源变体（阻塞，调试用） */
+    fun recentSourceKey(mediaId: String): String? = io.submit<String?> { dao.recentSourceKey(mediaId) }.get()
+
     private fun afterWrite(bytes: Int) {
+        if (!cleanedLegacyEmbeddings) {
+            cleanedLegacyEmbeddings = true
+            runCatching {
+                dao.deleteEmbeddingsExcept(CURRENT_EMBEDDING_MODELS)
+                dao.deleteWindowRowsForModels(LEGACY_FULL_MODELS)
+            }.onFailure {
+                NativeLog.warning(LogTags.STORAGE, "analysis_store.embedding_cleanup_failed", error = it)
+            }
+        }
         bytesSinceEvict += bytes
         if (bytesSinceEvict > EVICT_CHECK_BYTES) {
             bytesSinceEvict = 0
@@ -380,17 +549,18 @@ class AnalysisStore(
         var toFree = total - detailCapBytes * 9 / 10
 
         val rows = dao.segmentsByAge()
-        val byTrack = rows.groupBy { it.mediaId }
-        val hasFine = { mediaId: String ->
-            byTrack[mediaId].orEmpty().any { it.kind == TransitionAnalyzer.Kind.TAIL.name || it.kind == TransitionAnalyzer.Kind.HEAD.name }
+        val byTrack = rows.groupBy { it.mediaId to it.sourceKey }
+        val hasFine = { row: SegmentSize ->
+            byTrack[row.mediaId to row.sourceKey].orEmpty()
+                .any { it.kind == TransitionAnalyzer.Kind.TAIL.name || it.kind == TransitionAnalyzer.Kind.HEAD.name }
         }
-        val selected = LinkedHashSet<Pair<String, String>>()
+        val selected = LinkedHashSet<Triple<String, String, String>>()
         fun select(row: SegmentSize) {
-            if (selected.add(row.mediaId to row.kind)) toFree -= row.payloadBytes
+            if (selected.add(Triple(row.mediaId, row.sourceKey, row.kind))) toFree -= row.payloadBytes
         }
 
         // 1. 有头尾结果时的 FULL：精度更低，只是兜底
-        for (row in rows.filter { it.kind == KIND_FULL && hasFine(it.mediaId) }.sortedBy { it.lastUsedAt }) {
+        for (row in rows.filter { it.kind == KIND_FULL && hasFine(it) }.sortedBy { it.lastUsedAt }) {
             if (toFree <= 0) break
             select(row)
         }
@@ -400,14 +570,16 @@ class AnalysisStore(
             select(row)
         }
         // 3. 没有头尾结果时的 FULL：这首歌唯一的规划数据
-        for (row in rows.filter { it.kind == KIND_FULL && (it.mediaId to it.kind) !in selected }.sortedBy { it.lastUsedAt }) {
+        for (row in rows.filter {
+            it.kind == KIND_FULL && Triple(it.mediaId, it.sourceKey, it.kind) !in selected
+        }.sortedBy { it.lastUsedAt }) {
             if (toFree <= 0) break
             select(row)
         }
         // 4. 没有 FULL 的 TAIL/HEAD：精度最高，最后动；同一首成组删
         for (row in rows.filter {
             (it.kind == TransitionAnalyzer.Kind.TAIL.name || it.kind == TransitionAnalyzer.Kind.HEAD.name) &&
-                (it.mediaId to it.kind) !in selected
+                Triple(it.mediaId, it.sourceKey, it.kind) !in selected
         }.sortedBy { it.lastUsedAt }) {
             if (toFree <= 0) break
             select(row)
@@ -416,11 +588,13 @@ class AnalysisStore(
             } else {
                 TransitionAnalyzer.Kind.TAIL.name
             }
-            byTrack[row.mediaId]?.firstOrNull { it.kind == sibling && (it.mediaId to it.kind) !in selected }?.let { select(it) }
+            byTrack[row.mediaId to row.sourceKey]
+                ?.firstOrNull { it.kind == sibling && Triple(it.mediaId, it.sourceKey, it.kind) !in selected }
+                ?.let { select(it) }
         }
 
         database.runInTransaction {
-            for ((mediaId, kind) in selected) dao.deleteSegment(mediaId, kind)
+            for ((mediaId, sourceKey, kind) in selected) dao.deleteSegment(mediaId, sourceKey, kind)
         }
         NativeLog.info(
             LogTags.AUDIO,
@@ -430,43 +604,36 @@ class AnalysisStore(
                 "store.total_bytes" to total,
                 "store.cap_bytes" to detailCapBytes,
                 "store.tail_head" to selected.count {
-                    it.second == TransitionAnalyzer.Kind.TAIL.name || it.second == TransitionAnalyzer.Kind.HEAD.name
+                    it.third == TransitionAnalyzer.Kind.TAIL.name || it.third == TransitionAnalyzer.Kind.HEAD.name
                 },
-                "store.partial" to selected.count { it.second == KIND_PARTIAL },
-                "store.full" to selected.count { it.second == KIND_FULL },
+                "store.partial" to selected.count { it.third == KIND_PARTIAL },
+                "store.full" to selected.count { it.third == KIND_FULL },
             ),
         )
     }
 
-    /** embedding 超过单独上限时：先删已晋升歌的冗余窗口行，再按最久没听的歌删整首向量 */
+    /** embedding 超过单独上限时：先清废弃模型，再按最久没听的歌删整首向量 */
     private fun evictEmbeddings() {
         dao.deleteEmbeddingsExcept(CURRENT_EMBEDDING_MODELS)
         dao.deleteTagScoresExcept(listOf(MODEL_STYLES))
         // 整首聚合向量的 start_us 固定为 -1，FULL 模型下的窗口行都是旧格式
-        dao.deleteWindowRowsForModels(FULL_EMBEDDING_MODELS)
+        dao.deleteWindowRowsForModels(LEGACY_FULL_MODELS)
 
         val total = dao.embeddingBytes()
         if (total <= embeddingCapBytes) return
         var toFree = total - embeddingCapBytes * 9 / 10
-        val selected = LinkedHashSet<Triple<String, String, Long>>()
+        val selected = LinkedHashSet<EmbeddingKey>()
         fun select(row: EmbeddingSize) {
-            if (selected.add(Triple(row.mediaId, row.model, row.startUs))) toFree -= row.bytes
+            if (selected.add(EmbeddingKey(row.mediaId, row.sourceKey, row.model, row.startUs))) toFree -= row.bytes
         }
 
-        // 晋升后整首向量定稿，头尾段各自的向量不再参与相似度
-        for (row in dao.redundantWindowEmbeddings(TransitionAnalyzer.ANALYZER_VERSION)) {
+        for (row in dao.fullEmbeddingsByTrackAge()) {
             if (toFree <= 0) break
             select(row)
         }
-        if (toFree > 0) {
-            for (row in dao.fullEmbeddingsByTrackAge()) {
-                if (toFree <= 0) break
-                select(row)
-            }
-        }
 
         database.runInTransaction {
-            for ((mediaId, model, startUs) in selected) dao.deleteEmbedding(mediaId, model, startUs)
+            for ((mediaId, sourceKey, model, startUs) in selected) dao.deleteEmbedding(mediaId, sourceKey, model, startUs)
         }
         NativeLog.info(
             LogTags.AUDIO,
@@ -534,18 +701,22 @@ class AnalysisStore(
         private const val TAG_MIN_SCORE = 0.05f
         private const val TAG_MAX_COUNT = 12
 
-        private val FULL_EMBEDDING_MODELS = listOf("$MODEL_EFFNET/$SCOPE_FULL", "$MODEL_STYLES/$SCOPE_FULL")
-        private val CURRENT_EMBEDDING_MODELS = FULL_EMBEDDING_MODELS + listOf(
-            "$MODEL_EFFNET/${TransitionAnalyzer.Kind.TAIL.name}",
-            "$MODEL_EFFNET/${TransitionAnalyzer.Kind.HEAD.name}",
-            "$MODEL_STYLES/${TransitionAnalyzer.Kind.TAIL.name}",
-            "$MODEL_STYLES/${TransitionAnalyzer.Kind.HEAD.name}",
-        )
+        /** 旧版本把整首 EffNet / 风格向量都存过；风格向量现在不再写，清理时按旧模型名删 */
+        private val LEGACY_FULL_MODELS = listOf("$MODEL_EFFNET/$SCOPE_FULL", "$MODEL_STYLES/$SCOPE_FULL")
+        private val CURRENT_EMBEDDING_MODELS = listOf("$MODEL_EFFNET/$SCOPE_FULL")
 
-        private fun vectorRow(mediaId: String, model: String, startUs: Long, endUs: Long, v: FloatArray, now: Long): EmbeddingRow {
+        private fun vectorRow(
+            mediaId: String,
+            sourceKey: String,
+            model: String,
+            startUs: Long,
+            endUs: Long,
+            v: FloatArray,
+            now: Long,
+        ): EmbeddingRow {
             val buf = java.nio.ByteBuffer.allocate(v.size * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
             buf.asFloatBuffer().put(v)
-            return EmbeddingRow(mediaId, model, startUs, endUs, v.size, DTYPE_F32, null, buf.array(), now)
+            return EmbeddingRow(mediaId, sourceKey, model, startUs, endUs, v.size, DTYPE_F32, null, buf.array(), now)
         }
 
         private fun decodeF32(bytes: ByteArray): FloatArray {
@@ -582,20 +753,22 @@ class AnalysisStore(
         }
 
         private fun FeaturesRow.copyWith(lufs: Double?, head: String?, tailFade: Long?) = FeaturesRow(
-            mediaId = mediaId, scope = scope, analyzerVersion = analyzerVersion, bpm = bpm, bpmNorm = bpmNorm,
+            mediaId = mediaId, sourceKey = sourceKey, scope = scope, analyzerVersion = analyzerVersion,
+            bpm = bpm, bpmNorm = bpmNorm,
             beatConfidence = beatConfidence, barBeats = barBeats, camelotNumber = camelotNumber, camelotMinor = camelotMinor,
             keyConfidence = keyConfidence, loudnessMedianDb = loudnessMedianDb, loudnessP90Db = loudnessP90Db,
             vocalRatio = vocalRatio, percussion = percussion, integratedLufs = lufs, headShape = head, tailFadeMs = tailFade,
             updatedAt = updatedAt,
         )
 
-        private fun features(mediaId: String, scope: String, e: Envelope, now: Long): FeaturesRow {
+        private fun features(mediaId: String, sourceKey: String, scope: String, e: Envelope, now: Long): FeaturesRow {
             val b = e.beats
             val k = e.key
             // 响度只看有声音的块：太静的（< -70dB，淡入淡出、静音）不算
             val loud = e.db.filter { it.isFinite() && it > -70f }.sorted()
             return FeaturesRow(
                 mediaId = mediaId,
+                sourceKey = sourceKey,
                 scope = scope,
                 analyzerVersion = TransitionAnalyzer.ANALYZER_VERSION,
                 bpm = b?.bpm,

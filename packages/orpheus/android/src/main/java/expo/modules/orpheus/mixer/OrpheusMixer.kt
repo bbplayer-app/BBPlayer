@@ -114,6 +114,8 @@ class OrpheusMixer(context: Context) {
         /** 滤波冲刷：下一首进来前多久开始、进来后多久收完，都是 0 表示不冲刷 */
         val washBeforeUs: Long = 0,
         val washAfterUs: Long = 0,
+        /** Beatmix 重叠时对上一首中频的 vocal duck 增益，1 表示不压 */
+        val vocalDuckGain: Float = 1f,
         /**
          * 上一首的媒体时长，未知时 [C.TIME_UNSET]。离结尾太近时主播放器已经读到下一首了（无缝预读），
          * 这时再让它 seek 到下一首，sink 给的媒体时间会差整整一首歌的时长；所以切歌通知至少提前这么多发。
@@ -152,6 +154,14 @@ class OrpheusMixer(context: Context) {
     /** 新的主 deck 默认加入的输出组（最近一个为主 deck 创建的） */
     private var current: Output? = null
     private var masterVolume = 1f
+
+    /**
+     * 终极 opt-out：主 deck 不走混音，直接拿真实 AudioTrack，等同于没有混音器。
+     *
+     * 只在下一次 sink 重建音频输出时（seek、切歌、flush）生效；过渡会同时被禁用（见 CrossfadeController）。
+     */
+    @Volatile
+    var bypass = false
 
     private var transition: Transition? = null
 
@@ -209,6 +219,7 @@ class OrpheusMixer(context: Context) {
                 echoDelayFrames = usToFrames(request.echoDelayUs, rate),
                 washBeforeFrames = usToFrames(request.washBeforeUs, rate),
                 washAfterFrames = usToFrames(request.washAfterUs, rate),
+                vocalDuckGain = request.vocalDuckGain,
             )
             main.history = MonoHistory(HISTORY_FRAMES)
             transition = t
@@ -225,6 +236,7 @@ class OrpheusMixer(context: Context) {
                     "mixer.main_position_ms" to request.mainPositionUs / 1000,
                     "mixer.bass_swap_ms" to request.bassSwapUs.takeIf { it != C.TIME_UNSET }?.let { it / 1000 },
                     "mixer.out_rate" to request.outRate.takeIf { it != 1.0 },
+                    "mixer.vocal_duck_gain" to request.vocalDuckGain.takeIf { it < 0.999f },
                 ),
             )
             return null
@@ -589,6 +601,10 @@ class OrpheusMixer(context: Context) {
 
     private fun openOutput(role: DeckRole, config: AudioOutputProvider.OutputConfig): AudioOutput {
         synchronized(lock) {
+            if (bypass && role == DeckRole.MAIN) {
+                logBypass(role, config, "opt_out")
+                return sharedProvider().getAudioOutput(config)
+            }
             val formatBypass = formatBypassReason(config)
             if (role == DeckRole.AUX) return openAuxDeck(config, formatBypass)
             if (formatBypass != null) {
@@ -1094,9 +1110,10 @@ class OrpheusMixer(context: Context) {
         echoDelayFrames: Long,
         washBeforeFrames: Long,
         washAfterFrames: Long,
+        vocalDuckGain: Float,
     ) : TransitionShape(
         holdFrames, fadeFrames, inOffsetFrames, inFadeFrames, bassSwapFrames, bassRampFrames, echoDelayFrames,
-        washBeforeFrames, washAfterFrames,
+        washBeforeFrames, washAfterFrames, vocalDuckGain,
     ) {
         /** 回声收尾的延迟线，第一次混到时按输出组的声道数建 */
         var echo: EchoOut? = null

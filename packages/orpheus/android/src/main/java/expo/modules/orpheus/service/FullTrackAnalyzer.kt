@@ -227,14 +227,22 @@ class FullTrackAnalyzer(
             runId = runIds.incrementAndGet()
             val track = tracker.trackFor(streamOffsetUs)
             val durationMs = track?.second ?: C.TIME_UNSET
+            // 关闭智能过渡或旁路了混音器都不再做流式分析
+            val enabled = GeneralStorage.isCrossfadeEnabled() && !GeneralStorage.isMixerBypassed()
             runActive = track != null && durationMs != C.TIME_UNSET && durationMs in 1..MAX_DURATION_MS &&
-                mediaUs >= 0 && GeneralStorage.isCrossfadeEnabled()
+                mediaUs >= 0 && enabled
             if (!runActive) return
             val id = runId
             val rate = sampleRate
             val outChannels = min(channels, 2)
             val mediaId = track!!.first
-            post { startRun(id, mediaId, durationMs, rate, outChannels, mediaUs) }
+            val source = SourceVariant.infoOf(tracker.loudnessKeyFor(streamOffsetUs))
+            post {
+                startRun(
+                    id, mediaId, source.sourceKey, durationMs, rate, outChannels, mediaUs,
+                    source.contentLength,
+                )
+            }
         }
 
         private fun closeRun() {
@@ -250,7 +258,12 @@ class FullTrackAnalyzer(
 
     // ---- 分析线程 ----
 
-    private class Track(val mediaId: String, val partial: PartialAnalysis, var promoted: Boolean = false) {
+    private class Track(
+        val mediaId: String,
+        val sourceKey: String,
+        val partial: PartialAnalysis,
+        var promoted: Boolean = false,
+    ) {
         /** 上次存了以后新填的块 */
         var unsaved = 0
 
@@ -341,8 +354,32 @@ class FullTrackAnalyzer(
         return n
     }
 
-    private fun startRun(id: Long, mediaId: String, durationMs: Long, rate: Int, channels: Int, startUs: Long) {
-        val track = trackFor(mediaId, durationMs)
+    private fun startRun(
+        id: Long,
+        mediaId: String,
+        sourceKey: String,
+        durationMs: Long,
+        rate: Int,
+        channels: Int,
+        startUs: Long,
+        contentLength: Long?,
+    ) {
+        val sourceChanged = contentLength != null &&
+            store.verifySource(mediaId, sourceKey, durationMs, rate, channels, contentLength)
+        if (sourceChanged) {
+            // 源换了：库里已经清空，内存里的旧进度也不能再用
+            tracks.remove(trackKey(mediaId, sourceKey))
+            NativeLog.info(
+                LogTags.AUDIO,
+                "fulltrack.source_changed",
+                mapOf(
+                    "track.id" to mediaId,
+                    "source.key" to sourceKey,
+                    "source.content_length" to contentLength,
+                ),
+            )
+        }
+        val track = trackFor(mediaId, sourceKey, durationMs)
         if (track.promoted) return
         track.partial.sampleRate = rate
         track.partial.channels = channels
@@ -375,30 +412,33 @@ class FullTrackAnalyzer(
         if (t.unsaved > 0) save(t, "run_end")
     }
 
-    private fun trackFor(mediaId: String, durationMs: Long): Track {
-        tracks[mediaId]?.let { t ->
+    private fun trackKey(mediaId: String, sourceKey: String): String = "$mediaId\u0000$sourceKey"
+
+    private fun trackFor(mediaId: String, sourceKey: String, durationMs: Long): Track {
+        val key = trackKey(mediaId, sourceKey)
+        tracks[key]?.let { t ->
             if (abs(t.partial.durationMs - durationMs) <= DURATION_TOLERANCE_MS) return t
-            tracks.remove(mediaId)
+            tracks.remove(key)
         }
-        val promoted = runCatching { store.hasFull(mediaId, durationMs) }
+        val promoted = runCatching { store.hasFull(mediaId, sourceKey, durationMs) }
             .onFailure { NativeLog.warning(LogTags.AUDIO, "fulltrack.full_lookup_failed", error = it) }
             .getOrDefault(false)
         val track = if (promoted) {
-            Track(mediaId, PartialAnalysis(durationMs), promoted = true)
+            Track(mediaId, sourceKey, PartialAnalysis(durationMs), promoted = true)
         } else {
-            val loaded = runCatching { store.loadPartial(mediaId, durationMs) }
+            val loaded = runCatching { store.loadPartial(mediaId, sourceKey, durationMs) }
                 .onFailure { NativeLog.warning(LogTags.AUDIO, "fulltrack.load_failed", error = it) }
                 .getOrNull()
-            Track(mediaId, loaded ?: PartialAnalysis(durationMs))
+            Track(mediaId, sourceKey, loaded ?: PartialAnalysis(durationMs))
         }
-        tracks[mediaId] = track
+        tracks[key] = track
         // 内存里最多留几首，旧的先存再丢（正在用的不丢）
         if (tracks.size > MAX_TRACKS) {
             val busy = runs.values.mapTo(HashSet()) { it.track.mediaId }
             val victim = tracks.values.firstOrNull { it.mediaId !in busy && it !== track }
             if (victim != null) {
                 if (victim.unsaved > 0) save(victim, "evict")
-                tracks.remove(victim.mediaId)
+                tracks.remove(trackKey(victim.mediaId, victim.sourceKey))
             }
         }
         return track
@@ -415,7 +455,7 @@ class FullTrackAnalyzer(
             .onFailure { NativeLog.warning(LogTags.AUDIO, "fulltrack.encode_failed", error = it) }
             .getOrNull() ?: return
         t.unsaved = 0
-        store.savePartial(t.mediaId, p.durationMs, payload, p.meanEmbedding(), p.meanStyles())
+        store.savePartial(t.mediaId, t.sourceKey, p.durationMs, payload, p.meanEmbedding(), p.meanStyles())
         NativeLog.debug(
             LogTags.AUDIO,
             "fulltrack.saved",
@@ -439,7 +479,7 @@ class FullTrackAnalyzer(
         t.promoted = true
         t.unsaved = 0
         t.pendingBeat.clear()
-        store.saveFull(t.mediaId, t.partial.durationMs, summary) { ok ->
+        store.saveFull(t.mediaId, t.sourceKey, t.partial.durationMs, summary) { ok ->
             if (!ok) {
                 post {
                     t.promoted = false
@@ -530,7 +570,9 @@ class FullTrackAnalyzer(
                 )
                 // 没在播的曲目马上存（在播的等段落结束或空闲时存）
                 val busy = runs.values.mapTo(HashSet()) { it.track }
-                for (t in touched) if (t !in busy && tracks[t.mediaId] === t) save(t, "beat_batch")
+                for (t in touched) {
+                    if (t !in busy && tracks[trackKey(t.mediaId, t.sourceKey)] === t) save(t, "beat_batch")
+                }
                 if (beatQueue.size >= BEAT_BATCH || (beatQueue.isNotEmpty() && runs.isEmpty())) runBeatBatch()
             }
         }

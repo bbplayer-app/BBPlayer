@@ -1,0 +1,565 @@
+{
+	"formatVersion": 1,
+	"database": {
+		"version": 4,
+		"identityHash": "6502e82868eac30c76fc1b45dedbcb3b",
+		"entities": [
+			{
+				"tableName": "track",
+				"createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`media_id` TEXT NOT NULL, `source_key` TEXT NOT NULL, `duration_ms` INTEGER NOT NULL DEFAULT 0, `sample_rate` INTEGER, `channels` INTEGER, `source_content_length` INTEGER, `created_at` INTEGER NOT NULL DEFAULT 0, `last_used_at` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`media_id`, `source_key`))",
+				"fields": [
+					{
+						"fieldPath": "mediaId",
+						"columnName": "media_id",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "sourceKey",
+						"columnName": "source_key",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "durationMs",
+						"columnName": "duration_ms",
+						"affinity": "INTEGER",
+						"notNull": true,
+						"defaultValue": "0"
+					},
+					{
+						"fieldPath": "sampleRate",
+						"columnName": "sample_rate",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "channels",
+						"columnName": "channels",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "sourceContentLength",
+						"columnName": "source_content_length",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "createdAt",
+						"columnName": "created_at",
+						"affinity": "INTEGER",
+						"notNull": true,
+						"defaultValue": "0"
+					},
+					{
+						"fieldPath": "lastUsedAt",
+						"columnName": "last_used_at",
+						"affinity": "INTEGER",
+						"notNull": true,
+						"defaultValue": "0"
+					}
+				],
+				"primaryKey": {
+					"autoGenerate": false,
+					"columnNames": ["media_id", "source_key"]
+				}
+			},
+			{
+				"tableName": "analysis_segment",
+				"createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`media_id` TEXT NOT NULL, `source_key` TEXT NOT NULL, `kind` TEXT NOT NULL, `analyzer_version` INTEGER NOT NULL, `status` TEXT NOT NULL, `reason` TEXT, `attempts` INTEGER NOT NULL DEFAULT 1, `start_us` INTEGER NOT NULL, `end_us` INTEGER NOT NULL, `block_us` INTEGER NOT NULL, `bpm` REAL, `beat_confidence` REAL, `period_us` REAL, `first_beat_us` INTEGER, `beat_count` INTEGER, `beat_model` INTEGER, `percussion` REAL, `bar_beats` INTEGER, `downbeat` INTEGER, `downbeat_confidence` REAL, `phrase_start` INTEGER, `phrase_confidence` REAL, `key_tonic` INTEGER, `key_minor` INTEGER, `key_confidence` REAL, `payload` BLOB, `payload_bytes` INTEGER NOT NULL DEFAULT 0, `updated_at` INTEGER NOT NULL, `last_used_at` INTEGER NOT NULL, PRIMARY KEY(`media_id`, `source_key`, `kind`), FOREIGN KEY(`media_id`, `source_key`) REFERENCES `track`(`media_id`, `source_key`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+				"fields": [
+					{
+						"fieldPath": "mediaId",
+						"columnName": "media_id",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "sourceKey",
+						"columnName": "source_key",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "kind",
+						"columnName": "kind",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "analyzerVersion",
+						"columnName": "analyzer_version",
+						"affinity": "INTEGER",
+						"notNull": true
+					},
+					{
+						"fieldPath": "status",
+						"columnName": "status",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "reason",
+						"columnName": "reason",
+						"affinity": "TEXT"
+					},
+					{
+						"fieldPath": "attempts",
+						"columnName": "attempts",
+						"affinity": "INTEGER",
+						"notNull": true,
+						"defaultValue": "1"
+					},
+					{
+						"fieldPath": "startUs",
+						"columnName": "start_us",
+						"affinity": "INTEGER",
+						"notNull": true
+					},
+					{
+						"fieldPath": "endUs",
+						"columnName": "end_us",
+						"affinity": "INTEGER",
+						"notNull": true
+					},
+					{
+						"fieldPath": "blockUs",
+						"columnName": "block_us",
+						"affinity": "INTEGER",
+						"notNull": true
+					},
+					{
+						"fieldPath": "bpm",
+						"columnName": "bpm",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "beatConfidence",
+						"columnName": "beat_confidence",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "periodUs",
+						"columnName": "period_us",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "firstBeatUs",
+						"columnName": "first_beat_us",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "beatCount",
+						"columnName": "beat_count",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "beatModel",
+						"columnName": "beat_model",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "percussion",
+						"columnName": "percussion",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "barBeats",
+						"columnName": "bar_beats",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "downbeat",
+						"columnName": "downbeat",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "downbeatConfidence",
+						"columnName": "downbeat_confidence",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "phraseStart",
+						"columnName": "phrase_start",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "phraseConfidence",
+						"columnName": "phrase_confidence",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "keyTonic",
+						"columnName": "key_tonic",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "keyMinor",
+						"columnName": "key_minor",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "keyConfidence",
+						"columnName": "key_confidence",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "payload",
+						"columnName": "payload",
+						"affinity": "BLOB"
+					},
+					{
+						"fieldPath": "payloadBytes",
+						"columnName": "payload_bytes",
+						"affinity": "INTEGER",
+						"notNull": true,
+						"defaultValue": "0"
+					},
+					{
+						"fieldPath": "updatedAt",
+						"columnName": "updated_at",
+						"affinity": "INTEGER",
+						"notNull": true
+					},
+					{
+						"fieldPath": "lastUsedAt",
+						"columnName": "last_used_at",
+						"affinity": "INTEGER",
+						"notNull": true
+					}
+				],
+				"primaryKey": {
+					"autoGenerate": false,
+					"columnNames": ["media_id", "source_key", "kind"]
+				},
+				"indices": [
+					{
+						"name": "analysis_segment_last_used",
+						"unique": false,
+						"columnNames": ["last_used_at"],
+						"orders": [],
+						"createSql": "CREATE INDEX IF NOT EXISTS `analysis_segment_last_used` ON `${TABLE_NAME}` (`last_used_at`)"
+					},
+					{
+						"name": "analysis_segment_track",
+						"unique": false,
+						"columnNames": ["media_id", "source_key"],
+						"orders": [],
+						"createSql": "CREATE INDEX IF NOT EXISTS `analysis_segment_track` ON `${TABLE_NAME}` (`media_id`, `source_key`)"
+					}
+				],
+				"foreignKeys": [
+					{
+						"table": "track",
+						"onDelete": "CASCADE",
+						"onUpdate": "NO ACTION",
+						"columns": ["media_id", "source_key"],
+						"referencedColumns": ["media_id", "source_key"]
+					}
+				]
+			},
+			{
+				"tableName": "track_features",
+				"createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`media_id` TEXT NOT NULL, `source_key` TEXT NOT NULL, `scope` TEXT NOT NULL, `analyzer_version` INTEGER NOT NULL, `bpm` REAL, `bpm_norm` REAL, `beat_confidence` REAL, `bar_beats` INTEGER, `camelot_number` INTEGER, `camelot_minor` INTEGER, `key_confidence` REAL, `loudness_median_db` REAL, `loudness_p90_db` REAL, `vocal_ratio` REAL, `percussion` REAL, `integrated_lufs` REAL, `head_shape` TEXT, `tail_fade_ms` INTEGER, `updated_at` INTEGER NOT NULL, PRIMARY KEY(`media_id`, `source_key`, `scope`), FOREIGN KEY(`media_id`, `source_key`) REFERENCES `track`(`media_id`, `source_key`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+				"fields": [
+					{
+						"fieldPath": "mediaId",
+						"columnName": "media_id",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "sourceKey",
+						"columnName": "source_key",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "scope",
+						"columnName": "scope",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "analyzerVersion",
+						"columnName": "analyzer_version",
+						"affinity": "INTEGER",
+						"notNull": true
+					},
+					{
+						"fieldPath": "bpm",
+						"columnName": "bpm",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "bpmNorm",
+						"columnName": "bpm_norm",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "beatConfidence",
+						"columnName": "beat_confidence",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "barBeats",
+						"columnName": "bar_beats",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "camelotNumber",
+						"columnName": "camelot_number",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "camelotMinor",
+						"columnName": "camelot_minor",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "keyConfidence",
+						"columnName": "key_confidence",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "loudnessMedianDb",
+						"columnName": "loudness_median_db",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "loudnessP90Db",
+						"columnName": "loudness_p90_db",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "vocalRatio",
+						"columnName": "vocal_ratio",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "percussion",
+						"columnName": "percussion",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "integratedLufs",
+						"columnName": "integrated_lufs",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "headShape",
+						"columnName": "head_shape",
+						"affinity": "TEXT"
+					},
+					{
+						"fieldPath": "tailFadeMs",
+						"columnName": "tail_fade_ms",
+						"affinity": "INTEGER"
+					},
+					{
+						"fieldPath": "updatedAt",
+						"columnName": "updated_at",
+						"affinity": "INTEGER",
+						"notNull": true
+					}
+				],
+				"primaryKey": {
+					"autoGenerate": false,
+					"columnNames": ["media_id", "source_key", "scope"]
+				},
+				"indices": [
+					{
+						"name": "track_features_bpm",
+						"unique": false,
+						"columnNames": ["scope", "bpm_norm"],
+						"orders": [],
+						"createSql": "CREATE INDEX IF NOT EXISTS `track_features_bpm` ON `${TABLE_NAME}` (`scope`, `bpm_norm`)"
+					},
+					{
+						"name": "track_features_camelot",
+						"unique": false,
+						"columnNames": ["scope", "camelot_number", "camelot_minor"],
+						"orders": [],
+						"createSql": "CREATE INDEX IF NOT EXISTS `track_features_camelot` ON `${TABLE_NAME}` (`scope`, `camelot_number`, `camelot_minor`)"
+					},
+					{
+						"name": "track_features_track",
+						"unique": false,
+						"columnNames": ["media_id", "source_key"],
+						"orders": [],
+						"createSql": "CREATE INDEX IF NOT EXISTS `track_features_track` ON `${TABLE_NAME}` (`media_id`, `source_key`)"
+					}
+				],
+				"foreignKeys": [
+					{
+						"table": "track",
+						"onDelete": "CASCADE",
+						"onUpdate": "NO ACTION",
+						"columns": ["media_id", "source_key"],
+						"referencedColumns": ["media_id", "source_key"]
+					}
+				]
+			},
+			{
+				"tableName": "embedding",
+				"createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`media_id` TEXT NOT NULL, `source_key` TEXT NOT NULL, `model` TEXT NOT NULL, `start_us` INTEGER NOT NULL, `end_us` INTEGER NOT NULL, `dim` INTEGER NOT NULL, `dtype` TEXT NOT NULL, `scale` REAL, `vector` BLOB NOT NULL, `updated_at` INTEGER NOT NULL, PRIMARY KEY(`media_id`, `source_key`, `model`, `start_us`), FOREIGN KEY(`media_id`, `source_key`) REFERENCES `track`(`media_id`, `source_key`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+				"fields": [
+					{
+						"fieldPath": "mediaId",
+						"columnName": "media_id",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "sourceKey",
+						"columnName": "source_key",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "model",
+						"columnName": "model",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "startUs",
+						"columnName": "start_us",
+						"affinity": "INTEGER",
+						"notNull": true
+					},
+					{
+						"fieldPath": "endUs",
+						"columnName": "end_us",
+						"affinity": "INTEGER",
+						"notNull": true
+					},
+					{
+						"fieldPath": "dim",
+						"columnName": "dim",
+						"affinity": "INTEGER",
+						"notNull": true
+					},
+					{
+						"fieldPath": "dtype",
+						"columnName": "dtype",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "scale",
+						"columnName": "scale",
+						"affinity": "REAL"
+					},
+					{
+						"fieldPath": "vector",
+						"columnName": "vector",
+						"affinity": "BLOB",
+						"notNull": true
+					},
+					{
+						"fieldPath": "updatedAt",
+						"columnName": "updated_at",
+						"affinity": "INTEGER",
+						"notNull": true
+					}
+				],
+				"primaryKey": {
+					"autoGenerate": false,
+					"columnNames": ["media_id", "source_key", "model", "start_us"]
+				},
+				"indices": [
+					{
+						"name": "embedding_track",
+						"unique": false,
+						"columnNames": ["media_id", "source_key"],
+						"orders": [],
+						"createSql": "CREATE INDEX IF NOT EXISTS `embedding_track` ON `${TABLE_NAME}` (`media_id`, `source_key`)"
+					}
+				],
+				"foreignKeys": [
+					{
+						"table": "track",
+						"onDelete": "CASCADE",
+						"onUpdate": "NO ACTION",
+						"columns": ["media_id", "source_key"],
+						"referencedColumns": ["media_id", "source_key"]
+					}
+				]
+			},
+			{
+				"tableName": "tag_score",
+				"createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`media_id` TEXT NOT NULL, `source_key` TEXT NOT NULL, `model` TEXT NOT NULL, `label` TEXT NOT NULL, `score` REAL NOT NULL, `updated_at` INTEGER NOT NULL, PRIMARY KEY(`media_id`, `source_key`, `model`, `label`), FOREIGN KEY(`media_id`, `source_key`) REFERENCES `track`(`media_id`, `source_key`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+				"fields": [
+					{
+						"fieldPath": "mediaId",
+						"columnName": "media_id",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "sourceKey",
+						"columnName": "source_key",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "model",
+						"columnName": "model",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "label",
+						"columnName": "label",
+						"affinity": "TEXT",
+						"notNull": true
+					},
+					{
+						"fieldPath": "score",
+						"columnName": "score",
+						"affinity": "REAL",
+						"notNull": true
+					},
+					{
+						"fieldPath": "updatedAt",
+						"columnName": "updated_at",
+						"affinity": "INTEGER",
+						"notNull": true
+					}
+				],
+				"primaryKey": {
+					"autoGenerate": false,
+					"columnNames": ["media_id", "source_key", "model", "label"]
+				},
+				"indices": [
+					{
+						"name": "tag_score_label",
+						"unique": false,
+						"columnNames": ["model", "label", "score"],
+						"orders": [],
+						"createSql": "CREATE INDEX IF NOT EXISTS `tag_score_label` ON `${TABLE_NAME}` (`model`, `label`, `score`)"
+					},
+					{
+						"name": "tag_score_track",
+						"unique": false,
+						"columnNames": ["media_id", "source_key"],
+						"orders": [],
+						"createSql": "CREATE INDEX IF NOT EXISTS `tag_score_track` ON `${TABLE_NAME}` (`media_id`, `source_key`)"
+					}
+				],
+				"foreignKeys": [
+					{
+						"table": "track",
+						"onDelete": "CASCADE",
+						"onUpdate": "NO ACTION",
+						"columns": ["media_id", "source_key"],
+						"referencedColumns": ["media_id", "source_key"]
+					}
+				]
+			}
+		],
+		"setupQueries": [
+			"CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+			"INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6502e82868eac30c76fc1b45dedbcb3b')"
+		]
+	}
+}

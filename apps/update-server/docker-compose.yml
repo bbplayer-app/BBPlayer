@@ -17,13 +17,13 @@ services:
       - ${POSTGRES_DATA_PATH:-./data/postgres}:/var/lib/postgresql/data
     networks: [internal]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U updates -d updates"]
+      test: ['CMD-SHELL', 'pg_isready -U updates -d updates']
       interval: 5s
       timeout: 3s
       retries: 20
   migrate:
     image: ${UPDATE_SERVER_IMAGE:-bbplayer-updates:latest}
-    command: ["migrate"]
+    command: ['migrate']
     environment: &server-env
       DATABASE_URL: postgres://updates:${POSTGRES_PASSWORD}@postgres:5432/updates?sslmode=disable
       R2_BUCKET: ${R2_BUCKET}
@@ -42,13 +42,17 @@ services:
       postgres: { condition: service_healthy }
   api:
     image: ${UPDATE_SERVER_IMAGE:-bbplayer-updates:latest}
-    command: ["api"]
+    command: ['api']
     environment: *server-env
     # Internal serves PostgreSQL and nginx; egress is required for R2's public
     # S3 endpoint. Neither network publishes an API port.
     networks: [internal, egress]
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health >/dev/null || exit 1"]
+      test:
+        [
+          'CMD-SHELL',
+          'curl -fsS http://127.0.0.1:8080/health >/dev/null || exit 1',
+        ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -56,7 +60,7 @@ services:
     depends_on: { migrate: { condition: service_completed_successfully } }
   worker:
     image: ${UPDATE_SERVER_IMAGE:-bbplayer-updates:latest}
-    command: ["worker"]
+    command: ['worker']
     environment: *server-env
     # The patch worker reads and writes complete bundles and patches in R2.
     networks: [internal, egress]
@@ -64,7 +68,7 @@ services:
   update-server-web:
     image: ${UPDATE_SERVER_WEB_IMAGE:-bbplayer-updates-web:dev}
     networks: [internal, default]
-    ports: ["127.0.0.1:8080:80"]
+    ports: ['127.0.0.1:8080:80']
     depends_on:
       api: { condition: service_healthy }
     restart: unless-stopped

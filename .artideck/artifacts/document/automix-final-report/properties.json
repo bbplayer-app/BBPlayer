@@ -1,0 +1,21 @@
+{
+	"version": 1,
+	"lineage": "0@10019363399884216023",
+	"baseline": {},
+	"batches": [
+		{
+			"through": {
+				"10019363399884216023": 11968,
+				"14598675376211167679": 231
+			},
+			"by": {
+				"name": "Codex",
+				"model": "group/deepseek-flash"
+			}
+		}
+	],
+	"createdBy": {
+		"name": "Codex",
+		"model": "group/deepseek-flash"
+	}
+}

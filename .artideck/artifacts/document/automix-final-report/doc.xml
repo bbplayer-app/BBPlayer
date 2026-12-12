@@ -1,0 +1,803 @@
+<doc>
+  <h1 id="wjlcNARX">AutoMix 项目收尾评估报告</h1>
+  <p id="zNp74yVe">日期：2026-12-12。范围：step0 混音器到当前 <code>orpheus-automix-qvalue</code> 分支，含 PR #440 / #441 / #443 / #444 / #445 / #449。</p>
+  <alert id="0MSCTlpl" type="important">
+    <p><b>可以作为“默认关闭的实验特性”收尾并合并分支；现在还不适合把模型设为默认规划器。</b>离线盲听偏好准确率提升非常明显：同一批对比上，旧规则 <b>41.7%</b>，v4 模型 <b>78.3%</b>（+36.6 个百分点，McNemar p ≈ 6.8e-13）。但模型的动作分布明显塌缩：200 对候选池里 <b>ECHO_OUT 被选中 0 次</b>、BEAT_MIX 只有约 3%，而旧规则有一半场景走 ECHO_OUT。直接默认开启会改变现有跨速过渡的行为。</p>
+  </alert>
+  <h2 id="HBRl1cLw">1. 项目状态</h2>
+  <h3 id="4PpkdqNO">1.1 分支与 PR</h3>
+  <table id="M7SApkDA">
+    <tr>
+      <th>
+        <p>阶段</p>
+      </th>
+      <th>
+        <p>分支</p>
+      </th>
+      <th>
+        <p>PR</p>
+      </th>
+      <th>
+        <p>状态</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>step0 混音器</p>
+      </td>
+      <td>
+        <p><code>orpheus-mixer-step0</code></p>
+      </td>
+      <td>
+        <p>#440</p>
+      </td>
+      <td>
+        <p>Draft</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>step1 交叉淡化</p>
+      </td>
+      <td>
+        <p><code>orpheus-mixer-step1</code></p>
+      </td>
+      <td>
+        <p>#441</p>
+      </td>
+      <td>
+        <p>Draft</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>step2 包络切点</p>
+      </td>
+      <td>
+        <p><code>orpheus-mixer-step2</code></p>
+      </td>
+      <td>
+        <p>#443</p>
+      </td>
+      <td>
+        <p>Draft</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>step2b 过渡方式</p>
+      </td>
+      <td>
+        <p><code>orpheus-mixer-step2b</code></p>
+      </td>
+      <td>
+        <p>#444</p>
+      </td>
+      <td>
+        <p>Draft</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>step3 节拍/对拍</p>
+      </td>
+      <td>
+        <p><code>orpheus-mixer-step3</code></p>
+      </td>
+      <td>
+        <p>#445</p>
+      </td>
+      <td>
+        <p>Draft</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>qvalue / 盲测</p>
+      </td>
+      <td>
+        <p><code>orpheus-automix-qvalue</code></p>
+      </td>
+      <td>
+        <p>#449</p>
+      </td>
+      <td>
+        <p>Draft，base 是 step3</p>
+      </td>
+    </tr>
+  </table>
+  <ul id="jDJ2WRGX">
+    <li id="RS5fgDwe">当前分支 <code>orpheus-automix-qvalue</code> 比 <code>dev</code> 多 50 个提交，#449 的 head 是 <code>aebdc0e5</code>。</li>
+    <li id="vxQ1CeKp"><b>模型运行时还没进任何 PR</b>：<code>AutoMixScorer</code>、<code>automix_model.json</code>、<code>VocalDuck</code>、候选池改动、过渡后评价都还在工作区（未提交）。</li>
+    <li id="FkldNah1">因此“收尾”的第一件事是把这些改动提交到 #449（或新开一个 stack 在 #449 之上），再跑 CI。</li>
+  </ul>
+  <h3 id="8-lTQzxy">1.2 验证状态</h3>
+  <ul id="N2cqtOAu">
+    <li id="IE8QL_SC"><code>pnpm type-check</code>、<code>pnpm lint</code>：通过。</li>
+    <li id="oQqNKulC"><code>:bbplayer-orpheus:compileDebugKotlin</code>：通过。</li>
+    <li id="QwvJWq2m">离线评测台：<code>build.sh</code> + A1 黄金用例通过。</li>
+    <li id="ZerLLoeU">黄金集：<b>19 / 20 个有期望的用例通过</b>，模型推理零错误；唯一失败是 <code>F4_i_want_you_to_back_in_black</code>（期望 HARD_CUT，实际 ECHO_OUT）。</li>
+  </ul>
+  <h2 id="-QWNWphh">2. 准确度对比</h2>
+  <h3 id="UFn7a6d4">2.1 口径</h3>
+  <ul id="rgnWXH48">
+    <li id="bqjkFQ_6">数据：412 次盲测投票 / 493 个 pair group / 307 个明确胜负。</li>
+    <li id="FMg2yilH">盲测导出时 <code>TransitionPlanner.candidates()</code> 的<b>第一个候选就是旧规划器的结果</b>（<code>alignBeats()</code> 的输出），所以 <code>left_cand_id</code> 以 <code>_c1</code> 结尾、且 <code>label != 0</code> 的记录，就是“旧规则 vs 替代方案”的直接对比。</li>
+    <li id="nDXNhrOh">排除 OOD 轮（<code>ood_*</code>，候选顺序被 <code>--blind-deep</code> 重排），得到 <b>228 个明确胜负样本</b>。</li>
+    <li id="D-KwN8MS">模型数字用留一歌交叉验证（LOLO）的 out-of-fold 预测，同一首歌不会同时出现在训练折和验证折。</li>
+  </ul>
+  <h3 id="AiwTXTQQ">2.2 主结果</h3>
+  <chart id="7DEso5h_"><![CDATA[{
+    "version": 1,
+    "type": "bar",
+    "title": "同口径 228 个 pair 的偏好准确率",
+    "x": "who",
+    "series": [{ "key": "accuracy", "label": "Pairwise accuracy" }],
+    "data": [
+      { "who": "旧规则", "accuracy": 41.7 },
+      { "who": "v4 模型", "accuracy": 78.3 }
+    ],
+    "format": { "unit": "%", "decimals": 1 },
+    "y": { "min": 0, "max": 100 }
+  }]]></chart>
+  <table id="GpKjWRsl">
+    <tr>
+      <th>
+        <p>指标</p>
+      </th>
+      <th>
+        <p>旧规则</p>
+      </th>
+      <th>
+        <p>v4 模型</p>
+      </th>
+      <th>
+        <p>差异</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>228 个同口径 pair 的 pairwise accuracy</p>
+      </td>
+      <td>
+        <p><b>41.7%</b>（95/228）</p>
+      </td>
+      <td>
+        <p><b>78.3%</b>（178.5/228）</p>
+      </td>
+      <td>
+        <p><b>+36.6pp</b></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>全部 307 个明确胜负（每 pair 一次 OOF）</p>
+      </td>
+      <td>
+        <p>—</p>
+      </td>
+      <td>
+        <p>73.1%</p>
+      </td>
+      <td>
+        <p>—</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>训练脚本打印的 LOLO（同一 pair 会在两折各评估一次）</p>
+      </td>
+      <td>
+        <p>—</p>
+      </td>
+      <td>
+        <p>74.67%</p>
+      </td>
+      <td>
+        <p>—</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>Pairwise 逻辑回归基线（同 LOLO 口径）</p>
+      </td>
+      <td>
+        <p>—</p>
+      </td>
+      <td>
+        <p>70.85%</p>
+      </td>
+      <td>
+        <p>—</p>
+      </td>
+    </tr>
+  </table>
+  <p id="KDoJQq4C">McNemar 检验：旧规则对、模型错 28 次；模型对、旧规则错 111 次；双侧 p ≈ 6.8e-13。</p>
+  <blockquote id="_8GFV3E3">
+    <p>说明：74.67% 是 <code>train_ranker.py</code> 的官方 LOLO 数字（一个 pair 会被“留出 A”和“留出 B”各评估一次，共 614 次评估）；73.1% 是去重后每个 pair 只取一次预测，更严格。两者都远高于旧规则。</p>
+  </blockquote>
+  <h3 id="8MJhIYrM">2.3 旧规则在什么情况下输</h3>
+  <p id="tCkmoXd1">按旧规则选择的模式拆分（只看 228 个同口径样本）：</p>
+  <table id="vcBL06no">
+    <tr>
+      <th>
+        <p>旧规则模式</p>
+      </th>
+      <th>
+        <p>旧规则被偏好</p>
+      </th>
+      <th>
+        <p>样本数</p>
+      </th>
+      <th>
+        <p>胜率</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>HARD_CUT</p>
+      </td>
+      <td>
+        <p>15</p>
+      </td>
+      <td>
+        <p>19</p>
+      </td>
+      <td>
+        <p><b>79%</b></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>CROSSFADE</p>
+      </td>
+      <td>
+        <p>24</p>
+      </td>
+      <td>
+        <p>37</p>
+      </td>
+      <td>
+        <p>65%</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>BEAT_MIX</p>
+      </td>
+      <td>
+        <p>24</p>
+      </td>
+      <td>
+        <p>43</p>
+      </td>
+      <td>
+        <p>56%</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>ECHO_OUT</p>
+      </td>
+      <td>
+        <p>6</p>
+      </td>
+      <td>
+        <p>20</p>
+      </td>
+      <td>
+        <p>30%</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>FADE_THEN_CUT</p>
+      </td>
+      <td>
+        <p>25</p>
+      </td>
+      <td>
+        <p>106</p>
+      </td>
+      <td>
+        <p><b>24%</b></p>
+      </td>
+    </tr>
+  </table>
+  <p id="yyCrilcK">旧规则的默认兜底 <code>FADE_THEN_CUT</code> 是最大短板：106 次里只赢了 25 次。模型的主要收益来自“不再默认淡出再切”，而是更愿意选 HARD_CUT / CROSSFADE / BEAT_MIX。</p>
+  <h3 id="m-bVmOzY">2.4 黄金集</h3>
+  <ul id="TK9582gD">
+    <li id="cqf9gLBp">19/20 有期望的用例通过，模型推理 0 错误。</li>
+    <li id="RFnGRiTO">拍点误差：通过用例大多在 2–21ms；D5 为 66ms（该用例没有硬性期望）。</li>
+    <li id="4Z7RnDXy">唯一失败：<code>F4 I Want You → Back in Black</code> 期望 HARD_CUT，实际 ECHO_OUT（速差大时走了回声）。</li>
+    <li id="E2M9S5uO">黄金集目前只验证旧规划器；模型还没有接入 bench 的黄金用例评分，这是收尾时值得补的一项。</li>
+  </ul>
+  <h2 id="ZeqsB_eH">3. 行为分布差异（最大风险）</h2>
+  <p id="Vq2bN9q3">在 200 对随机歌曲的候选池上，用同一版 v4 模型打分取 argmax：</p>
+  <table id="1Z8V6paa">
+    <tr>
+      <th>
+        <p>模式</p>
+      </th>
+      <th>
+        <p>旧规则选择</p>
+      </th>
+      <th>
+        <p>模型 argmax</p>
+      </th>
+      <th>
+        <p>候选池里可用</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>ECHO_OUT</p>
+      </td>
+      <td>
+        <p>100（50%）</p>
+      </td>
+      <td>
+        <p><b>0（0%）</b></p>
+      </td>
+      <td>
+        <p>184</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>FADE_THEN_CUT</p>
+      </td>
+      <td>
+        <p>52（26%）</p>
+      </td>
+      <td>
+        <p>74（37%）</p>
+      </td>
+      <td>
+        <p>406</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>CROSSFADE</p>
+      </td>
+      <td>
+        <p>24（12%）</p>
+      </td>
+      <td>
+        <p>81（40.5%）</p>
+      </td>
+      <td>
+        <p>451</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>HARD_CUT</p>
+      </td>
+      <td>
+        <p>8（4%）</p>
+      </td>
+      <td>
+        <p>39（19.5%）</p>
+      </td>
+      <td>
+        <p>214</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>BEAT_MIX</p>
+      </td>
+      <td>
+        <p>16（8%）</p>
+      </td>
+      <td>
+        <p>6（3%）</p>
+      </td>
+      <td>
+        <p>117</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>FADE_IN</p>
+      </td>
+      <td>
+        <p>0</p>
+      </td>
+      <td>
+        <p>0</p>
+      </td>
+      <td>
+        <p>2</p>
+      </td>
+    </tr>
+  </table>
+  <p id="83f2u65Z">四个候选池版本（pool-v2 / v3c / v5 / v5b）的结果几乎一致，说明这不是某次抽样的偶然：</p>
+  <ul id="O12e16Nf">
+    <li id="dIqASaO3">模型基本放弃了 ECHO_OUT；</li>
+    <li id="SRXvBTIg">BEAT_MIX 从 8% 降到 2–3%；</li>
+    <li id="rBmujivV">主要落在 CROSSFADE / FADE_THEN_CUT / HARD_CUT。</li>
+  </ul>
+  <p id="-JeQlu7e">这和训练数据一致：ECHO_OUT 只有 20 个明确胜负样本，旧规则自己也只赢了 30%；模型没有足够数据学会“什么时候该回声”。但 ECHO_OUT 是速差 &gt;8%、拍号冲突时唯一有音乐性的过桥方案，默认开启模型等于把这套能力从线上拿掉。</p>
+  <h2 id="ldtDi6wQ">4. 是否“明显提升”</h2>
+  <p id="IXQC2jtD"><b>在“人选哪个过渡更好”这个定义上，是明显提升。</b></p>
+  <ul id="Vrm3TFmI">
+    <li id="GL2lUTjl">+36.6pp，远高于规格书里“至少不低于旧规则、建议高 3pp 再默认启用”的门槛；</li>
+    <li id="jasQX9P6">统计上极显著（p ≈ 6.8e-13）；</li>
+    <li id="zIdYnwAP">提升来源清晰：旧规则最常用的 FADE_THEN_CUT 只有 24% 胜率，模型学会了改用硬切/交叉/对拍。</li>
+  </ul>
+  <p id="fe-NV005"><b>但“偏好准确率”不等于“产品完成度”。</b></p>
+  <ul id="LJ-Q-32L">
+    <li id="a7Bp2KJi">模型是在 412 条单人标注上训练的，<code>both_bad</code> 只有 12 条；</li>
+    <li id="XHhvJWX-">动作覆盖不完整，ECHO_OUT 为 0，BEAT_MIX 被压低；</li>
+    <li id="O-49rbRI">没有真实歌单上的长序列 A/B，也没有统计 seek / 欠载 / 切歌失败率；</li>
+    <li id="fJrnIKq9">黄金集尚未用模型跑，只有一个旧规则的 F4 失败。</li>
+  </ul>
+  <h2 id="DLGbM5X2">5. 收尾建议</h2>
+  <h3 id="rbGR4Dx9">可以现在做</h3>
+  <ol id="gKWXUBTR">
+    <li id="Kx0SIcK9">把工作区的模型运行时、<code>VocalDuck</code>、反馈功能提交到 #449，或新开一个 stack 在 #449 之上。</li>
+    <li id="Cekm2yaz">把 step0–step3 和 #449 从 Draft 转 Ready，按 stack 顺序合并。</li>
+    <li id="IA30lfeK"><b>保持模型与 shadow 默认关闭</b>，只作为调试页的实验开关发布。</li>
+    <li id="7dTGC7HE">保留旧规划器作为永久回退；模型加载失败、维度不符、self-test 不过都必须回到旧规则（已实现）。</li>
+    <li id="u1r_aHsV">收尾实验目录与文档（已完成，见 <code>automix-lab/</code>）。</li>
+  </ol>
+  <h3 id="fcYNQfgO">不要现在做</h3>
+  <ul id="531UsoU_">
+    <li id="M4SvXJOc">不要把模型设为默认规划器；</li>
+    <li id="6lgeRUen">不要删除旧规则或 <code>ignoreGuards</code> 之外的硬护栏；</li>
+    <li id="c3outArz">不要用这版模型替换 ECHO_OUT 的规则级兜底。</li>
+  </ul>
+  <h3 id="fSsRr6Os">如果要在默认路径启用，先补三件事</h3>
+  <ol id="VkHp-VGa">
+    <li id="g5-LtGfh"><b>动作覆盖</b>：要么保留“速差 &gt;8% / 拍号冲突时强制 ECHO_OUT”的规则级兜底，要么给每个动作做 per-action 校准 / prior，避免 argmax 被高频动作吃掉。</li>
+    <li id="_amDkS1j"><b>补标 + 重训</b>：至少再补 100 条 ECHO_OUT / BEAT_MIX 对比，重训 v5，再看一次动作分布和 228 个同口径样本的准确率。</li>
+    <li id="V8l53ViS"><b>真机长序列验证</b>：用真实歌单连续切 20 首以上，统计切歌失败、seek、欠载、用户主观评价，再决定是否默认开启。</li>
+  </ol>
+  <h2 id="y7aoW1Xg">6. 复现方式</h2>
+  <codeblock id="3laBKe0m" lang="bash">cd /Volumes/vault7/Programming/automix-lab/bench
+
+# 旧规则 vs 模型（同口径，含 McNemar）
+uv run --quiet --no-project --with lightgbm --with numpy --with scikit-learn \
+  python eval_legacy_vs_model.py --train out/train-v4
+
+# 模型在候选池上的动作分布
+python3 score_dist.py --pool out/pool-v5/pool.jsonl
+
+# 黄金集（旧规划器）
+./run.sh --no-audio --out out/eval-golden</codeblock>
+  <h2 id="hItRHICy">7. 最终判定</h2>
+  <table id="mV0zt-Sf">
+    <tr>
+      <th>
+        <p>维度</p>
+      </th>
+      <th>
+        <p>判定</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>架构（混音器 / 分析 / 候选池 / 打分器 / 回退）</p>
+      </td>
+      <td>
+        <p>可收尾</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>数据与评测闭环（盲测页 / 训练 / LOLO / 黄金集 / lab）</p>
+      </td>
+      <td>
+        <p>可收尾</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>文档与实验归档</p>
+      </td>
+      <td>
+        <p>已完成</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>模型默认上线</p>
+      </td>
+      <td>
+        <p>还差一次“动作覆盖”迭代</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>按“默认关闭的实验特性”发布</p>
+      </td>
+      <td>
+        <p>推荐</p>
+      </td>
+    </tr>
+  </table>
+  <p id="--na6wSa"><b>结论：项目可以收尾，但收尾形态应是“step0–step3 + 模型实验开关（默认关）”，不是“模型接管默认规划”。</b></p>
+  <h2 id="BUkHLt_f">8. 数据集质量审计（2026-12-12 补充）</h2>
+  <h3 id="QCBcQRXD">8.1 结论</h3>
+  <p id="6XcHT-uG"><b>不需要全部重新打标。</b>307 个明确胜负里约 73%（225 个）完全不涉及 beatmix，也就不受后来加的 VocalDuck 影响；所有导出之间的候选 plan 完全一致，特征是导出时用当前代码重算的。</p>
+  <p id="NNeC8ilj">真正的问题是<b>覆盖窄、有几块时代差</b>，不是“旧标签全部作废”：</p>
+  <ul id="u8lki6bM">
+    <li id="eXhRQyC7">106 / 307（35%）的明确胜负是同一个组合：<code>CROSSFADE</code> vs <code>FADE_THEN_CUT</code>；</li>
+    <li id="z91QtgbU">只有 36 首歌、316 个歌对，且只有一位听者；</li>
+    <li id="Duk2poIG">25.5% 的投票是 tie / both_bad；</li>
+    <li id="4q-i2etj">新加的格点硬切、1 拍短交叉、带 duck 的 beatmix 没有对应标签。</li>
+  </ul>
+  <h3 id="K9x_4Jgt">8.2 仍然有效的证据</h3>
+  <ul id="2voVJ_Bl">
+    <li id="hqe-fzkJ"><code>blind-full</code>（投票时实际播放的音频，5s + 过渡 + 5s）和 <code>blind-v5-full</code>（训练用特征）的 710 个 <code>p_*</code> pair，<b>左右候选 plan 100% 相同</b>；只有特征版本从 v1 迁到 v5。</li>
+    <li id="TkZTDoDV">97% 的投票（399 / 412，含 61 条 OOD）来自 5s + 过渡 + 5s 的片段条件；只有 13 条（3%）来自最早的 10s 片段。</li>
+    <li id="MxM9s31l">训练特征是在 12-12 11:58 用当时的 <code>TransitionFeatureResolver</code> / <code>TransitionPlanner</code>（11:56–11:59）重算的，和当前代码一致。导出文件里写的是 <code>feature_version = 5</code>，训练集写的是 3；两者 37 维特征值逐位相同，只是实验期间版本号改回了 3。</li>
+    <li id="GeNfQtgz">没有任何一对是“左右特征完全相同”或“plan 完全相同”的重复样本，标签不是结构性噪声。</li>
+  </ul>
+  <h3 id="8r4cd0G1">8.3 但“总体 +36.6pp”被一个组合放大了</h3>
+  <p id="ZMBgpqBX">同口径 228 个样本按 pair 类型拆开：</p>
+  <table id="gKc3m9E_">
+    <tr>
+      <th>
+        <p>pair 类型</p>
+      </th>
+      <th>
+        <p>n</p>
+      </th>
+      <th>
+        <p>旧规则胜率</p>
+      </th>
+      <th>
+        <p>模型胜率</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>CROSSFADE vs FADE_THEN_CUT</p>
+      </td>
+      <td>
+        <p>106</p>
+      </td>
+      <td>
+        <p>24%</p>
+      </td>
+      <td>
+        <p><b>84%</b></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>CROSSFADE vs CROSSFADE</p>
+      </td>
+      <td>
+        <p>37</p>
+      </td>
+      <td>
+        <p>65%</p>
+      </td>
+      <td>
+        <p>70%</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>CROSSFADE vs HARD_CUT</p>
+      </td>
+      <td>
+        <p>19</p>
+      </td>
+      <td>
+        <p>79%</p>
+      </td>
+      <td>
+        <p>79%</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>BEAT_MIX vs FADE_THEN_CUT</p>
+      </td>
+      <td>
+        <p>14</p>
+      </td>
+      <td>
+        <p>79%</p>
+      </td>
+      <td>
+        <p>71%</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>BEAT_MIX vs BEAT_MIX</p>
+      </td>
+      <td>
+        <p>14</p>
+      </td>
+      <td>
+        <p>43%</p>
+      </td>
+      <td>
+        <p>50%</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>CROSSFADE vs ECHO_OUT</p>
+      </td>
+      <td>
+        <p>9</p>
+      </td>
+      <td>
+        <p>11%</p>
+      </td>
+      <td>
+        <p>89%</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>BEAT_MIX vs CROSSFADE</p>
+      </td>
+      <td>
+        <p>8</p>
+      </td>
+      <td>
+        <p>50%</p>
+      </td>
+      <td>
+        <p>88%</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>其他</p>
+      </td>
+      <td>
+        <p>21</p>
+      </td>
+      <td>
+        <p>—</p>
+      </td>
+      <td>
+        <p>—</p>
+      </td>
+    </tr>
+  </table>
+  <ul id="PGEui3_5">
+    <li id="buImk7UC">去掉占比最大的 106 个 <code>CROSSFADE vs FADE_THEN_CUT</code> 后，剩下 122 个样本：旧规则约 57%，模型约 73%，<b>+16pp</b>，仍然有提升，但没有 +36.6pp 那么夸张。</li>
+    <li id="DFzEHEaA">这说明模型目前最大的价值是“学会不再默认 FADE_THEN_CUT”，而不是已经掌握了所有过渡类型。</li>
+  </ul>
+  <h3 id="ev1s-lFn">8.4 哪些标签确实过时了</h3>
+  <table id="x6gbmDBg">
+    <tr>
+      <th>
+        <p>问题</p>
+      </th>
+      <th>
+        <p>影响面</p>
+      </th>
+      <th>
+        <p>说明</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>投票音频早于 VocalDuck</p>
+      </td>
+      <td>
+        <p>82 个涉及 beatmix 的明确胜负（27%）</p>
+      </td>
+      <td>
+        <p>当时的 beatmix 没有压上一首中频，现在的混音会压；标签的听感和现在的实际输出不完全一致</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>新格点候选没有标签</p>
+      </td>
+      <td>
+        <p>0</p>
+      </td>
+      <td>
+        <p>格点硬切、1 拍短交叉是导出之后才加的，旧数据里没有这些候选</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>早期 10s 片段</p>
+      </td>
+      <td>
+        <p>13 条（3%）</p>
+      </td>
+      <td>
+        <p>和主流 5s 片段条件不同，但数量很小</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>OOD 轮</p>
+      </td>
+      <td>
+        <p>61 条</p>
+      </td>
+      <td>
+        <p>候选顺序被 <code>--blind-deep</code> 重排，不能用来算旧规则准确率，但训练仍可用</p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="vmHhptRq">8.5 建议：定向补标，而不是全量重打</h3>
+  <ol id="731lQr3D">
+    <li id="EtjxY4WY"><b>漂移校验（20–30 条）</b>：从旧的 106 个 <code>CROSSFADE vs FADE_THEN_CUT</code> 里抽 20–30 个，用当前代码（含 duck、当前 DSP）重新渲染、重新盲测。若标签一致率 ≥ 80%，旧标签继续用；若 &lt; 65%，再考虑重打这一档。</li>
+    <li id="IN84B8e9"><b>定向补 100–150 条</b>，按类型分层而不是随机：带 duck 的 beatmix 40 条；ECHO_OUT vs CROSSFADE / HARD_CUT / BEAT_MIX 40 条；格点硬切 / 1 拍短交叉 30 条；长交叉（5–10s）20 条。</li>
+    <li id="QHoUTwHM"><b>重复样本做噪声基线</b>：同一对候选重复出现 10 次（左右随机），估计标注噪声率；如果同一个人对同一对音频的一致率只有 60%，那模型 78% 的天花板也差不多到了。</li>
+    <li id="LiJ1v7cL"><b>训练时给主导类型降权</b>：现在 35% 的样本是同一个组合，容易让模型学成“CROSSFADE 永远优于 FADE_THEN_CUT”。按 pair 类型上限采样或加权，再报告每类准确率。</li>
+    <li id="zwbTKvIb"><b>以后导出记录 <code>export_version</code> / 候选集 hash</b>：这次能确认 plan 一致是运气好；在 progress 里带上候选集 hash 和渲染参数，才不会再次出现“标签对应哪版音频”说不清的问题。</li>
+  </ol>
+  <p id="Po4WcVd5"><b>一句话：旧数据是“偏科但有效”，值得保留；要补的是 beatmix + 回声 + 新格点候选这三块，而不是把 412 条全部推倒重来。</b></p>
+  <h2 id="Kd3mQ7yP">9. 后续变更：旧规则退场（2026-12-12 晚）</h2>
+  <p id="Wn8pLt2v">第 5 节的“保持模型与 shadow 默认关闭、保留旧规划器作为永久回退”已经过时，按产品决定改为：</p>
+  <table id="Rb6cYh4s">
+    <tr>
+      <th>
+        <p>项目</p>
+      </th>
+      <th>
+        <p>变更后</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>选择路径</p>
+      </td>
+      <td>
+        <p><code>CrossfadeController</code> 不再计算旧规则方案，模型是唯一打分器；模型缺失或来不及准备时回退 <code>rawPlan</code> / <code>fixed</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>alignBeats</code></p>
+      </td>
+      <td>
+        <p>保留，但只作为 <code>candidates()</code> 里的对拍候选生成器，不再充当回退方案</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>开关</p>
+      </td>
+      <td>
+        <p>删除 <code>autoMixShadowEnabled</code>、<code>autoMixModelEnabled</code>、<code>autoMixIgnoreGuards</code> 及 <code>TransitionPlanner.ignoreGuards</code> 全部分支</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>回退语义</p>
+      </td>
+      <td>
+        <p>只剩下“候选池为空 / 打分失败 / 加载失败 → 固定交叉淡化”，不再有第二套决策规则</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>过渡方式偏好</p>
+      </td>
+      <td>
+        <p>新增 <code>autoMixBiasJson</code>：5 种模式 × 5 档（-2..2），每档 0.5 logit，只改模型对合法候选的排序，不绕过任何硬护栏</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>过渡历史</p>
+      </td>
+      <td>
+        <p>从 <code>transition_history.jsonl</code> 迁移到 Room（<code>orpheus_transitions.db</code>），首次使用自动导入旧文件后删除，最多保留 5000 条</p>
+      </td>
+    </tr>
+  </table>
+  <p id="Tq5vBn9c">因此第 7 节“按默认关闭的实验特性发布”一项作废：现在的形态是模型常开，旧规则删除，<code>ignoreGuards</code> 一类的实验入口也一并移除。盲测结论（78% vs 42%）与动作分布偏科的事实不变，缓解手段从“两套算法并存”换成“偏好偏置 + 后续重训”。</p>
+</doc>
+

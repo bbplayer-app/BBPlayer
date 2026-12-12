@@ -8,7 +8,7 @@
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 services:
   update-server-web:
-    expose: ["80"]
+    expose: ['80']
     ports: !reset []
     networks: !override
       - internal

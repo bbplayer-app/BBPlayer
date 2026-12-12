@@ -245,6 +245,7 @@ class OrpheusMusicService : MediaLibraryService() {
         NativeLog.info(LogTags.SERVICE, "player.service.created")
 
         GeneralStorage.initialize(this)
+        TransitionPlanner.allowIntroSkip = GeneralStorage.isAutoMixIntroSkipEnabled()
         GeneralStorage.restoreEqualizerConfigToHolder()
         AudioQualityStore.init(applicationContext)
         DownloadQualityStore.init(applicationContext)
@@ -359,6 +360,7 @@ class OrpheusMusicService : MediaLibraryService() {
 
         // 所有 sink 的 PCM 都混到同一个 AudioTrack（见 OrpheusMixer），crossfade 时辅助播放器也混进来
         val mixer = if (USE_MIXER) OrpheusMixer(this) else null
+        mixer?.bypass = GeneralStorage.isMixerBypassed()
         this.mixer = mixer
         val renderersFactory = buildRenderersFactory(
             mixer?.let { m -> { m.createDeckProvider(OrpheusMixer.DeckRole.MAIN) } },
@@ -453,9 +455,13 @@ class OrpheusMusicService : MediaLibraryService() {
                 sleepTimerStopAt = { sleepTimerManager?.getStopTimeMs() },
                 onEvent = { name, body -> transitionEventListeners.forEach { it(name, body) } },
                 history = transitionHistory,
+                autoMix = autoMixScorer,
             )
         }
     }
+
+    /** 学习型 AutoMix 模型，加载失败时为 null，过渡继续走旧规则 */
+    private val autoMixScorer: AutoMixScorer? by lazy { AutoMixModel.load(this) }
 
     /** 过渡计划的变化（主线程回调），事件名见 [CrossfadeController] */
     private val transitionEventListeners = CopyOnWriteArrayList<(String, Map<String, Any?>) -> Unit>()
@@ -499,6 +505,22 @@ class OrpheusMusicService : MediaLibraryService() {
         get() = crossfadeController?.transitionInfo ?: mapOf("phase" to "idle")
 
     fun setTransitionChoice(choice: String): Boolean = crossfadeController?.setUserChoice(choice) ?: false
+
+    /**
+     * 终极 opt-out：开启后主 deck 直接拿系统 AudioTrack，不再经混音器逐帧混音，智能过渡同时停止。
+     * 混音器只在 sink 重建音频输出时才会被绕过，所以这里 seek 到当前位置逼它重建一次。
+     */
+    fun setMixerBypass(enabled: Boolean) {
+        serviceHandler.post {
+            val m = mixer ?: return@post
+            if (m.bypass == enabled) return@post
+            m.bypass = enabled
+            if (enabled) crossfadeController?.onMixerBypassed()
+            NativeLog.info(LogTags.AUDIO, "mixer.opt_out", mapOf("mixer.bypassed" to enabled))
+            val p = player
+            if (p != null && p.playbackState != Player.STATE_IDLE) p.seekTo(p.currentPosition)
+        }
+    }
 
     /**
      * crossfade 时放上一首尾巴的播放器：同样的数据源和音频处理，PCM 进混音器的辅助 deck。
@@ -723,7 +745,7 @@ class OrpheusMusicService : MediaLibraryService() {
         val uriString = uri.toString()
         if (!DownloadUtil.isBilibiliUri(uri)) {
             val preferred = AudioQualityStore.normalizePreference(GeneralStorage.getPreferredAudioQuality())
-            return AudioQualityInfo(preferred, AudioQualityStore.KIND_LOCAL, null, null, null, false, false)
+            return AudioQualityInfo(preferred, AudioQualityStore.KIND_LOCAL, null, null, null, null, false, false)
         }
         // 以这次播放打开数据源时的选择为准：起播后才下载完的歌这次仍在线播放
         val fromDownload = DownloadUtil.pinnedPlaybackSourceIsDownloadOf(uriString)
@@ -736,12 +758,12 @@ class OrpheusMusicService : MediaLibraryService() {
             inferPlaybackQuality(uri, preferred)?.let { return it.copy(isFallback = false, isFromDownloadCache = true) }
             // AAC 的三档从格式上分不出来，只带上编码，界面显示「已下载 · AAC」
             val codecs = currentInputFormatOf(uri)?.let { it.codecs?.takeIf(String::isNotBlank) ?: it.sampleMimeType }
-            return AudioQualityInfo(preferred, AudioQualityStore.KIND_LOCAL, null, codecs, null, false, true)
+            return AudioQualityInfo(preferred, AudioQualityStore.KIND_LOCAL, null, codecs, null, null, false, true)
         }
         val preferred = playbackQualityOf(uriString)
         AudioQualityStore.get(uriString, preferred)?.let { return it }
         return inferPlaybackQuality(uri, preferred)
-            ?: AudioQualityInfo(preferred, AudioQualityStore.KIND_UNKNOWN, null, null, null, false, false)
+            ?: AudioQualityInfo(preferred, AudioQualityStore.KIND_UNKNOWN, null, null, null, null, false, false)
     }
 
     private fun currentInputFormatOf(uri: android.net.Uri): Format? {

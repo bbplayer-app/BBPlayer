@@ -11,7 +11,7 @@ import kotlin.math.sqrt
 
 /*
  * 混音的纯 DSP 部分：过渡曲线、低音交换滤波、压中频、功率归一和限幅、环形缓冲。
- * 不依赖 Android / Media3，[OrpheusMixer] 实时用，桌面评测台（packages/orpheus/bench）离线用同一份代码。
+ * 不依赖 Android / Media3，[OrpheusMixer] 实时用，桌面评测台（automix-lab/bench，仓库外）离线用同一份代码。
  */
 /** 下一首第 [k] 帧的淡入增益：等功率曲线 sin */
 internal fun fadeInGain(k: Long, frames: Long): Float =
@@ -40,6 +40,8 @@ internal open class TransitionShape(
      */
     val washBeforeFrames: Long = 0,
     val washAfterFrames: Long = 0,
+    /** Beatmix 重叠时对上一首中频做的 vocal duck 增益，1 表示不压 */
+    val vocalDuckGain: Float = 1f,
 ) {
     private val washing get() = washBeforeFrames > 0 || washAfterFrames > 0
     private val washStart get() = (inOffsetFrames - washBeforeFrames).coerceAtLeast(0)
@@ -132,12 +134,29 @@ internal open class TransitionShape(
         dst[BandIsolator.LOW] = outgoingLow(k)
         dst[BandIsolator.MID] = 1f - smoothRamp(k, swapEnd, swapEnd + ((end - swapEnd) * OUT_MID_SHARE).toLong())
         dst[BandIsolator.HIGH] = 1f
+        dst[BandIsolator.MID] *= vocalDuck(k)
         if (washing) {
             // 像高通从低往高扫：低音先在前 WASH_LOW_SHARE 里收掉，中频从 WASH_MID_FROM 起收到冲刷结束，只剩高频
             val len = washEnd - washStart
             dst[BandIsolator.LOW] *= 1f - smoothRamp(k, washStart, washStart + (len * WASH_LOW_SHARE).toLong())
             dst[BandIsolator.MID] *= 1f - smoothRamp(k, washStart + (len * WASH_MID_FROM).toLong(), washEnd)
         }
+    }
+
+    /**
+     * Beatmix 重叠窗口内压上一首的中频（人声主体）。窗口从下一首进来开始，到它淡入结束，
+     * 两端各留淡入时长的 1/8 做平滑，避免推子跳变。
+     */
+    private fun vocalDuck(k: Long): Float {
+        if (vocalDuckGain >= 0.999f) return 1f
+        val start = inOffsetFrames
+        val end = inOffsetFrames + inFadeFrames
+        if (k <= start || k >= end) return 1f
+        val ramp = (inFadeFrames / 8).coerceAtLeast(1)
+        val attack = ((k - start).toFloat() / ramp).coerceIn(0f, 1f)
+        val release = ((end - k).toFloat() / ramp).coerceIn(0f, 1f)
+        val weight = minOf(attack, release)
+        return 1f - (1f - vocalDuckGain) * weight
     }
 
     /** [from] 到 [to] 之间从 0 到 1 的等功率（sin）推子 */

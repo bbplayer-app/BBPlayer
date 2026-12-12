@@ -60,6 +60,7 @@ object DownloadQualityStore {
         put("actualStreamId", info.actualStreamId ?: JSONObject.NULL)
         put("codecs", info.codecs ?: JSONObject.NULL)
         put("bandwidth", info.bandwidth ?: JSONObject.NULL)
+        put("contentLength", info.contentLength ?: JSONObject.NULL)
         put("isFallback", info.isFallback)
         put("availableQualities", JSONArray(info.availableQualities))
         put("qualityBandwidths", JSONObject(info.qualityBandwidths))
@@ -73,6 +74,7 @@ object DownloadQualityStore {
             actualStreamId = if (raw.isNull("actualStreamId")) null else raw.getInt("actualStreamId"),
             codecs = if (raw.isNull("codecs")) null else raw.getString("codecs"),
             bandwidth = if (raw.isNull("bandwidth")) null else raw.getLong("bandwidth"),
+            contentLength = raw.optLong("contentLength", 0L).takeIf { it > 0 },
             isFallback = raw.optBoolean("isFallback", false),
             isFromDownloadCache = true,
             availableQualities = raw.optJSONArray("availableQualities")?.let { array ->

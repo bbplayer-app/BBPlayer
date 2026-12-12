@@ -200,7 +200,7 @@ export interface TransitionPlan {
 	vocalClash: number | null
 	/** 回声收尾的回声间隔（上一首的一拍或两拍），不是回声收尾时为 null */
 	echoDelayMs: number | null
-	/** 想回声收尾但没做的原因：vocal、no_vocal_data、long_fade、fade_in、no_end、outside_valid、too_early */
+	/** 想回声收尾但没做的原因：no_end、outside_valid、too_early */
 	echoSkip: string | null
 	/** 回声点附近的人声概率（没做时是找过的里面最大的） */
 	echoVocal: number | null
@@ -356,6 +356,27 @@ export interface TransitionHistoryRecord {
 	headKey?: TransitionKey | null
 	mixer?: TransitionMixerStats | null
 	userChoice?: TransitionChoice | null
+	/** 模型这次的打分与选择（有模型结果时才有） */
+	automix?: {
+		modelMode: string
+		modelCutMs: number
+		modelInStartMs: number
+		modelScore: number | null
+		biasedScore?: number | null
+		/** 本次实际生效的偏好：模式名 → 分数偏移（-1.0..1.0） */
+		bias?: Record<string, number>
+		/** 模型方案是否真的被采用；false 表示回退到了固定方案 */
+		usedModel?: boolean
+		candidates: number
+		tailProfile: boolean
+		headProfile: boolean
+	} | null
+}
+
+/** 过渡历史的总量和结果分布 */
+export interface TransitionHistoryCounts {
+	total: number
+	outcomes: Record<string, number>
 }
 
 export type OrpheusEvents = {
@@ -449,6 +470,12 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	crossfadeEnabled: boolean
 	/** 淡入淡出时长（毫秒），原生端限制在 1000–12000，默认 6000。 */
 	crossfadeDurationMs: number
+	/** 各过渡方式的偏好等级（-2..2）JSON；只影响模型最终排序。 */
+	autoMixBiasJson: string
+	/** 实验开关：允许跳过下一首没拍子的前奏，从拍子可信处开始对拍。 */
+	autoMixIntroSkipEnabled: boolean
+	/** 终极 opt-out：完全绕过混音器，播放回到原始管线（会把当前音频输出重建一次）。 */
+	mixerBypassed: boolean
 	/** 是否向 Android 系统媒体控件提供专辑封面；原始曲目信息不受影响。 */
 	isNotificationArtworkEnabled: boolean
 	/**
@@ -494,8 +521,12 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 
 	/** 仅 Android：当前这首结尾的过渡 */
 	getTransitionInfo(): Promise<TransitionInfo>
-	/** 仅 Android：过渡历史（调试页用），JSON 数组文本，从旧到新，元素见 TransitionHistoryRecord */
-	getTransitionHistory(): Promise<string>
+	/** 仅 Android：过渡历史的一页（从新到旧），JSON 数组文本，元素见 TransitionHistoryRecord */
+	getTransitionHistory(limit: number, offset: number): Promise<string>
+	/** 仅 Android：过渡历史总条数和按 outcome 的条数 */
+	getTransitionCounts(): Promise<TransitionHistoryCounts>
+	/** 仅 Android：最近一条过渡记录的单行 JSON，没有时 null */
+	getLastTransitionRecord(): Promise<string | null>
 	/** 仅 Android：清空过渡历史 */
 	clearTransitionHistory(): Promise<void>
 	/** 仅 Android：分析结果磁盘缓存的统计 */

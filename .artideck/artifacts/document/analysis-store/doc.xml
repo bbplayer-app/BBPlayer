@@ -1,0 +1,526 @@
+<doc>
+  <h1 id="QZxDijJ5">分析结果持久化（原生 SQLite）</h1>
+  <p id="25TFA0KW">现在每首歌的结尾和开头分析结果只存在内存里，<code>TransitionAnalyzer</code> 最多缓存 32 条，App 一重启就要重新解码、重新跑模型（每段约 3–6 秒，峰值内存约 290MB）。这份文档写清楚要存什么、怎么组织数据库，让以后能顺利加上 EffNet embedding、全曲流式分析和“顺滑歌单”。</p>
+  <h2 id="yXFD_Yv6">目标</h2>
+  <ul id="gbfaZkdY">
+    <li id="_3Zyl9GC">分析过的歌不再重复分析：重启、换队列、重复播放时直接从磁盘读结果。</li>
+    <li id="zGwfG3hT">数据库放在原生侧，和 JS 侧的 Drizzle 数据库互不影响；Orpheus 自己负责建库、迁移和清理。</li>
+    <li id="mL2ISQss">
+      表结构能扩展到以下三类数据，并且不用推翻已有表：
+      <ul>
+        <li id="iTyIiwfm">EffNet 的 embedding 向量，以及各分类头的输出（人声、情绪、流派、可跳舞程度等）。</li>
+        <li id="02ago3xh">全曲流式分析：从“只分析结尾和开头”升级到“整首都有元数据”，即段级结果<b>晋升</b>为全曲结果。</li>
+        <li id="XZZPISNQ">根据 BPM、调性、能量和人声，自动排出一个切歌最顺滑、最炫的歌单。</li>
+      </ul>
+    </li>
+    <li id="6IrnVwYn">分析算法或模型更新后，旧结果能自动作废，不会拿过时的网格去对拍。</li>
+  </ul>
+  <h2 id="BWqUHhG8">不在这一步做的</h2>
+  <ul id="A3s4Sh1H">
+    <li id="swAg30uS">embedding 的导出和推理：<code>vocal_effnet.int8.tflite</code> 重新导出成一张图三个输出（<code>voice</code> 人声概率、<code>embedding</code> 1280 维、<code>styles</code> 400 类 Discogs 风格），人声输出和原来逐位一致，模型 4.5→5.0MB，推理时间不变（三个输出本来就在同一张图里算）。</li>
+    <li id="-QTLqFgz">全曲分析不另找空闲时间跑，而是在正常播放时顺带分析听到的部分，见下面“全曲流式分析”。</li>
+    <li id="MKD5RC5_">歌单生成界面：放在第三阶段，这一步只保证查询需要的列有索引。</li>
+  </ul>
+  <h2 id="4ugoDlaF">分层</h2>
+  <p id="V3Tfo6Ob">数据分成三层：轻的摘要永远保留、带索引，用来查询和排歌单；重的二进制数据（包络、拍点、密度、人声曲线、embedding）单独存放，空间超限时可以淘汰，淘汰后重新分析就能恢复。</p>
+  <mermaid id="7hckc2uC">flowchart TB
+  subgraph light[摘要层：永久保留，有索引]
+    track[track&lt;br/&gt;每首歌一行：时长、采样率、来源指纹]
+    features[track_features&lt;br/&gt;BPM、调性、能量、人声占比&lt;br/&gt;开头/结尾/全曲各一份]
+  end
+  subgraph heavy[明细层：可淘汰]
+    segment[analysis_segment&lt;br/&gt;每段一行：TAIL / HEAD / FULL&lt;br/&gt;包络、拍点、结构、调性、人声曲线]
+    embedding[embedding&lt;br/&gt;模型名 + 时间窗 → 向量]
+    tag[tag_score&lt;br/&gt;模型名 + 标签 → 分数]
+  end
+  track --&gt; features
+  track --&gt; segment
+  track --&gt; embedding
+  track --&gt; tag
+  segment -. 晋升 .-&gt; features</mermaid>
+  <h2 id="7V3nSqqz">表结构</h2>
+  <h3 id="4mexMvUc">track</h3>
+  <p id="7XdNgm5M">每首歌的每个音源变体一行，主键是 <code>(media_id, source_key)</code>。<code>media_id</code> 和播放器用的 id 一致（例如 <code>bilibili::BV1wjGx6rEti::cid</code>）；<code>source_key</code> 区分同一首歌的不同音源（清晰度、编码），由 <code>SourceVariant</code> 统一枚举，换源不会互相覆盖分析结果。</p>
+  <table id="IAXAs-wm">
+    <tr>
+      <th>
+        <p>列</p>
+      </th>
+      <th>
+        <p>类型</p>
+      </th>
+      <th>
+        <p>说明</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>media_id</p>
+      </td>
+      <td>
+        <p>TEXT PK</p>
+      </td>
+      <td>
+        <p>播放器的 mediaId</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>duration_ms</p>
+      </td>
+      <td>
+        <p>INTEGER</p>
+      </td>
+      <td>
+        <p>分析时音频的实际长度。差太多（比如 &gt;1 秒）就说明换了音源，结尾分析要作废</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>sample_rate / channels</p>
+      </td>
+      <td>
+        <p>INTEGER</p>
+      </td>
+      <td>
+        <p>分析时的音源格式，诊断用</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>source_key</p>
+      </td>
+      <td>
+        <p>TEXT PK</p>
+      </td>
+      <td>
+        <p>音源变体标识（清晰度、编码）。同一首歌的不同音源分开存</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>source_content_length</p>
+      </td>
+      <td>
+        <p>INTEGER</p>
+      </td>
+      <td>
+        <p>分析时这条流的总字节数。B 站换源不给版本号，只能靠整文件长度识别“同一个 cid 的源被替换了”</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>created_at / last_used_at</p>
+      </td>
+      <td>
+        <p>INTEGER</p>
+      </td>
+      <td>
+        <p>淘汰时按 last_used_at 排序</p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="oq85h4lu">analysis_segment</h3>
+  <p id="4DI54Dkr">一段分析结果一行，对应现在的 <code>Envelope</code>。主键是 <code>(media_id, source_key, kind)</code>。<code>kind</code> 是 <code>TAIL</code>、<code>HEAD</code>、<code>FULL</code> 或 <code>PARTIAL</code>。全曲分析完成后写入 <code>FULL</code>，规划器优先用精度更高的 <code>TAIL</code> 和 <code>HEAD</code> 时间窗；没有对应头尾结果时，再从 <code>FULL</code> 里切出兜底窗口。</p>
+  <table id="0UPqNEOs">
+    <tr>
+      <th>
+        <p>列</p>
+      </th>
+      <th>
+        <p>说明</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>analyzer_version</p>
+      </td>
+      <td>
+        <p>整数。算法、模型或块长变了就加 1，读到旧版本当作没有</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>status</p>
+      </td>
+      <td>
+        <p>OK / FAILED，失败的也记下来，带 reason 和 attempts，避免一直重试坏音源</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>start_us, end_us, block_us</p>
+      </td>
+      <td>
+        <p>包络时间轴</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>bpm, beat_confidence, period_us, first_beat_us, bar_beats, downbeat, phrase_start, …</p>
+      </td>
+      <td>
+        <p>节拍网格的标量字段，展开成列，方便直接查询</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>key_tonic, key_minor, key_confidence</p>
+      </td>
+      <td>
+        <p>调性</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>payload</p>
+      </td>
+      <td>
+        <p>BLOB，带版本号的二进制编码：响度包络、拍点时间、每拍密度、人声曲线。用 <code>DataOutputStream</code> 写，前面有格式版本号</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>payload_bytes, updated_at</p>
+      </td>
+      <td>
+        <p>空间统计和淘汰用</p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="YWpd5PfQ">track_features（查询和排歌单用）</h3>
+  <p id="vwwrsqpD">主键是 <code>(media_id, source_key, scope)</code>，<code>scope</code> 是 <code>HEAD</code>、<code>TAIL</code> 或 <code>FULL</code>。每写入一段分析就在这里更新一行摘要：BPM（已经按半速和倍速归一）、节拍置信度、调性（Camelot 编号加大小调）、响度（中位数和 90% 分位）、人声占比、有没有鼓（percussion）。在 <code>bpm</code> 和 <code>camelot</code> 上建索引。排歌单时用 A 的 <code>TAIL</code> 和 B 的 <code>HEAD</code> 计算两首能不能接；全曲数据到了以后，再用 <code>FULL</code> 判断整首的风格和能量。</p>
+  <h3 id="D2js0o7b">embedding 和 tag_score</h3>
+  <table id="zaKlDN8F">
+    <tr>
+      <th>
+        <p>表</p>
+      </th>
+      <th>
+        <p>主键</p>
+      </th>
+      <th>
+        <p>内容</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>embedding</p>
+      </td>
+      <td>
+        <p>(media_id, source_key, model, start_us)</p>
+      </td>
+      <td>
+        <p>当前只有 <code>discogs-effnet/FULL</code> 一条，1280 维 f32，<code>start_us = -1</code>；end_us 记整首时长。不再写 TAIL/HEAD 段向量</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>tag_score</p>
+      </td>
+      <td>
+        <p>(media_id, source_key, model, label)</p>
+      </td>
+      <td>
+        <p>风格分数 <code>discogs-styles</code>，只留分数 ≥ 0.05 的前 12 名</p>
+      </td>
+    </tr>
+  </table>
+  <h2 id="YyUZPcrY">读写流程</h2>
+  <mermaid id="Q3ZWWx1M">sequenceDiagram
+  participant C as CrossfadeController（主线程）
+  participant A as TransitionAnalyzer
+  participant S as AnalysisStore（单独的 IO 线程）
+  C-&gt;&gt;A: request(item, TAIL)
+  A-&gt;&gt;A: 内存缓存命中？
+  A-&gt;&gt;S: load(mediaId, TAIL, durationMs)
+  S--&gt;&gt;A: Envelope 或 null（回到主线程）
+  alt 命中且版本、时长都对
+    A--&gt;&gt;C: onResult（READY）
+  else 没有
+    A-&gt;&gt;A: 解码 + 推理
+    A-&gt;&gt;S: save(Envelope)（异步，不等待）
+    A--&gt;&gt;C: onResult
+  end</mermaid>
+  <ul id="E21ZqKSq">
+    <li id="x9nKOA8S">所有数据库操作都放在 Store 自己的单线程上，主线程只投递任务、接收回调，不会卡界面。</li>
+    <li id="Bn8li-Ta">从磁盘读取期间状态是 <code>PENDING</code>，规划器已经能处理这个状态（会等头尾都好再展示）。</li>
+    <li id="orOIO2dJ">写入失败只记日志，不影响播放。</li>
+    <li id="KQJnBfxr">用 Room（2.8.3，和 expo-sqlite 带进来的运行时同一版本，不增加包体积）：表和 DAO 在 <code>AnalysisDatabase.kt</code>，SQL 编译期检查；每个版本的表结构导出到 <code>packages/orpheus/android/schemas</code> 并提交，改表时加 AutoMigration 或手写 Migration；降级（装回旧版）直接重建。默认 WAL 模式。</li>
+  </ul>
+  <h2 id="fsH2main">全曲流式分析</h2>
+  <p id="fsP001">播放时，解码出来的 PCM 本来就要经过我们的处理链。在这里顺带分析，就不用另外再解码一遍；听过几次以后，整首歌的拍点、调性和响度就都有了。难点是用户会跳转、只听一半、换音质，所以要存<b>可以直接拼接的中间结果</b>，不存最终结果。拍点、调性、LUFS 这些最终结果没法拼，等数据齐了再从中间结果一次性算出来。</p>
+  <h3 id="fsH3tap">从哪里取 PCM</h3>
+  <ul id="fsUl01">
+    <li id="fsLi01">在 <code>PcmProcessingAudioSink</code> 里，<b>响度增益、均衡器、限制器之前</b>取，倍速在更里面的 sink 做，所以取到的是解码器原样输出的数据：不受用户均衡器、响度均衡和倍速影响。每个 buffer 带着 <code>presentationTimeUs</code>，减去流的偏移就是媒体时间。</li>
+    <li id="fsLi02"><code>flush</code>（跳转）和换流（切歌）都算断点。按 <code>LoudnessStreamTracker</code> 的办法从流偏移查到是哪首歌、时长多少。</li>
+    <li id="fsLi03">主播放器和过渡时的辅助播放器都取，按“歌曲 + 媒体时间”去重，两边听到同一段不会重复算。</li>
+    <li id="fsLi04">取到的 PCM 交给后台线程：播放线程只做一次拷贝，放进有上限的队列，队列满了就丢掉并记一个断点，不会拖慢播放。</li>
+    <li id="fsLi05">顺带修一个问题：现在的头尾分析播放器也用了带均衡器的 sink，存下来的结果会受用户均衡器影响。分析播放器改成不做这三步处理，同时升 <code>ANALYZER_VERSION</code>，让旧结果作废。</li>
+  </ul>
+  <h3 id="fsH3win">节拍按固定窗口算</h3>
+  <p id="fsP002">节拍模型的窗口不跟着播放走，而是<b>固定在整首歌的时间轴上</b>：第 k 个窗口覆盖 <code>[10k − 2.5, 10k + 12.5]</code> 秒，长 15 秒（750 帧，和现在的模型输入一样），只采用中间那 10 秒 <code>[10k, 10k + 10)</code> 的输出，两边各扔 2.5 秒，正好和相邻窗口接上。</p>
+  <ul id="fsUl02">
+    <li id="fsLi06">一个窗口只有在<b>同一次播放里</b>连续听完那 15 秒才算。音频不落盘，没法拿两次播放各听到的一半拼成一个窗口。</li>
+    <li id="fsLi07">窗口位置固定，所以不管哪次播放算出来，第 k 个窗口的结果都一样。合并就只是“这个窗口算过没有”，不存在冲突。</li>
+    <li id="fsLi08">每段连续播放单独做重采样和频谱，断点处重新开始；短于 5 秒的连续段只算轻量特征。</li>
+    <li id="fsLi09">已有的头尾分析也用同样的干净 PCM 和 750 帧模型，把它们的窗口对齐到同一张网格上，就能直接填进来。一首歌第一次播放时，开头 30 秒和结尾 45 秒就已经有了。</li>
+  </ul>
+  <h3 id="fsH3partial">中间结果（PARTIAL 段）</h3>
+  <table id="fsTbl01">
+    <tr>
+      <th>
+        <p>数据</p>
+      </th>
+      <th>
+        <p>粒度</p>
+      </th>
+      <th>
+        <p>4 分钟约多大</p>
+      </th>
+      <th>
+        <p>合并方式</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>节拍、强拍激活值（模型原始输出）</p>
+      </td>
+      <td>
+        <p>每个窗口中间 10 秒，50 帧/秒，f16</p>
+      </td>
+      <td>
+        <p>~48KB</p>
+      </td>
+      <td>
+        <p>按窗口填空</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>响度包络 dB</p>
+      </td>
+      <td>
+        <p>100ms 一块</p>
+      </td>
+      <td>
+        <p>~10KB</p>
+      </td>
+      <td>
+        <p>按块填空</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>LUFS 用的 K 加权能量</p>
+      </td>
+      <td>
+        <p>400ms 一块</p>
+      </td>
+      <td>
+        <p>~2.4KB</p>
+      </td>
+      <td>
+        <p>按块填空</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>色度（12 维）</p>
+      </td>
+      <td>
+        <p>0.5 秒一块</p>
+      </td>
+      <td>
+        <p>~23KB</p>
+      </td>
+      <td>
+        <p>按块填空</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>人声概率</p>
+      </td>
+      <td>
+        <p>约 1 秒一块</p>
+      </td>
+      <td>
+        <p>~1KB</p>
+      </td>
+      <td>
+        <p>按块填空</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>覆盖位图、时长、采样率、版本号</p>
+      </td>
+      <td>
+        <p>—</p>
+      </td>
+      <td>
+        <p>几十字节</p>
+      </td>
+      <td>
+        <p>按位或</p>
+      </td>
+    </tr>
+  </table>
+  <ul id="fsUl03">
+    <li id="fsLi10">梅尔谱（4 分钟约 6MB）不存，只在内存里给模型用。LUFS 带门限、调性要整体匹配，都没法拿每段的结果平均或投票，所以要先把块级数据存齐，最后统一算。</li>
+    <li id="fsLi11">轻量特征按 100ms 块记覆盖，节拍按窗口记覆盖。时长差超过 1 秒、或者 <code>ANALYZER_VERSION</code> 变了，整份作废重来；同一首换了音质（320k 换 Hi‑Res）时间轴不变，可以继续合并。</li>
+    <li id="fsLi12">边播边写：每算完几个窗口写一次库，不在内存里攒整首歌的数组。</li>
+  </ul>
+  <h3 id="fsH3promote">晋升为全曲结果（FULL）</h3>
+  <p id="fsP003">响度块覆盖到 90% 以上，节拍窗口覆盖到 80% 以上（没有节拍块时不看节拍覆盖），就在后台做一次晋升，只是计算，毫秒级，不再跑模型。这里有意放宽了条件：不要求开头和结尾都听到，没听到的部分用已有的 HEAD/TAIL 摘要补开头起音和结尾渐弱。</p>
+  <ol id="fsOl01">
+    <li id="fsLi13"><b>拍点</b>：把整首的激活值连起来做一次全局网格拟合，得到全曲速度、每拍时间、强拍、小节和乐句；缺的窗口靠网格的连续性跨过去，速度变化（比如尾奏放慢）保留在每拍的实际时间里。整首拟合比只看 45 秒更不容易判成半速或倍速。</li>
+    <li id="fsLi14"><b>调性</b>：每帧色度先按本帧总和归一、再开方（每帧等权，和 <code>KeyDetector</code> 一样，响的帧不会压过别的），0.5 秒一块累加存下；块和可以直接相加，所以全曲（或任意一段）的结果等于把对应的块加起来，和一口气算完全一致；再做 Krumhansl 24 调匹配。</li>
+    <li id="fsLi15"><b>LUFS</b>：用所有 400ms 块按 BS.1770 做门限积分。</li>
+    <li id="fsLi16"><b>人声占比、密度、段落</b>：直接从块级数据统计。</li>
+  </ol>
+  <p id="fsP004">结果写进 <code>analysis_segment(FULL)</code> 和 <code>track_features(scope=FULL)</code>，然后删掉 PARTIAL。FULL 保留整首明细，便于在头尾结果缺失时切出结尾 45 秒和开头 30 秒（都是媒体时间，拍点相位对得上）。规划器优先使用 <code>TAIL</code> 和 <code>HEAD</code>：HEAD 是 10ms 块、TAIL 是 50ms 块，起音和渐弱判断比 FULL 的 100ms 整首网格更准；只有对应头尾结果不存在时，才回退到 FULL 的切片。还没晋升的歌照旧用头尾分析，行为和现在一样。</p>
+  <h3 id="fsH3long">长内容和不是音乐的内容</h3>
+  <p id="fsP005">B 站上直播回放、DJ 串烧、播客、ASMR、几小时的合集很常见。对它们做全曲分析既占空间（2 小时约 3MB）又耗电，覆盖率也几乎到不了 90%，串烧的“全曲 BPM”更是没有意义。所以有两道筛选，满足任一条就不做全曲分析，只保留头尾分析（窗口长度固定，内容多长都不影响）：</p>
+  <ul id="fsUl04">
+    <li id="fsLi17"><b>按时长</b>：超过 15 分钟不做，开始播放时就能判断。</li>
+    <li id="fsLi18"><b>按内容提前停</b>：前 3 个节拍窗口（约 30 秒）置信度都很低，就判定没有稳定节奏，停掉节拍模型，只记响度；结果记进库里，下次直接跳过。</li>
+  </ul>
+  <p id="fsP006">一直升不了级的 PARTIAL 也按最久没用的先淘汰。给串烧算每一段的速度是另一个功能，以后再说。</p>
+  <h3 id="fsH3cost">开销</h3>
+  <ul id="fsUl05">
+    <li id="fsLi19">频谱、响度、色度：纯 Kotlin，每秒音频约几毫秒 CPU。</li>
+    <li id="fsLi20">节拍模型：攒够 4 个窗口（约 40 秒）才加载一次模型连跑，跑完就释放（750 帧模型峰值约 200MB，一次约 1–2 秒），单线程、后台优先级；平均约占一个核的几个百分点。人声模型同样批量跑。</li>
+    <li id="fsLi21">设置里给一个开关，只在打开智能过渡时才生效。</li>
+  </ul>
+  <h3 id="fsH3steps">分几步做</h3>
+  <ol id="fsOl02">
+    <li id="fsLi22">取 PCM、切连续段、去重；频谱、响度、K 加权能量、色度写进 PARTIAL；长内容筛选。不跑模型。（这次做）</li>
+    <li id="fsLi23">节拍模型按窗口批量跑，人声模型；提前停；头尾分析填进 PARTIAL。</li>
+    <li id="fsLi24">晋升为 FULL；规划器优先用 TAIL/HEAD，缺失时回退到 FULL。</li>
+    <li id="fsLi25">按 LUFS 做响度均衡、EffNet embedding、顺滑歌单。</li>
+  </ol>
+  <h2 id="Bp0n8F7o">空间与淘汰</h2>
+  <p id="MC1ObDGz">一首歌的明细约 10–15KB（结尾包络 900 块、开头包络 1500 块、拍点、密度、人声曲线；全部按 float32 无损存，约 20–25KB；评测台每次分析都先编码再解码，金标结果与不经过编码时完全一致）。一万首约 250MB，所以明细层设一个上限（默认 64MB），超过后按下面的档位淘汰；摘要层每首只有几百字节，一直保留。embedding 只保留全曲平均：1280 维 f32 一条 <b>5120 字节</b>；风格只留前 12 名进 <code>tag_score</code>，几十字节。头尾段不再写 embedding，所以一首歌只有一行（<code>start_us = -1</code>），32MB 单独预算大约能放 <b>6500 首</b>。</p>
+  <h3 id="evictOrder">analysis_segment 淘汰顺序</h3>
+  <p id="evictIntro">淘汰前先做一次全表版本清理：<code>DELETE FROM analysis_segment WHERE analyzer_version != :current</code>。不要只在读取时懒清理，否则旧算法分析过、后来几个月没再点开的歌会一直占着配额。清理完再按下面的档位从 0 开始淘汰，直到明细总占用降到上限的 90%；同一档内按 <code>last_used_at</code> 从旧到新，同一首歌的 TAIL/HEAD 成组删除。</p>
+  <table id="evictTable">
+    <tr>
+      <th>
+        <p>档位</p>
+      </th>
+      <th>
+        <p>对象</p>
+      </th>
+      <th>
+        <p>条件</p>
+      </th>
+      <th>
+        <p>理由</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>0</p>
+      </td>
+      <td>
+        <p>版本失效行</p>
+      </td>
+      <td>
+        <p><code>analyzer_version</code> 不是当前版本</p>
+      </td>
+      <td>
+        <p>已经不可用，直接清掉</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>1</p>
+      </td>
+      <td>
+        <p>FULL</p>
+      </td>
+      <td>
+        <p>同一首歌还有 TAIL 或 HEAD</p>
+      </td>
+      <td>
+        <p>TAIL/HEAD 精度更高，FULL 只是兜底</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>2</p>
+      </td>
+      <td>
+        <p>PARTIAL</p>
+      </td>
+      <td>
+        <p>未晋升、最久没用</p>
+      </td>
+      <td>
+        <p>不参与当前过渡规划，只影响以后重算</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>3</p>
+      </td>
+      <td>
+        <p>FULL</p>
+      </td>
+      <td>
+        <p>同一首歌已经没有 TAIL/HEAD</p>
+      </td>
+      <td>
+        <p>这是这首歌唯一的规划数据</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>4</p>
+      </td>
+      <td>
+        <p>TAIL/HEAD</p>
+      </td>
+      <td>
+        <p>同一首歌没有 FULL</p>
+      </td>
+      <td>
+        <p>精度最高，最后才动</p>
+      </td>
+    </tr>
+  </table>
+  <p id="evictDeadTier">不再保留“同一首歌还有 FULL 时删 TAIL/HEAD”这一档。它和第 1 档互斥：如果第 1 档跑完空间仍然不够，说明所有同时拥有 FULL 和 TAIL/HEAD 的歌，其 FULL 已经在前一档被删掉，这一档的命中数严格为 0。</p>
+  <h3 id="embeddingEvict">embedding 淘汰顺序</h3>
+  <p id="embeddingIntro">embedding 使用单独的 32MB 预算。淘汰前先做一次全表清理，不依赖“读到这首歌时才清”：删掉废弃 model 版本的向量（只保留 <code>discogs-effnet/FULL</code>），再删当前模型下 <code>start_us &gt;= 0</code> 的窗口行（旧格式头尾段向量，现在的查询只读 <code>start_us = -1</code>）。清理完如果还超预算，只剩一档：</p>
+  <ol id="embeddingTiers">
+    <li id="embLi1">按 <code>track.last_used_at</code> 从旧到新删除全曲向量（<code>start_us = -1</code>），直到降到上限的 90%。同一首歌、同一音源的多行不会被拆开留一半。</li>
+  </ol>
+  <p id="embeddingKeep">全曲向量是相似歌曲和推荐用的最后一份数据，也是唯一会被淘汰的 embedding；<code>tag_score</code> 很小，继续保留。头尾段不再写 embedding，旧版本留下的窗口行在清理阶段无条件删除，不需要等晋升。</p>
+  <h2 id="ow1WJlbP">阶段</h2>
+  <steps id="SJ7SQYRE">
+    <step id="s_vh5gp48m" title="持久化结尾和开头分析（已完成）">
+      <p>新增 <code>AnalysisStore.kt</code>（建表、迁移、编解码；后来改为 Room，见下），<code>TransitionAnalyzer</code> 先查库再分析、分析完写库；带上版本号和时长校验；加上淘汰。JS 侧加 <code>getAnalysisStats()</code> 和 <code>clearAnalysisCache()</code>，调试页显示条数和大小。</p>
+    </step>
+    <step id="s_01b86sjm" title="全曲流式分析和晋升（已完成）">
+      <p>播放时在处理链之前取原始 PCM，按固定窗口边播边分析，中间结果存成 PARTIAL，覆盖够了晋升为 FULL；长内容和没有节奏的内容不做。详见“全曲流式分析”。</p>
+      <p>第 2 步：播放时按全局 20ms 帧算梅尔谱，每 10 秒一块（窗口两边各多看 2.5 秒，共 750 帧）完整听到就排队，凑够 6 块或空闲 5 秒时加载节拍模型（单线程）一起跑完再释放；逐帧拍点、小节第一拍概率量化成 1 字节存进 PARTIAL（每分钟约 6KB 未压缩）。评测台对比 9 首：分块拼起来和整首一次算的速度一致、网格最大偏差 0.1–3.4ms；只有本来就没把握的（Time，置信度 0.09）不一致。</p>
+      <p>第 3 步：响度块听到九成以上、节拍块听到八成以上（没有节拍块时不看）时晋升，不要求开头结尾都听到。整首拍点网格（只有拍号，没有小节和乐句位置）、调性（色度和相加）、积分响度（BS.1770 门限）、人声比例、开头起音、结尾渐弱长度写进 <code>analysis_segment</code> FULL 和 <code>track_features</code> FULL；FULL 同时保存整首明细，头尾结果缺失时供规划器切片兜底。没听到的开头起音、结尾渐弱长度用头尾分析的特征行补上。调试页“音色”一节显示整首摘要。算法版本 5。</p>
+      <p>过渡规划仍优先用 TAIL/HEAD 的细分析（HEAD 10ms、TAIL 50ms）；FULL 只作为对应头尾结果缺失时的兜底，避免用 100ms 网格判断起音和渐弱导致精度下降。用自己测的响度做音量均衡暂不做（均衡继续用 B 站给的数据，自测值只作为没有数据时的后备，以后再接）。</p>
+    </step>
+    <step id="s_1xq0uy6d" title="EffNet embedding">
+      <p>已完成。全曲分析在播放时另外重采样到 16kHz，按全局 2 秒网格（每块 128 帧 ≈2.06 秒）跑 EffNet，已经算过的块跳过；每块的人声概率存进 PARTIAL，embedding 和风格分只存累加和，存盘时写整首平均（<code>discogs-effnet/FULL</code>，<code>start_us = -1</code>）和风格前 12 名（分数 ≥0.05）进 <code>tag_score</code>。头尾段不再单写 embedding 和风格分（早期版本写过 <code>discogs-effnet/TAIL</code>、<code>/HEAD</code>，已在清理时删除）。全曲用的模型单线程、空闲 60 秒释放。<code>getSoundProfile(mediaId, limit)</code> 给出风格前几名和整首 embedding 余弦最像的歌，调试页显示当前这首。算法版本升到 3。</p>
+    </step>
+    <step id="s_o6sil2rn" title="顺滑歌单">
+      <p>给定一组歌（某个歌单或者收藏），先批量分析它们的开头和结尾，再把“A 接 B 的难度”当作边的代价：BPM 比例（2 倍关系算一致）、Camelot 距离、能量差、人声碰撞、节拍置信度。然后求一条总代价最低的路径（贪心加 2‑opt，或者束搜索），也可以加一个能量曲线目标（逐渐升温，到中段达到高潮）。</p>
+    </step>
+  </steps>
+  <h2 id="9AxzfCDZ">已定的参数</h2>
+  <ul id="Q7r3W2u3">
+    <li id="JgB4WIiq">数据库实现：Room（已定：库还没发布，现在换没有迁移包袱，后面表和查询会变多）</li>
+    <li id="2wuHmXkf">明细层默认上限：64MB（已定）</li>
+    <li id="8wQ2mN1p">embedding 默认上限：32MB（已定）</li>
+  </ul>
+</doc>
+
