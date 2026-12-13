@@ -26,6 +26,7 @@ import expo.modules.orpheus.manager.CachedUriManager
 import expo.modules.orpheus.manager.DownloadCache
 import expo.modules.orpheus.manager.DolbySupport
 import expo.modules.orpheus.manager.DownloadQualityStore
+import expo.modules.orpheus.manager.PlaybackCacheMetrics
 import expo.modules.orpheus.network.BilibiliFallbackDataSource
 import expo.modules.orpheus.network.BilibiliStreamUrls
 import expo.modules.orpheus.telemetry.LogTags
@@ -96,7 +97,10 @@ object DownloadUtil {
 
             val cacheFactory = CacheDataSource.Factory()
                 .setCache(lruCache)
-                .setUpstreamDataSourceFactory(upstreamFactory)
+                .setUpstreamDataSourceFactory(
+                    PlaybackCacheMetrics.countingDataSourceFactory(upstreamFactory)
+                )
+                .setEventListener(PlaybackCacheMetrics.dataSourceEventListener)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
                 .setCacheKeyFactory { dataSpec ->
                     if (isBilibiliUri(dataSpec.uri)) {

@@ -125,6 +125,7 @@ export default function StorageSettingsPage() {
 				icon: 'music-note',
 				color: colors.tertiary,
 				value: usage.musicCacheBytes,
+				onPress: () => router.navigate('/settings/music-cache'),
 			},
 			{
 				key: 'download',

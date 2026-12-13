@@ -43,6 +43,7 @@ import expo.modules.orpheus.manager.EqualizerConfigHolder
 import expo.modules.orpheus.manager.EqualizerState
 import expo.modules.orpheus.manager.sanitizeEqGain
 import expo.modules.orpheus.manager.DownloadCache
+import expo.modules.orpheus.manager.PlaybackCacheMetrics
 import expo.modules.orpheus.manager.LyricsConsumer
 import expo.modules.orpheus.manager.LyriconBackend
 import expo.modules.orpheus.manager.SpectrumAnalyzer
@@ -345,6 +346,7 @@ class ExpoOrpheusModule : Module() {
             LoudnessStorage.initialize(context)
             TrackResumeStorage.initialize(context)
             AudioQualityStore.init(context)
+            PlaybackCacheMetrics.initialize(context)
             expo.modules.orpheus.manager.DownloadQualityStore.init(context)
             expo.modules.orpheus.manager.DolbySupport.init(context)
             expo.modules.orpheus.manager.CachedUriManager.initialize(context)
@@ -438,6 +440,7 @@ class ExpoOrpheusModule : Module() {
             mainHandler.post {
                 isAppInForeground = false
                 mainHandler.removeCallbacks(progressSendEventRunnable)
+                PlaybackCacheMetrics.flush()
             }
         }
 
@@ -455,6 +458,7 @@ class ExpoOrpheusModule : Module() {
                 audioQualityListener = null
                 transitionListener?.let { OrpheusMusicService.instance?.removeTransitionEventListener(it) }
                 transitionListener = null
+                PlaybackCacheMetrics.flush()
                 OrpheusMusicService.removeOnServiceReadyListener { }
                 player = null
                 SpectrumAnalyzer.isCapturing = false
@@ -1209,6 +1213,15 @@ class ExpoOrpheusModule : Module() {
             }
             AudioQualityStore.clearAll(keepUris = keepUris)
             DownloadUtil.clearPinnedPlaybackQualities(keep = keepUris)
+        }
+
+        AsyncFunction("getPlaybackCacheStats") Coroutine { ->
+            val context = cachedAppContext ?: error("Orpheus application context is unavailable")
+            withContext(Dispatchers.IO) { DownloadCache.getStats(context) }
+        }
+
+        AsyncFunction("resetPlaybackCacheStats") {
+            PlaybackCacheMetrics.reset()
         }
 
         AsyncFunction("getDownloads") {

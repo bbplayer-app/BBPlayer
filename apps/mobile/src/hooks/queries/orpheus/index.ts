@@ -18,6 +18,8 @@ export const orpheusQueryKeys = {
 	sleepTimer: () => [...orpheusQueryKeys.all, 'sleepTimerEndAt'] as const,
 	completedDownloads: () =>
 		[...orpheusQueryKeys.all, 'completedDownloads'] as const,
+	playbackCacheStats: () =>
+		[...orpheusQueryKeys.all, 'playbackCacheStats'] as const,
 }
 
 queryClient.setQueryDefaults(orpheusQueryKeys.all, {
@@ -138,6 +140,28 @@ export function useCompletedDownloads() {
 			return await Orpheus.getCompletedDownloadTasks()
 		},
 		staleTime: 0,
+	})
+}
+
+/**
+ * Media3 在线播放 LRU 缓存统计（仅 Android）。
+ *
+ * `refetchIntervalMs` 用于调试页观察短时间窗口；不传则只在进入时读一次。
+ */
+export function usePlaybackCacheStats(
+	enabled = true,
+	refetchIntervalMs?: number,
+) {
+	return useTracedQuery({
+		span: { name: 'player.cache_stats' },
+		queryKey: orpheusQueryKeys.playbackCacheStats(),
+		queryFn: () => Orpheus.getPlaybackCacheStats(),
+		staleTime: 0,
+		gcTime: 0,
+		enabled,
+		refetchInterval: refetchIntervalMs,
+		refetchIntervalInBackground: false,
+		meta: { silent: true },
 	})
 }
 

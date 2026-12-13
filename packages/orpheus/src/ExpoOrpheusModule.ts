@@ -701,6 +701,10 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	removeAllDownloads(): Promise<void>
 	/** 清空 Media3 在线播放 LRU 缓存。其他缓存由 `@bbplayer/native` 负责清理。 */
 	clearPlaybackCache(): Promise<void>
+	/** 返回 Media3 在线播放 LRU 缓存的命中、淘汰等运行统计（仅 Android）。 */
+	getPlaybackCacheStats(): Promise<PlaybackCacheStats>
+	/** 清零在线播放 LRU 缓存的运行统计（仅 Android）。 */
+	resetPlaybackCacheStats(): Promise<void>
 	/** 返回 Media3 DownloadManager 当前已知的全部任务。 */
 	getDownloads(): Promise<DownloadTask[]>
 	/** 返回所有已完成的下载任务。 */
@@ -944,4 +948,26 @@ export interface DownloadTask {
 	bytesDownloaded: number
 	contentLength: number
 	track?: Track
+}
+
+/** Media3 在线播放 LRU 缓存的运行统计（仅 Android）。 */
+export interface PlaybackCacheStats {
+	/** 当前缓存占用字节数。 */
+	cacheSizeBytes: number
+	/** 缓存上限字节数。 */
+	maxSizeBytes: number
+	/** 当前缓存条目数。 */
+	entryCount: number
+	/** 本轮累计统计的起始时间（epoch ms）。 */
+	startedAtEpochMs: number
+	/** 命中缓存读取的字节数、次数（自统计开始起）。 */
+	hitBytes: number
+	hitCount: number
+	/** 缓存未命中、实际走网络读取的字节数。 */
+	networkBytes: number
+	/** 缓存不可用而绕过缓存的次数。 */
+	cacheIgnoredCount: number
+	/** LRU 淘汰的字节数、次数。 */
+	evictedBytes: number
+	evictionCount: number
 }

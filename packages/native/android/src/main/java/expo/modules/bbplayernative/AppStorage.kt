@@ -32,7 +32,7 @@ object AppStorage {
     private const val DOWNLOADED_COVERS_DIR = "downloaded_covers"
 
     /** Media3 在线播放 LRU 缓存上限，需与 `expo.modules.orpheus.manager.DownloadCache` 保持一致。 */
-    const val MUSIC_CACHE_MAX_BYTES = 256L * 1024 * 1024
+    const val MUSIC_CACHE_MAX_BYTES = 2L * 1024 * 1024 * 1024
 
     fun getUsage(context: Context): StorageUsage {
         // The Media3 LRU playback cache lives inside `cacheDir`; report it separately from the
