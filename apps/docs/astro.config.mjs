@@ -31,6 +31,7 @@ export default defineConfig({
 						'guides/lyrics',
 						'guides/download',
 						'guides/player',
+						'guides/automix',
 						'guides/podcast',
 						'guides/settings',
 						'guides/leaderboard',
