@@ -361,6 +361,8 @@ export interface TransitionHistoryRecord {
 		modelMode: string
 		modelCutMs: number
 		modelInStartMs: number
+		/** 产出这次决策的模型代次 */
+		modelGeneration?: number
 		modelScore: number | null
 		biasedScore?: number | null
 		/** 本次实际生效的偏好：模式名 → 分数偏移（-1.0..1.0） */
@@ -368,6 +370,15 @@ export interface TransitionHistoryRecord {
 		/** 模型方案是否真的被采用；false 表示回退到了固定方案 */
 		usedModel?: boolean
 		candidates: number
+		/** 打分最高的几个候选，只在原始记录里，调试页复制 JSON 时可见 */
+		topCandidates?: {
+			mode: string
+			cutMs: number
+			inStartMs: number
+			score: number | null
+			biasedScore: number | null
+			bias: number
+		}[]
 		tailProfile: boolean
 		headProfile: boolean
 	} | null

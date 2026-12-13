@@ -1069,7 +1069,7 @@ function RecordDetail({
 		rows.push(
 			[
 				'模型',
-				`${modeLabel(a.modelMode.toLowerCase())} ${fmt(a.modelCutMs / 1000, 2, 's')} · 分 ${fmt(a.modelScore, 2)} → ${fmt(a.biasedScore, 2)}${a.usedModel === false ? ' · 未采用（回退）' : ''}`,
+				`${a.modelGeneration ? `v${a.modelGeneration} · ` : ''}${modeLabel(a.modelMode.toLowerCase())} ${fmt(a.modelCutMs / 1000, 2, 's')} · 分 ${fmt(a.modelScore, 2)} → ${fmt(a.biasedScore, 2)}${a.usedModel === false ? ' · 未采用（回退）' : ''}`,
 			],
 			['偏置', bias || '无'],
 			[

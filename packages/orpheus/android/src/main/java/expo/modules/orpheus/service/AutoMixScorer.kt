@@ -13,6 +13,10 @@ import kotlin.math.abs
 class AutoMixScorer private constructor(
     private val trees: List<Tree>,
 ) {
+    /** 模型代次（来自模型资产），过渡记录里用来区分是哪一版模型 */
+    var generation: Int = 0
+        private set
+
     var selfTestCases: Int = 0
         private set
 
@@ -60,6 +64,7 @@ class AutoMixScorer private constructor(
                 trees += parseTree(array.getJSONObject(i))
             }
             val scorer = AutoMixScorer(trees)
+            scorer.generation = root.optInt("generation", 0)
             if (!scorer.verifySelfTest(root.optJSONArray("self_test"))) return null
             scorer
         }.getOrNull()

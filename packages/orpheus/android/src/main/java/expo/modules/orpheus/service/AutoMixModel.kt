@@ -21,7 +21,11 @@ object AutoMixModel {
             NativeLog.info(
                 LogTags.AUDIO,
                 "automix.model_loaded",
-                mapOf("self_test_cases" to scorer.selfTestCases, "max_diff" to scorer.selfTestMaxDiff),
+                mapOf(
+                    "model_generation" to scorer.generation,
+                    "self_test_cases" to scorer.selfTestCases,
+                    "max_diff" to scorer.selfTestMaxDiff,
+                ),
             )
         }
         return scorer

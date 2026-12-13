@@ -86,10 +86,13 @@ class CrossfadeController(
     /** 这次规划时模型选出的方案，记录到过渡历史里 */
     private data class AutoMixDecision(
         val model: TransitionPlanner.Plan,
+        val modelGeneration: Int,
         val modelScore: Double?,
         val biasedScore: Double?,
         val bias: Map<String, Double>,
         val candidates: Int,
+        /** 打分最高的几个候选，只进过渡历史，调试页复制 JSON 时能看到 */
+        val topCandidates: List<Map<String, Any?>>,
         val tailProfile: Boolean,
         val headProfile: Boolean,
     )
@@ -703,13 +706,25 @@ class CrossfadeController(
 
         val scored = candidates.mapNotNull { evaluate(it) }
         val bestEval = scored.maxByOrNull { it.biasedScore } ?: return null
+        val ranked = scored.sortedByDescending { it.biasedScore }
         val model = bestEval.plan
         val decision = AutoMixDecision(
             model = model,
+            modelGeneration = scorer.generation,
             modelScore = bestEval.score,
             biasedScore = bestEval.biasedScore,
             bias = biasOffsets.filterValues { it != 0.0 },
             candidates = candidates.size,
+            topCandidates = ranked.take(TOP_CANDIDATES_RECORDED).map { item ->
+                mapOf(
+                    "mode" to item.plan.mode.name,
+                    "cutMs" to item.plan.cutMs,
+                    "inStartMs" to item.plan.inStartMs,
+                    "score" to item.score,
+                    "biasedScore" to item.biasedScore,
+                    "bias" to item.bias,
+                )
+            },
             tailProfile = tailProfile != null,
             headProfile = headProfile != null,
         )
@@ -752,7 +767,7 @@ class CrossfadeController(
                 "head_full_profile" to (headProfile != null),
             ),
         )
-        scored.sortedByDescending { it.biasedScore }.take(5).forEachIndexed { index, item ->
+        ranked.take(TOP_CANDIDATES_RECORDED).forEachIndexed { index, item ->
             NativeLog.info(
                 LogTags.AUDIO,
                 "crossfade.automix_candidate",
@@ -781,6 +796,7 @@ class CrossfadeController(
                 "model_mode" to model.mode.name,
                 "model_cut_ms" to model.cutMs,
                 "model_in_start_ms" to model.inStartMs,
+                "model_generation" to decision.modelGeneration,
                 "model_score" to bestEval.score,
                 "biased_score" to bestEval.biasedScore,
                 "bias" to decision.bias.entries.joinToString(",") { "${it.key}:${it.value}" },
@@ -837,6 +853,7 @@ class CrossfadeController(
                             "modelMode" to it.model.mode.name,
                             "modelCutMs" to it.model.cutMs,
                             "modelInStartMs" to it.model.inStartMs,
+                            "modelGeneration" to it.modelGeneration,
                             "modelScore" to it.modelScore,
                             "biasedScore" to it.biasedScore,
                             "bias" to it.bias,
@@ -845,6 +862,7 @@ class CrossfadeController(
                                 plan.cutMs == it.model.cutMs &&
                                 plan.inStartMs == it.model.inStartMs),
                             "candidates" to it.candidates,
+                            "topCandidates" to it.topCandidates,
                             "tailProfile" to it.tailProfile,
                             "headProfile" to it.headProfile,
                         )
@@ -942,6 +960,9 @@ class CrossfadeController(
 
         /** 切到下一首后，这段时间内的 discontinuity 都算这次 seek 的余波 */
         const val OWN_SEEK_WINDOW_MS = 2000L
+
+        /** 过渡历史里记录前几个候选的分数 */
+        const val TOP_CANDIDATES_RECORDED = 5
 
         const val INTERRUPT_FADE_MS = 100
 
