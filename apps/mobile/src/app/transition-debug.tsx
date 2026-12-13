@@ -1577,8 +1577,7 @@ export default function TransitionDebugScreen() {
 					]}
 				>
 					<Card
-						title='过渡'
-						subtitle='模型已接管；加载失败时回退固定交叉淡化'
+						title='过渡设置'
 						icon='tune-variant'
 						theme={theme}
 					>
@@ -1595,7 +1594,6 @@ export default function TransitionDebugScreen() {
 					</Card>
 					<Card
 						title='过渡方式偏好'
-						subtitle='只影响模型在合法候选里的排序，不会绕过硬护栏'
 						icon='tune'
 						theme={theme}
 						right={
@@ -1622,7 +1620,7 @@ export default function TransitionDebugScreen() {
 							variant='bodySmall'
 							style={{ color: theme.colors.onSurfaceVariant }}
 						>
-							调高只代表更愿意选它，不代表一定选；候选被过滤时仍然不会出现。
+							调高只会提高该过渡方式在模型最终输出的分数，并不保证会一定选择。
 						</Text>
 					</Card>
 					<Card
@@ -1633,21 +1631,12 @@ export default function TransitionDebugScreen() {
 					>
 						<SwitchRow
 							label='启用评价'
-							description='选择只写入 automix-feedback.jsonl，不影响播放'
+							description='选择写入离线文件，方便后期反馈给开发者帮助优化智能过渡'
 							value={feedbackEnabled ?? false}
 							onChange={setFeedbackEnabled}
 							theme={theme}
 						/>
 					</Card>
-					<Text
-						variant='bodySmall'
-						style={[
-							styles.settingsNote,
-							{ color: theme.colors.onSurfaceVariant },
-						]}
-					>
-						模型不可用、维度不符或切点来不及准备时，会回退到普通交叉淡化。
-					</Text>
 				</ScrollView>
 			) : null}
 		</View>
