@@ -12,6 +12,14 @@ import Animated, {
 } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
+import PlaylistDetailLayout, {
+	usePlaylistSidebar,
+} from '@/components/layout/PlaylistDetailLayout'
+import {
+	PlaylistHeaderCover,
+	PlaylistHeaderTitle,
+	usePlaylistPreview,
+} from '@/features/playlist/PlaylistCover'
 import { LIST_ITEM_COVER_SIZE, SQUIRCLE_RADIUS_RATIO } from '@/theme/dimensions'
 
 interface PlaylistSkeletonProps {
@@ -77,14 +85,18 @@ export function PlaylistPageSkeleton({
 				animate={animate}
 				style={styles.pulse}
 			>
-				<View style={styles.contentContainer}>
-					<PlaylistHeaderSkeleton />
-					<View style={styles.trackList}>
-						{Array.from({ length: 2 }, (_, index) => (
-							<TrackListItemSkeleton key={index} />
-						))}
-					</View>
-				</View>
+				<PlaylistDetailLayout header={<PlaylistHeaderSkeleton />}>
+					{(header) => (
+						<>
+							{header}
+							<View style={styles.trackList}>
+								{Array.from({ length: 2 }, (_, index) => (
+									<TrackListItemSkeleton key={index} />
+								))}
+							</View>
+						</>
+					)}
+				</PlaylistDetailLayout>
 			</SkeletonPulse>
 		</View>
 	)
@@ -124,24 +136,39 @@ export function PlaylistTrackListSkeleton({
 
 export function PlaylistHeaderSkeleton() {
 	const { colors } = useTheme()
+	const sidebar = usePlaylistSidebar()
+	const preview = usePlaylistPreview()
 
 	return (
 		<View style={styles.headerContainer}>
 			{/* Top Section: Cover + Text */}
-			<View style={styles.headerTopSection}>
-				<View
-					style={[
-						styles.coverSkeleton,
-						{ backgroundColor: colors.surfaceVariant },
-					]}
-				/>
-				<View style={styles.headerTextSection}>
+			<View style={[styles.headerTopSection, sidebar && styles.sidebarHeader]}>
+				{preview ? (
+					<PlaylistHeaderCover {...preview} />
+				) : (
 					<View
 						style={[
-							styles.titleSkeleton,
+							styles.coverSkeleton,
 							{ backgroundColor: colors.surfaceVariant },
 						]}
 					/>
+				)}
+				<View style={styles.headerTextSection}>
+					{preview ? (
+						<PlaylistHeaderTitle
+							variant='titleLarge'
+							numberOfLines={2}
+						>
+							{preview.title}
+						</PlaylistHeaderTitle>
+					) : (
+						<View
+							style={[
+								styles.titleSkeleton,
+								{ backgroundColor: colors.surfaceVariant },
+							]}
+						/>
+					)}
 					<View
 						style={[
 							styles.subtitleSkeleton,
@@ -281,6 +308,11 @@ const styles = StyleSheet.create({
 	headerTopSection: {
 		flexDirection: 'row',
 		marginBottom: 16,
+	},
+	sidebarHeader: {
+		alignItems: 'center',
+		flexDirection: 'column',
+		paddingTop: 8,
 	},
 	coverSkeleton: {
 		width: 120,

@@ -3,10 +3,13 @@ import { useCallback } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Appbar, Text, useTheme } from 'react-native-paper'
 
+import { withSharedTransition } from '@/components/navigation/withSharedTransition'
 import { CommentsList } from '@/features/comments/components/CommentsList'
 import type { BilibiliCommentItem } from '@/types/apis/bilibili'
 
-export default function CommentsPage() {
+export default withSharedTransition(CommentsPage)
+
+function CommentsPage() {
 	const { bvid } = useLocalSearchParams<{ bvid: string }>()
 	const { colors } = useTheme()
 	const router = useRouter()

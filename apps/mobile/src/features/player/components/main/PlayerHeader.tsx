@@ -5,6 +5,10 @@ import Animated from 'react-native-reanimated'
 import type { SharedValue } from 'react-native-reanimated'
 
 import IconButton from '@/components/common/IconButton'
+import {
+	usePlayerAnchor,
+	usePlayerTransition,
+} from '@/features/player/components/main/PlayerTransition'
 import { usePlayerHeaderAnimation } from '@/features/player/hooks/usePlayerHeaderAnimation'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import { useBatchDownloadStatus } from '@/hooks/queries/orpheus'
@@ -21,6 +25,8 @@ export function PlayerHeader({
 	scrollX?: SharedValue<number>
 }) {
 	const currentTrack = useCurrentTrack()
+	const header = usePlayerAnchor('header')
+	const { enabled } = usePlayerTransition()
 
 	const { data: downloadStatus } = useBatchDownloadStatus(
 		currentTrack?.uniqueKey ? [currentTrack.uniqueKey] : [],
@@ -45,7 +51,14 @@ export function PlayerHeader({
 					onPress={onBack}
 				/>
 			}
-			<View style={styles.titleContainer}>
+			<View
+				ref={header.ref}
+				accessible={enabled && index === 1}
+				accessibilityLabel={index === 1 ? title : statusText}
+				onLayout={header.measure}
+				collapsable={false}
+				style={styles.titleContainer}
+			>
 				<Animated.View
 					style={[styles.headerTextContainer, statusStyle]}
 					pointerEvents='none'
@@ -58,18 +71,20 @@ export function PlayerHeader({
 						{statusText}
 					</Text>
 				</Animated.View>
-				<Animated.View
-					style={[styles.headerTextContainer, titleStyle]}
-					pointerEvents='none'
-				>
-					<Text
-						variant='titleMedium'
-						numberOfLines={1}
-						style={styles.text}
+				{!enabled && (
+					<Animated.View
+						style={[styles.headerTextContainer, titleStyle]}
+						pointerEvents='none'
 					>
-						{title}
-					</Text>
-				</Animated.View>
+						<Text
+							variant='titleMedium'
+							numberOfLines={1}
+							style={styles.text}
+						>
+							{title}
+						</Text>
+					</Animated.View>
+				)}
 			</View>
 			<IconButton
 				testID='player-more'

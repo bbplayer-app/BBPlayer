@@ -8,6 +8,7 @@ import { RefreshControl, StyleSheet, View } from 'react-native'
 import { Appbar, useTheme } from 'react-native-paper'
 
 import PlaylistDetailLayout from '@/components/layout/PlaylistDetailLayout'
+import { withSharedTransition } from '@/components/navigation/withSharedTransition'
 import { FlashingTrackListItem } from '@/features/playlist/remote/components/FlashingTrackListItem'
 import { PlaylistError } from '@/features/playlist/remote/components/PlaylistError'
 import { PlaylistHeader } from '@/features/playlist/remote/components/PlaylistHeader'
@@ -70,7 +71,9 @@ const mapApiItemToTrack = (
 	}
 }
 
-export default function MultipagePage() {
+export default withSharedTransition(MultipagePage)
+
+function MultipagePage() {
 	const isListReady = useScreenTransitionReady()
 	const router = useRouter()
 	const { bvid, cid } = useLocalSearchParams<{ bvid: string; cid?: string }>()

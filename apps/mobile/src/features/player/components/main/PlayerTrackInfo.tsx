@@ -13,8 +13,10 @@ import {
 } from 'react-native'
 import SquircleView from 'react-native-fast-squircle'
 import { Text, TouchableRipple, useTheme } from 'react-native-paper'
+import Animated from 'react-native-reanimated'
 
 import IconButton from '@/components/common/IconButton'
+import { usePlayerAnchor } from '@/features/player/components/main/PlayerTransition'
 import SkinThumbUpBurst from '@/features/player/components/visuals/SkinThumbUpBurst'
 import { SpectrumVisualizer } from '@/features/player/components/visuals/SpectrumVisualizer'
 import { useThumbUpVideo } from '@/hooks/mutations/bilibili/video'
@@ -39,6 +41,8 @@ export function TrackInfo({
 	coverRef: ImageRef | null
 }) {
 	const { colors } = useTheme()
+	const artwork = usePlayerAnchor('artwork')
+	const metadata = usePlayerAnchor('metadata')
 	const [coverArea, setCoverArea] = useState({ width: 0, height: 0 })
 
 	const colorScheme = useColorScheme()
@@ -130,9 +134,10 @@ export function TrackInfo({
 								!podcast &&
 								enableSpectrumVisualizer &&
 								coverSize > 0 && (
-									<View
+									<Animated.View
 										style={[
 											StyleSheet.absoluteFill,
+											artwork.visibility,
 											{ alignItems: 'center', justifyContent: 'center' },
 										]}
 									>
@@ -141,7 +146,7 @@ export function TrackInfo({
 											size={coverSize}
 											color={colors.primary}
 										/>
-									</View>
+									</Animated.View>
 								)}
 							{showCover && (
 								<TouchableOpacity
@@ -159,64 +164,70 @@ export function TrackInfo({
 									style={{ width: coverSize, height: coverSize }}
 									testID='player-cover'
 								>
-									<SquircleView
-										style={{
-											width: coverSize,
-											height: coverSize,
-											borderRadius: coverBorderRadius,
-											overflow: 'hidden',
-										}}
-										cornerSmoothing={SQUIRCLE_CORNER_SMOOTHING}
+									<Animated.View
+										ref={artwork.ref}
+										onLayout={artwork.measure}
+										style={artwork.visibility}
 									>
-										{pureWhiteBackground ? (
-											<View
-												style={[
-													styles.coverGradient,
-													{ backgroundColor: colors.background },
-												]}
-												testID='player-cover-placeholder'
-											>
-												<Text>
-													{onPressCover
-														? podcast
-															? '查看字幕'
-															: '查看歌词'
-														: '歌曲封面'}
-												</Text>
-											</View>
-										) : !coverRef ? (
-											<LinearGradient
-												colors={[color1, color2]}
-												style={[
-													styles.coverGradient,
-													{ borderRadius: coverBorderRadius },
-												]}
-												start={{ x: 0, y: 0 }}
-												end={{ x: 1, y: 1 }}
-											>
-												<Text
+										<SquircleView
+											style={{
+												width: coverSize,
+												height: coverSize,
+												borderRadius: coverBorderRadius,
+												overflow: 'hidden',
+											}}
+											cornerSmoothing={SQUIRCLE_CORNER_SMOOTHING}
+										>
+											{pureWhiteBackground ? (
+												<View
 													style={[
-														styles.coverPlaceholderText,
-														{ fontSize: Math.max(1, coverSize * 0.45) },
+														styles.coverGradient,
+														{ backgroundColor: colors.background },
 													]}
+													testID='player-cover-placeholder'
 												>
-													{firstChar}
-												</Text>
-											</LinearGradient>
-										) : (
-											<Image
-												source={coverRef}
-												style={{
-													width: coverSize,
-													height: coverSize,
-													borderRadius: coverBorderRadius,
-												}}
-												recyclingKey={currentTrack.uniqueKey}
-												cachePolicy={'disk'}
-												transition={300}
-											/>
-										)}
-									</SquircleView>
+													<Text>
+														{onPressCover
+															? podcast
+																? '查看字幕'
+																: '查看歌词'
+															: '歌曲封面'}
+													</Text>
+												</View>
+											) : !coverRef ? (
+												<LinearGradient
+													colors={[color1, color2]}
+													style={[
+														styles.coverGradient,
+														{ borderRadius: coverBorderRadius },
+													]}
+													start={{ x: 0, y: 0 }}
+													end={{ x: 1, y: 1 }}
+												>
+													<Text
+														style={[
+															styles.coverPlaceholderText,
+															{ fontSize: Math.max(1, coverSize * 0.45) },
+														]}
+													>
+														{firstChar}
+													</Text>
+												</LinearGradient>
+											) : (
+												<Image
+													source={coverRef}
+													style={{
+														width: coverSize,
+														height: coverSize,
+														borderRadius: coverBorderRadius,
+													}}
+													recyclingKey={currentTrack.uniqueKey}
+													cachePolicy={'disk'}
+													transition={0}
+												/>
+											)}
+										</SquircleView>
+									</Animated.View>
 								</TouchableOpacity>
 							)}
 						</Pressable>
@@ -224,9 +235,16 @@ export function TrackInfo({
 				}}
 			</Computed>
 
-			<View style={styles.trackInfoContainer}>
+			<View
+				style={styles.trackInfoContainer}
+				onLayout={metadata.measure}
+			>
 				<View style={styles.trackTitleContainer}>
-					<View style={styles.trackTitleTextContainer}>
+					<Animated.View
+						ref={metadata.ref}
+						onLayout={metadata.measure}
+						style={[styles.trackTitleTextContainer, metadata.visibility]}
+					>
 						<TouchableRipple
 							onPress={() => setIsTitleExpanded((expanded) => !expanded)}
 						>
@@ -253,7 +271,7 @@ export function TrackInfo({
 								</Text>
 							</TouchableRipple>
 						)}
-					</View>
+					</Animated.View>
 					{isBilibiliVideo && (
 						<View style={styles.thumbUpButtonContainer}>
 							<SkinThumbUpBurst

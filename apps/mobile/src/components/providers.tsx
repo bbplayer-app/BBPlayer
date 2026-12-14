@@ -28,6 +28,7 @@ import RNShake from 'react-native-shake'
 import RootErrorBoundary from '@/components/error-boundary/RootErrorBoundary'
 import { alert } from '@/components/modals/AlertModal'
 import TransitionFeedbackPrompt from '@/components/TransitionFeedbackPrompt'
+import { PlayerTransitionProvider } from '@/features/player/components/main/PlayerTransition'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import { queryClient } from '@/lib/config/queryClient'
@@ -167,7 +168,9 @@ export default function AppProviders({ children }: { children: ReactNode }) {
 								<PaperProvider theme={paperTheme}>
 									{__DEV__ ? <DevTools /> : null}
 									<ShakeProfiler />
-									{children}
+									<PlayerTransitionProvider>
+										{children}
+									</PlayerTransitionProvider>
 									<TransitionFeedbackPrompt />
 								</PaperProvider>
 							</QueryClientProvider>

@@ -44,6 +44,7 @@ interface TrackListProps extends Omit<
 	 * 是否显示封面图片，默认为 true
 	 */
 	showItemCover?: boolean
+	transitionSearchCovers?: boolean
 	/**
 	 * 是否正在获取下一页数据
 	 */
@@ -65,6 +66,7 @@ interface TrackListProps extends Omit<
 }
 
 export interface ExtraData {
+	transitionSearchCovers?: boolean
 	playTrack: (track: BilibiliTrack) => void
 	trackMenuItems: (track: BilibiliTrack) => TrackMenuItem[]
 	selection: SelectionState
@@ -89,6 +91,11 @@ const renderItemDefault = ({
 
 	return (
 		<TrackListItem
+			coverTag={
+				extraData.transitionSearchCovers
+					? `search-${item.uniqueKey}`
+					: undefined
+			}
 			index={index}
 			onTrackPress={() => {
 				if (item.uniqueKey === currentTrackIdRef.current) return
@@ -126,6 +133,7 @@ export function TrackList({
 	trackMenuItems,
 	selection,
 	showItemCover,
+	transitionSearchCovers,
 	isFetchingNextPage,
 	hasNextPage,
 	renderCustomItem,
@@ -151,10 +159,17 @@ export function TrackList({
 			selection,
 			playTrack,
 			showItemCover,
+			transitionSearchCovers,
 			currentTrackIdRef,
 			trackMenuItems,
 		}),
-		[selection, playTrack, showItemCover, trackMenuItems],
+		[
+			selection,
+			playTrack,
+			showItemCover,
+			trackMenuItems,
+			transitionSearchCovers,
+		],
 	)
 
 	const renderItem = renderCustomItem ?? renderItemDefault

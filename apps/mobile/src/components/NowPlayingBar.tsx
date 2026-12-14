@@ -31,6 +31,7 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { scheduleOnRN } from 'react-native-worklets'
 
+import { useMiniPlayerTransition } from '@/features/player/components/main/PlayerTransition'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import useSmoothProgress from '@/hooks/player/useSmoothProgress'
 import useStablePlaybackIndicator from '@/hooks/player/useStablePlaybackIndicator'
@@ -140,6 +141,8 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 	const { isPlaying, isBuffering } = useStablePlaybackIndicator()
 	const currentTrack = useCurrentTrack()
 	const router = useRouter()
+	const { ref: openerRef, open } = useMiniPlayerTransition()
+	const openPlayer = () => open(() => router.navigate('/player'))
 	const insets = useSafeAreaInsets()
 	const { width: windowWidth } = useWindowDimensions()
 	const isVisible = currentTrack !== null
@@ -200,7 +203,7 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 	const navigateOnPlayerUpFling = useFlingGesture({
 		direction: Directions.UP,
 		onActivate: () => {
-			scheduleOnRN(router.navigate, '/player')
+			scheduleOnRN(openPlayer)
 		},
 	})
 
@@ -260,7 +263,7 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 	const outerTap = useTapGesture({
 		onDeactivate: (e) => {
 			if (!e.canceled) {
-				scheduleOnRN(router.navigate, '/player')
+				scheduleOnRN(openPlayer)
 			}
 		},
 	})
@@ -342,10 +345,11 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 							{/* 触摸由外层手势处理（点按、上滑打开播放器，左右滑切歌）；这一层只给
 							    遥控器 / 键盘一个可以聚焦、按确认键打开播放器的位置。 */}
 							<Pressable
+								ref={openerRef}
 								style={styles.nowPlayingBarOpener}
 								pointerEvents={Platform.isTV ? 'auto' : 'none'}
 								testID='now-playing-open-player'
-								onPress={() => router.navigate('/player')}
+								onPress={openPlayer}
 								accessibilityRole='button'
 								accessibilityLabel='打开播放器'
 							>

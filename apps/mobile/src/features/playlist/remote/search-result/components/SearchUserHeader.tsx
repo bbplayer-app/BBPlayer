@@ -1,5 +1,4 @@
 import Color from 'color'
-import { Image } from 'expo-image'
 import { useRouter } from 'expo-router'
 import { decode } from 'he'
 import { ScrollView, StyleSheet, View } from 'react-native'
@@ -7,6 +6,11 @@ import { Touchable } from 'react-native-gesture-handler'
 import { Text, useTheme } from 'react-native-paper'
 
 import ActivityIndicator from '@/components/common/ActivityIndicator'
+import {
+	PlaylistCover,
+	PlaylistTitle,
+	prepareCover,
+} from '@/features/playlist/PlaylistCover'
 import { useUserSearchResults } from '@/hooks/queries/bilibili/search'
 import useAppStore from '@/hooks/stores/useAppStore'
 import type { BilibiliSearchUser } from '@/types/apis/bilibili'
@@ -134,10 +138,17 @@ export function SearchUserHeader({ query }: SearchUserHeaderProps) {
 
 	const users: BilibiliSearchUser[] = data.result
 
-	const handleUserPress = (mid: number) => {
+	const handleUserPress = (user: BilibiliSearchUser, cover: string) => {
 		router.navigate({
 			pathname: '/playlist/remote/uploader/[mid]',
-			params: { mid: String(mid) },
+			params: {
+				mid: String(user.mid),
+				...prepareCover(`user-${user.mid}`, {
+					id: user.mid,
+					title: sanitizeHtmlString(user.uname),
+					cover,
+				}),
+			},
 		})
 	}
 
@@ -169,27 +180,34 @@ export function SearchUserHeader({ query }: SearchUserHeaderProps) {
 					<Touchable
 						testID='search-user-result'
 						androidRipple={{}}
-						onPress={() => handleUserPress(user.mid)}
+						onPress={() => handleUserPress(user, avatarUrl)}
 						style={styles.singleCardButton}
 					>
 						<View style={styles.singleRow}>
-							<Image
-								source={{ uri: avatarUrl }}
+							<View
 								style={[
 									styles.singleAvatar,
 									{ borderColor: colors.outlineVariant },
 								]}
-								contentFit='cover'
-								cachePolicy='disk'
-							/>
+							>
+								<PlaylistCover
+									tag={`user-${user.mid}`}
+									id={user.mid}
+									title={user.uname}
+									cover={avatarUrl}
+									size={57}
+									borderRadius={60}
+								/>
+							</View>
 							<View style={styles.singleMeta}>
-								<Text
+								<PlaylistTitle
+									tag={`user-${user.mid}`}
 									variant='titleMedium'
 									style={[styles.singleName, { color: colors.primary }]}
 									numberOfLines={1}
 								>
 									{sanitizeHtmlString(user.uname)}
-								</Text>
+								</PlaylistTitle>
 								<View style={styles.badgeRow}>
 									<View
 										style={[
@@ -289,22 +307,27 @@ export function SearchUserHeader({ query }: SearchUserHeaderProps) {
 							<Touchable
 								testID='search-user-result'
 								androidRipple={{}}
-								onPress={() => handleUserPress(user.mid)}
+								onPress={() => handleUserPress(user, avatarUrl)}
 								style={styles.cardButton}
 							>
-								<Image
-									source={{ uri: avatarUrl }}
-									style={styles.cardAvatar}
-									contentFit='cover'
-									cachePolicy='disk'
-								/>
-								<Text
+								<View style={styles.cardAvatar}>
+									<PlaylistCover
+										tag={`user-${user.mid}`}
+										id={user.mid}
+										title={user.uname}
+										cover={avatarUrl}
+										size={56}
+										borderRadius={60}
+									/>
+								</View>
+								<PlaylistTitle
+									tag={`user-${user.mid}`}
 									variant='labelMedium'
 									style={[styles.cardName, { color: colors.onSurface }]}
 									numberOfLines={1}
 								>
 									{sanitizeHtmlString(user.uname)}
-								</Text>
+								</PlaylistTitle>
 								<Text
 									variant='bodySmall'
 									style={[styles.cardSub, { color: colors.onSurfaceVariant }]}

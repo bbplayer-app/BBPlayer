@@ -377,7 +377,7 @@ function RootLayout() {
 							<Stack.Screen
 								name='player'
 								options={{
-									animation: 'slide_from_bottom',
+									animation: 'fade',
 									headerShown: false,
 								}}
 							/>

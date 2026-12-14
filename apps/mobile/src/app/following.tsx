@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import ActivityIndicator from '@/components/common/ActivityIndicator'
 import Button from '@/components/common/Button'
+import { withSharedTransition } from '@/components/navigation/withSharedTransition'
 import { FollowingGroupsSkeleton } from '@/features/following/components/FollowingGroupsSkeleton'
 import { FollowingListItem } from '@/features/following/components/FollowingListItem'
 import { FollowingListSkeleton } from '@/features/following/components/FollowingListSkeleton'
@@ -21,7 +22,9 @@ import useAppStore from '@/hooks/stores/useAppStore'
 import { useNowPlayingBar } from '@/hooks/ui/useNowPlayingBar'
 import { useDebouncedValue } from '@/hooks/utils/useDebouncedValue'
 
-export default function FollowingPage() {
+export default withSharedTransition(FollowingPage)
+
+function FollowingPage() {
 	const isListReady = useScreenTransitionReady()
 	useNowPlayingBar()
 	const router = useRouter()

@@ -16,10 +16,12 @@ import {
 } from 'react-native'
 import PagerView from 'react-native-pager-view'
 import { useTheme } from 'react-native-paper'
-import {
+import Animated, {
 	cancelAnimation,
 	createAnimatedComponent,
 	Easing,
+	useAnimatedReaction,
+	useAnimatedStyle,
 	useDerivedValue,
 	useEvent,
 	useHandler,
@@ -41,6 +43,10 @@ import {
 } from '@/features/player/components/main/PlayerCommentsPane'
 import { PlayerHeader } from '@/features/player/components/main/PlayerHeader'
 import PlayerMainTab from '@/features/player/components/main/PlayerMainTab'
+import {
+	useClosePlayerTransition,
+	usePlayerTransition,
+} from '@/features/player/components/main/PlayerTransition'
 import { PlayerFunctionalMenu } from '@/features/player/components/menu/PlayerFunctionalMenu'
 import { FluidBackground } from '@/features/player/components/visuals/FluidBackground'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
@@ -127,6 +133,8 @@ export default function PlayerPage() {
 	const pagerRef = useRef<PagerView>(null)
 	const currentTrack = useCurrentTrack()
 	const trackKey = currentTrack?.uniqueKey
+	const closeTransition = useClosePlayerTransition()
+	const { lyrics, enabled } = usePlayerTransition()
 
 	const chaptersSheetMounted = usePlayerChaptersSheetStore(
 		(state) => state.isMounted,
@@ -212,6 +220,7 @@ export default function PlayerPage() {
 		setIsPreventingBack(false)
 
 		if (router.canGoBack()) {
+			closeTransition()
 			router.back()
 		}
 	}
@@ -279,6 +288,22 @@ export default function PlayerPage() {
 	}, [isTwoPane, scrollX])
 
 	const [menuVisible, setMenuVisible] = useState(false)
+
+	useAnimatedReaction(
+		() =>
+			enabled && isFocused && !isTwoPane && !menuVisible ? scrollX.get() : 0,
+		(value) => {
+			lyrics.set(Math.min(1, Math.max(0, value)))
+		},
+	)
+
+	useEffect(() => () => lyrics.set(0), [lyrics])
+
+	const readerStyle = useAnimatedStyle(() => ({
+		opacity: enabled
+			? Math.min(1, Math.max(0, (scrollX.get() - 0.66) / 0.34))
+			: 1,
+	}))
 
 	const jumpTo = (key: string) => {
 		if (isTwoPane) return
@@ -557,12 +582,12 @@ export default function PlayerPage() {
 										>
 											{main}
 										</View>
-										<View
+										<Animated.View
 											key='lyrics'
-											style={styles.tabView}
+											style={[styles.tabView, readerStyle]}
 										>
 											{reader}
-										</View>
+										</Animated.View>
 									</AnimatedPagerView>
 								)
 							}}

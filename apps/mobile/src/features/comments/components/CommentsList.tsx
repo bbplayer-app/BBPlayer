@@ -2,13 +2,16 @@ import { LegendList } from '@legendapp/list/react-native'
 import { useMemo } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Divider, Text, useTheme } from 'react-native-paper'
+import Animated, { SharedTransition } from 'react-native-reanimated'
 
 import ActivityIndicator from '@/components/common/ActivityIndicator'
 import Button from '@/components/common/Button'
 import {
+	commentQueryKeys,
 	useComments,
 	useReplyComments,
 } from '@/hooks/queries/bilibili/comments'
+import { queryClient } from '@/lib/config/queryClient'
 import type { BilibiliCommentItem } from '@/types/apis/bilibili'
 import type { ListRenderItemInfoWithExtraData } from '@/types/legendlist'
 
@@ -19,14 +22,43 @@ interface CommentActions {
 	onReplyPress?: (item: BilibiliCommentItem) => void
 }
 
+const commentTransition = SharedTransition.duration(320).fadeContent()
+
+function SharedComment({
+	item,
+	bvid,
+	onReplyPress,
+}: CommentActions & { item: BilibiliCommentItem }) {
+	return (
+		<Animated.View
+			sharedTransitionTag={`comment-${bvid}-${item.rpid}`}
+			sharedTransitionStyle={commentTransition}
+		>
+			<CommentItem
+				item={item}
+				bvid={bvid}
+				onReplyPress={onReplyPress}
+			/>
+		</Animated.View>
+	)
+}
+
 const renderComment = ({
 	item,
 	extraData,
 }: ListRenderItemInfoWithExtraData<BilibiliCommentItem, CommentActions>) => {
 	if (!extraData) throw new Error('Extradata 不存在')
 
+	if (!extraData.onReplyPress)
+		return (
+			<CommentItem
+				item={item}
+				bvid={extraData.bvid}
+			/>
+		)
+
 	return (
-		<CommentItem
+		<SharedComment
 			item={item}
 			bvid={extraData.bvid}
 			onReplyPress={extraData.onReplyPress}
@@ -71,7 +103,7 @@ function CommentListContent({
 		[data],
 	)
 
-	if (isLoading)
+	if (isLoading && !rootComment)
 		return (
 			<View style={styles.center}>
 				<ActivityIndicator size='large' />
@@ -104,7 +136,7 @@ function CommentListContent({
 							borderBottomColor: colors.outlineVariant,
 						}}
 					>
-						<CommentItem
+						<SharedComment
 							item={rootComment}
 							bvid={bvid}
 						/>
@@ -124,7 +156,11 @@ function CommentListContent({
 				) : null
 			}
 			ListEmptyComponent={
-				<Text style={styles.empty}>{replies ? '暂无回复' : '暂无评论'}</Text>
+				isLoading ? (
+					<ActivityIndicator style={styles.footer} />
+				) : (
+					<Text style={styles.empty}>{replies ? '暂无回复' : '暂无评论'}</Text>
+				)
 			}
 			refreshing={isRefetching && !isFetchingNextPage}
 			onRefresh={() => void refetch()}
@@ -153,11 +189,21 @@ export function CommentRepliesList({
 }) {
 	const query = useReplyComments(bvid, rpid)
 
+	const cached = queryClient.getQueryData<
+		ReturnType<typeof useComments>['data']
+	>(commentQueryKeys.results(bvid, 3))
+
+	const root =
+		query.data?.pages[0]?.root ??
+		cached?.pages
+			.flatMap((page) => page.replies ?? [])
+			.find((item) => item.rpid === rpid)
+
 	return (
 		<CommentListContent
 			bvid={bvid}
 			query={query}
-			rootComment={query.data?.pages[0]?.root}
+			rootComment={root}
 			replies
 		/>
 	)

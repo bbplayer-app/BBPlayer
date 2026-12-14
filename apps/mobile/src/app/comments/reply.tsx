@@ -2,9 +2,12 @@ import { useLocalSearchParams, useRouter } from 'expo-router'
 import { StyleSheet, View } from 'react-native'
 import { Appbar, Text, useTheme } from 'react-native-paper'
 
+import { withSharedTransition } from '@/components/navigation/withSharedTransition'
 import { CommentRepliesList } from '@/features/comments/components/CommentsList'
 
-export default function ReplyCommentsPage() {
+export default withSharedTransition(ReplyCommentsPage)
+
+function ReplyCommentsPage() {
 	const { bvid, rpid } = useLocalSearchParams<{ bvid: string; rpid: string }>()
 	const { colors } = useTheme()
 	const router = useRouter()

@@ -4,14 +4,19 @@ import { StyleSheet, View } from 'react-native'
 import { Touchable } from 'react-native-gesture-handler'
 import { Divider, Icon, Text, useTheme } from 'react-native-paper'
 
-import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
+import {
+	PlaylistCover,
+	PlaylistTitle,
+	prepareCover,
+} from '@/features/playlist/PlaylistCover'
 import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
 import type { BilibiliPlaylist } from '@/types/apis/bilibili'
 
 const FavoriteFolderListItem = memo(({ item }: { item: BilibiliPlaylist }) => {
 	const { isGrid, coverSize } = useLibraryGrid()
 	const router = useRouter()
+	const tag = `favorite-${item.id}`
 	const { colors } = useTheme()
 
 	return (
@@ -21,7 +26,10 @@ const FavoriteFolderListItem = memo(({ item }: { item: BilibiliPlaylist }) => {
 				onPress={() => {
 					router.navigate({
 						pathname: '/playlist/remote/favorite/[id]',
-						params: { id: String(item.id) },
+						params: {
+							id: String(item.id),
+							...prepareCover(tag, { id: item.id, title: item.title }),
+						},
 					})
 				}}
 				style={[
@@ -46,7 +54,8 @@ const FavoriteFolderListItem = memo(({ item }: { item: BilibiliPlaylist }) => {
 							},
 						]}
 					>
-						<CoverWithPlaceHolder
+						<PlaylistCover
+							tag={tag}
 							id={item.id}
 							cover={undefined}
 							title={item.title}
@@ -58,12 +67,13 @@ const FavoriteFolderListItem = memo(({ item }: { item: BilibiliPlaylist }) => {
 								isGrid && { marginLeft: 0, width: '100%' },
 							]}
 						>
-							<Text
+							<PlaylistTitle
+								tag={tag}
 								variant='titleMedium'
 								numberOfLines={isGrid ? 2 : 1}
 							>
 								{item.title}
-							</Text>
+							</PlaylistTitle>
 							<Text variant='bodySmall'>{item.media_count}&thinsp;首歌曲</Text>
 						</View>
 						{!isGrid && (

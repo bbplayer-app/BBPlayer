@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { RefreshControl, StyleSheet, View } from 'react-native'
 import { Appbar, Text, useTheme } from 'react-native-paper'
 
+import { withSharedTransition } from '@/components/navigation/withSharedTransition'
 import { PlaylistError } from '@/features/playlist/remote/components/PlaylistError'
 import { TrackList } from '@/features/playlist/remote/components/RemoteTrackList'
 import { useTrackSelection } from '@/features/playlist/remote/hooks/useTrackSelection'
@@ -52,7 +53,9 @@ const mapApiItemToTrack = (
 	}
 }
 
-export default function SearchResultsPage() {
+export default withSharedTransition(SearchResultsPage)
+
+function SearchResultsPage() {
 	const isListReady = useScreenTransitionReady()
 	const { colors } = useTheme()
 	const { query } = useLocalSearchParams<{ query: string }>()
@@ -180,6 +183,7 @@ export default function SearchResultsPage() {
 					onSubmit={handleSearchSubmit}
 				/>
 				<TrackList
+					transitionSearchCovers
 					listRef={listRef}
 					style={styles.trackList}
 					tracks={tracks}
