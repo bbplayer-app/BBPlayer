@@ -1,10 +1,13 @@
-import { Image } from 'expo-image'
 import { useRouter } from 'expo-router'
-import { StyleSheet } from 'react-native'
+import { StyleSheet, View } from 'react-native'
 import { List } from 'react-native-paper'
 
+import {
+	PlaylistCover,
+	PlaylistTitle,
+	prepareCover,
+} from '@/features/playlist/PlaylistCover'
 import type { BilibiliFollowingProfile } from '@/types/apis/bilibili'
-import { resolveBilibiliImageUrl } from '@/utils/imageUrl'
 
 export function FollowingListItem({
 	user,
@@ -12,21 +15,35 @@ export function FollowingListItem({
 	user: BilibiliFollowingProfile
 }) {
 	const router = useRouter()
+	const tag = `following-${user.mid}`
 
 	return (
 		<List.Item
 			testID='following-user'
-			title={user.uname}
+			title={() => (
+				<PlaylistTitle
+					tag={tag}
+					variant='bodyLarge'
+					numberOfLines={1}
+				>
+					{user.uname}
+				</PlaylistTitle>
+			)}
 			titleNumberOfLines={1}
 			description={user.sign || '查看投稿'}
 			descriptionNumberOfLines={1}
 			style={styles.row}
 			left={() => (
-				<Image
-					source={resolveBilibiliImageUrl(user.face)}
-					recyclingKey={String(user.mid)}
-					style={styles.avatar}
-				/>
+				<View style={styles.avatar}>
+					<PlaylistCover
+						tag={tag}
+						id={user.mid}
+						title={user.uname}
+						cover={user.face}
+						size={48}
+						borderRadius={60}
+					/>
+				</View>
 			)}
 			right={(props) => (
 				<List.Icon
@@ -37,7 +54,14 @@ export function FollowingListItem({
 			onPress={() =>
 				router.navigate({
 					pathname: '/playlist/remote/uploader/[mid]',
-					params: { mid: user.mid.toString() },
+					params: {
+						mid: user.mid.toString(),
+						...prepareCover(tag, {
+							id: user.mid,
+							title: user.uname,
+							cover: user.face,
+						}),
+					},
 				})
 			}
 		/>

@@ -4,10 +4,10 @@ import { StyleSheet, useColorScheme, View } from 'react-native'
 import { Touchable } from 'react-native-gesture-handler'
 import { Icon, Surface, Text, useTheme } from 'react-native-paper'
 
-import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import { MenuView } from '@/components/common/FunctionalMenu'
 import UniversalCheckbox from '@/components/common/UniversalCheckbox'
 import { VariantPlainText } from '@/components/common/VariantPlainText'
+import { PlaylistCover } from '@/features/playlist/PlaylistCover'
 import useIsCurrentTrack from '@/hooks/player/useIsCurrentTrack'
 import { useMenuActions } from '@/hooks/ui/useMenuActions'
 import {
@@ -40,6 +40,7 @@ export interface TrackNecessaryData {
 }
 
 interface TrackListItemProps {
+	coverTag?: string
 	index: number
 	onTrackPress: () => void
 	menuItems: TrackMenuItem[]
@@ -91,6 +92,7 @@ export const TrackListItem = memo(function TrackListItem({
 	onTrackPress,
 	menuItems,
 	showCoverImage = true,
+	coverTag,
 	data,
 	disabled = false,
 	toggleSelected,
@@ -172,7 +174,8 @@ export const TrackListItem = memo(function TrackListItem({
 
 					{/* Cover Image */}
 					{showCoverImage ? (
-						<CoverWithPlaceHolder
+						<PlaylistCover
+							tag={coverTag}
 							id={data.id}
 							cover={data.cover}
 							title={data.title}

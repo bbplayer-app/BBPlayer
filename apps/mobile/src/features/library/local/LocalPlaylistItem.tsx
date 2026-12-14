@@ -4,8 +4,12 @@ import { StyleSheet, View } from 'react-native'
 import { Touchable } from 'react-native-gesture-handler'
 import { Divider, Icon, Text, useTheme } from 'react-native-paper'
 
-import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
+import {
+	PlaylistCover,
+	PlaylistTitle,
+	prepareCover,
+} from '@/features/playlist/PlaylistCover'
 import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
 import type { Playlist } from '@/types/core/media'
 
@@ -15,6 +19,7 @@ const LocalPlaylistItem = memo(
 		const router = useRouter()
 		const { colors } = useTheme()
 		const isShared = !!item.shareId
+		const tag = `local-${item.id}`
 		const isRemote = item.type !== 'local' && item.type !== 'dynamic'
 
 		return (
@@ -35,7 +40,14 @@ const LocalPlaylistItem = memo(
 							pathname: item.isToView
 								? '/playlist/remote/toview'
 								: '/playlist/local/[id]',
-							params: { id: String(item.id) },
+							params: {
+								id: String(item.id),
+								...prepareCover(tag, {
+									id: item.id,
+									title: item.title,
+									cover: item.coverUrl,
+								}),
+							},
 						})
 					}}
 					testID={`local-playlist-${item.id}`}
@@ -51,7 +63,8 @@ const LocalPlaylistItem = memo(
 								},
 							]}
 						>
-							<CoverWithPlaceHolder
+							<PlaylistCover
+								tag={tag}
 								id={item.id}
 								cover={item.coverUrl}
 								title={item.title}
@@ -63,12 +76,13 @@ const LocalPlaylistItem = memo(
 									isGrid && { marginLeft: 0, width: '100%' },
 								]}
 							>
-								<Text
+								<PlaylistTitle
+									tag={tag}
 									variant='titleMedium'
 									numberOfLines={isGrid ? 2 : undefined}
 								>
 									{item.title}
-								</Text>
+								</PlaylistTitle>
 								<View style={styles.subtitleContainer}>
 									<Text
 										variant='bodySmall'

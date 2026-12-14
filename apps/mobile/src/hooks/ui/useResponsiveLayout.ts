@@ -87,6 +87,7 @@ export function useResponsiveLayout() {
 		height,
 		fontScale: window.fontScale,
 		isCompact: isCompactSize({ width, height }),
+		isShortLandscape: width > height && height < BREAKPOINTS.compactHeight,
 		isTablet: width >= BREAKPOINTS.medium,
 		isExpanded: width >= BREAKPOINTS.expanded,
 		isTwoPane:

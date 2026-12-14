@@ -27,6 +27,7 @@ import { MenuView } from '@/components/common/FunctionalMenu'
 import IconButton from '@/components/common/IconButton'
 import PlaylistDetailLayout from '@/components/layout/PlaylistDetailLayout'
 import { alert } from '@/components/modals/AlertModal'
+import { withSharedTransition } from '@/components/navigation/withSharedTransition'
 import { PlaylistHeader } from '@/features/playlist/local/components/LocalPlaylistHeader'
 import { TrackListItem } from '@/features/playlist/local/components/LocalPlaylistItem'
 import { LocalTrackList } from '@/features/playlist/local/components/LocalTrackList'
@@ -195,7 +196,9 @@ const deletePlaylistDialogPrompt = (
 	return <Text>确定要删除此播放列表吗？</Text>
 }
 
-export default function LocalPlaylistPage() {
+export default withSharedTransition(LocalPlaylistPage)
+
+function LocalPlaylistPage() {
 	const isListReady = useScreenTransitionReady()
 	const { id } = useLocalSearchParams<{ id: string }>()
 	const router = useRouter()

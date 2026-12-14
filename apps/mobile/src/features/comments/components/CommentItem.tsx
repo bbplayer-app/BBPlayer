@@ -263,7 +263,7 @@ export function CommentItem({ item, onReplyPress, bvid }: CommentItemProps) {
 							</Text>
 						</TouchableOpacity>
 
-						{item.rcount > 0 && (
+						{onReplyPress && item.rcount > 0 && (
 							<TouchableOpacity
 								testID='comment-reply'
 								style={styles.actionButton}
@@ -282,7 +282,7 @@ export function CommentItem({ item, onReplyPress, bvid }: CommentItemProps) {
 						)}
 					</View>
 
-					{item.replies && item.replies.length > 0 && (
+					{onReplyPress && item.replies && item.replies.length > 0 && (
 						<TouchableOpacity
 							testID='comment-view-replies'
 							onPress={() => onReplyPress?.(item)}

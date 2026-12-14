@@ -13,16 +13,18 @@ import {
 } from 'react-native-paper'
 
 import Button from '@/components/common/Button'
-import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import ExpandableText from '@/components/common/ExpandableText'
 import IconButton from '@/components/common/IconButton'
 import { usePlaylistSidebar } from '@/components/layout/PlaylistDetailLayout'
 import { alert } from '@/components/modals/AlertModal'
+import {
+	PlaylistHeaderCover,
+	PlaylistHeaderTitle,
+} from '@/features/playlist/PlaylistCover'
 import { ResumeCard } from '@/features/playlist/resume/ResumeCard'
 import type { ResumeCardInfo } from '@/features/playlist/resume/useMultiPageResume'
 import type { SharedPlaylistMember } from '@/hooks/queries/sharedPlaylistMembers'
 import { useModalStore } from '@/hooks/stores/useModalStore'
-import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
 import { playlistService } from '@/lib/services/playlistService'
 import type { Playlist } from '@/types/core/media'
 import { toastAndLogError } from '@/utils/error-handling'
@@ -119,8 +121,6 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 	const showResumeCard = !!resumeCard && !!onClickResume
 	const [showFullTitle, setShowFullTitle] = useState(false)
 	const router = useRouter()
-	const { isCompact } = useResponsiveLayout()
-	const coverSize = sidebar ? 220 : isCompact ? 88 : 120
 	const { colors } = useTheme()
 
 	const { isLocal, authorName, authorClickable, countText, syncLine } = useMemo(
@@ -190,11 +190,10 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 					sidebar && styles.sidebarHeaderContainer,
 				]}
 			>
-				<CoverWithPlaceHolder
+				<PlaylistHeaderCover
 					id={playlist.id}
 					cover={coverRef ?? playlist.coverUrl}
 					title={playlist.title}
-					size={coverSize}
 				/>
 
 				<View
@@ -215,13 +214,13 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 							}
 						}}
 					>
-						<Text
+						<PlaylistHeaderTitle
 							variant='titleLarge'
 							style={[styles.title, sidebar && styles.centeredText]}
 							numberOfLines={showFullTitle ? undefined : 2}
 						>
 							{playlist.title}
-						</Text>
+						</PlaylistHeaderTitle>
 					</TouchableRipple>
 
 					<Text

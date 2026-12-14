@@ -8,6 +8,7 @@ import { Appbar, useTheme } from 'react-native-paper'
 import { MenuView } from '@/components/common/FunctionalMenu'
 import PlaylistDetailLayout from '@/components/layout/PlaylistDetailLayout'
 import { alert } from '@/components/modals/AlertModal'
+import { withSharedTransition } from '@/components/navigation/withSharedTransition'
 import { PlaylistError } from '@/features/playlist/remote/components/PlaylistError'
 import { PlaylistHeader } from '@/features/playlist/remote/components/PlaylistHeader'
 import { TrackList } from '@/features/playlist/remote/components/RemoteTrackList'
@@ -71,7 +72,9 @@ const mapApiItemToTrack = (
 	}
 }
 
-export default function ToViewPage() {
+export default withSharedTransition(ToViewPage)
+
+function ToViewPage() {
 	const isListReady = useScreenTransitionReady()
 	const router = useRouter()
 	const [refreshing, setRefreshing] = useState(false)

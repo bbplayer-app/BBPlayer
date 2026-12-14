@@ -4,14 +4,19 @@ import { StyleSheet, View } from 'react-native'
 import { Touchable } from 'react-native-gesture-handler'
 import { Divider, Icon, Text, useTheme } from 'react-native-paper'
 
-import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
+import {
+	PlaylistCover,
+	PlaylistTitle,
+	prepareCover,
+} from '@/features/playlist/PlaylistCover'
 import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
 import type { BilibiliCollection } from '@/types/apis/bilibili'
 
 const CollectionListItem = memo(({ item }: { item: BilibiliCollection }) => {
 	const { isGrid, coverSize } = useLibraryGrid()
 	const router = useRouter()
+	const tag = `collection-${item.attr}-${item.id}`
 	const { colors } = useTheme()
 
 	return (
@@ -21,17 +26,20 @@ const CollectionListItem = memo(({ item }: { item: BilibiliCollection }) => {
 				androidRipple={{}}
 				disabled={item.state === 1}
 				onPress={() => {
-					if (item.attr === 0) {
-						router.navigate({
-							pathname: '/playlist/remote/collection/[id]',
-							params: { id: String(item.id) },
-						})
-					} else {
-						router.navigate({
-							pathname: '/playlist/remote/favorite/[id]',
-							params: { id: String(item.id) },
-						})
-					}
+					router.navigate({
+						pathname:
+							item.attr === 0
+								? '/playlist/remote/collection/[id]'
+								: '/playlist/remote/favorite/[id]',
+						params: {
+							id: String(item.id),
+							...prepareCover(tag, {
+								id: item.id,
+								title: item.title,
+								cover: item.cover,
+							}),
+						},
+					})
 				}}
 				style={[
 					styles.rectButton,
@@ -54,7 +62,8 @@ const CollectionListItem = memo(({ item }: { item: BilibiliCollection }) => {
 							},
 						]}
 					>
-						<CoverWithPlaceHolder
+						<PlaylistCover
+							tag={tag}
 							id={item.id}
 							cover={item.cover}
 							title={item.title}
@@ -66,13 +75,14 @@ const CollectionListItem = memo(({ item }: { item: BilibiliCollection }) => {
 								isGrid && { marginLeft: 0, width: '100%' },
 							]}
 						>
-							<Text
+							<PlaylistTitle
+								tag={tag}
 								variant='titleMedium'
 								numberOfLines={isGrid ? 2 : undefined}
 								style={styles.title}
 							>
 								{item.title}
-							</Text>
+							</PlaylistTitle>
 							<Text variant='bodySmall'>
 								{item.state === 0 ? item.upper.name : '已失效'}
 								{'\u2009'}•{''}

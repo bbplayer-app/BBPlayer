@@ -21,7 +21,11 @@ import { PlayerControls } from '@/features/player/components/controls/PlayerCont
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
 import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStore'
-import { isCompactSize, MAX_WIDTH } from '@/hooks/ui/useResponsiveLayout'
+import {
+	isCompactSize,
+	MAX_WIDTH,
+	useResponsiveLayout,
+} from '@/hooks/ui/useResponsiveLayout'
 import * as Haptics from '@/utils/haptics'
 import { storage } from '@/utils/mmkv'
 
@@ -104,6 +108,8 @@ const PlayerMainTab = memo(function PlayerMainTab({
 	)
 
 	const [size, setSize] = useState({ width: 0, height: 0 })
+	const { isShortLandscape } = useResponsiveLayout()
+	const horizontal = !embedded && isShortLandscape
 
 	// 按播放区域自身的尺寸判断，双栏时左栏比整个页面窄。
 	const compact = isCompactSize({
@@ -116,7 +122,12 @@ const PlayerMainTab = memo(function PlayerMainTab({
 	return (
 		<Show if={playbackContextStore$.ready}>
 			<Animated.View
-				style={[styles.container, subtitlesHint.animatedStyle]}
+				style={[
+					styles.container,
+					horizontal && styles.horizontal,
+					horizontal && { paddingBottom: insets.bottom + 8 },
+					subtitlesHint.animatedStyle,
+				]}
 				onLayout={({ nativeEvent }) => setSize(nativeEvent.layout)}
 			>
 				<TrackInfo
@@ -143,8 +154,11 @@ const PlayerMainTab = memo(function PlayerMainTab({
 
 				<View
 					style={[
-						{ paddingBottom: insets.bottom + (compact ? 8 : 20) },
+						!horizontal && {
+							paddingBottom: insets.bottom + (compact ? 8 : 20),
+						},
 						styles.controlsContainer,
+						horizontal && styles.horizontalControls,
 					]}
 				>
 					{subtitlesHint.visible && (
@@ -192,6 +206,14 @@ const styles = StyleSheet.create({
 		width: '100%',
 		maxWidth: MAX_WIDTH.player,
 		alignSelf: 'center',
+	},
+	horizontal: {
+		flexDirection: 'row',
+		maxWidth: MAX_WIDTH.content,
+	},
+	horizontalControls: {
+		width: '54%',
+		justifyContent: 'center',
 	},
 	controlsContainer: {
 		flexShrink: 0,

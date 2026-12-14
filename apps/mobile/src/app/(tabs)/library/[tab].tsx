@@ -8,6 +8,7 @@ import { SceneMap, TabBar, TabView } from 'react-native-tab-view'
 
 import NativeTabPage from '@/components/NativeTabPage'
 import SkinAppbarBackground from '@/components/navigation/SkinAppbarBackground'
+import { withSharedTransition } from '@/components/navigation/withSharedTransition'
 import CollectionListComponent from '@/features/library/collection/CollectionList'
 import FavoriteFolderListComponent from '@/features/library/favorite/FavoriteFolderList'
 import LocalPlaylistListComponent from '@/features/library/local/LocalPlaylistList'
@@ -42,7 +43,13 @@ function LibraryContent() {
 	const [index, setIndex] = useState(Tabs.Local)
 	const [_, startTransition] = useTransition()
 	const insets = useSafeAreaInsets()
-	const { width, fontScale } = useResponsiveLayout()
+
+	const {
+		width,
+		fontScale,
+		isShortLandscape: horizontal,
+	} = useResponsiveLayout()
+
 	const tabWidth = Math.max(width / routes.length, 80 * fontScale)
 	const colors = useTheme().colors
 	const headerForegroundColor = useSkinForegroundColor()
@@ -66,7 +73,7 @@ function LibraryContent() {
 
 	return (
 		<View style={[styles.container, { backgroundColor: colors.background }]}>
-			<SkinAppbarBackground height={insets.top + 100} />
+			{!horizontal && <SkinAppbarBackground height={insets.top + 100} />}
 			<View
 				style={{
 					paddingBottom: 0,
@@ -74,14 +81,16 @@ function LibraryContent() {
 					paddingTop: insets.top + 8,
 				}}
 			>
-				<View style={[styles.header]}>
-					<Text
-						variant='headlineSmall'
-						style={[styles.title, { color: headerForegroundColor }]}
-					>
-						音乐库
-					</Text>
-				</View>
+				{!horizontal && (
+					<View style={styles.header}>
+						<Text
+							variant='headlineSmall'
+							style={[styles.title, { color: headerForegroundColor }]}
+						>
+							音乐库
+						</Text>
+					</View>
+				)}
 				<View style={styles.banner}>
 					<YearInReviewBanner screen='library' />
 				</View>
@@ -97,8 +106,7 @@ function LibraryContent() {
 							tabStyle={{ width: tabWidth, paddingHorizontal: 4 }}
 							style={{
 								backgroundColor: 'transparent',
-								marginBottom: 8,
-								marginTop: 8,
+								marginVertical: horizontal ? 0 : 8,
 							}}
 							indicatorStyle={{ backgroundColor: colors.onSecondaryContainer }}
 							activeColor={colors.onSecondaryContainer}
@@ -189,7 +197,9 @@ const styles = StyleSheet.create({
 	},
 })
 
-export default function Library() {
+export default withSharedTransition(Library)
+
+function Library() {
 	return (
 		<NativeTabPage name='(tabs)/library/[tab]'>
 			<LibraryContent />

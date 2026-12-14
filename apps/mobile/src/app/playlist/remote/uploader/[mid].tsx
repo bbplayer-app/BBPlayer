@@ -12,6 +12,7 @@ import Animated, {
 
 import Button from '@/components/common/Button'
 import PlaylistDetailLayout from '@/components/layout/PlaylistDetailLayout'
+import { withSharedTransition } from '@/components/navigation/withSharedTransition'
 import { PlaylistError } from '@/features/playlist/remote/components/PlaylistError'
 import { PlaylistHeader } from '@/features/playlist/remote/components/PlaylistHeader'
 import { TrackList } from '@/features/playlist/remote/components/RemoteTrackList'
@@ -75,7 +76,9 @@ const mapApiItemToTrack = (
 	}
 }
 
-export default function UploaderPage() {
+export default withSharedTransition(UploaderPage)
+
+function UploaderPage() {
 	const isListReady = useScreenTransitionReady()
 	const { mid } = useLocalSearchParams<{ mid: string }>()
 	const theme = useTheme()

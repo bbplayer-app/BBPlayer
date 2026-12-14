@@ -7,12 +7,14 @@ import { Divider, Text, TouchableRipple } from 'react-native-paper'
 import type { IconSource } from 'react-native-paper/lib/typescript/components/Icon'
 
 import Button from '@/components/common/Button'
-import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import ExpandableText from '@/components/common/ExpandableText'
 import { usePlaylistSidebar } from '@/components/layout/PlaylistDetailLayout'
+import {
+	PlaylistHeaderCover,
+	PlaylistHeaderTitle,
+} from '@/features/playlist/PlaylistCover'
 import { ResumeCard } from '@/features/playlist/resume/ResumeCard'
 import type { ResumeCardInfo } from '@/features/playlist/resume/useMultiPageResume'
-import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
 import toast from '@/utils/toast'
 
 interface PlaylistHeaderProps {
@@ -59,11 +61,9 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 	...props
 }: PlaylistHeaderProps) {
 	const router = useRouter()
-	const { isCompact } = useResponsiveLayout()
 	const sidebar = usePlaylistSidebar()
 	const { resumeCard, onClickResume } = props
 	const showResumeCard = !!resumeCard && !!onClickResume
-	const coverSize = sidebar ? 220 : isCompact ? 88 : 120
 	const [showFullTitle, setShowFullTitle] = useState(false)
 
 	if (!title) return null
@@ -77,11 +77,10 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 					sidebar && styles.sidebarHeaderContainer,
 				]}
 			>
-				<CoverWithPlaceHolder
+				<PlaylistHeaderCover
 					id={id}
 					cover={cover}
 					title={title}
-					size={coverSize}
 				/>
 				<View
 					style={[
@@ -101,13 +100,13 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 							}
 						}}
 					>
-						<Text
+						<PlaylistHeaderTitle
 							variant='titleLarge'
 							style={[styles.title, sidebar && styles.centeredText]}
 							numberOfLines={showFullTitle ? undefined : 2}
 						>
 							{title}
-						</Text>
+						</PlaylistHeaderTitle>
 					</TouchableRipple>
 					<Text
 						variant='bodyMedium'

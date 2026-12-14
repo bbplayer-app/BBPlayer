@@ -2,6 +2,7 @@ import { Icon } from '@expo/ui'
 import { useRouter } from 'expo-router'
 import { useCallback } from 'react'
 
+import { prepareCover } from '@/features/playlist/PlaylistCover'
 import { MULTIPAGE_VIDEO_KEYWORDS } from '@/features/playlist/remote/search-result/constants'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import { syncFacade } from '@/lib/facades/syncBilibiliPlaylist'
@@ -31,6 +32,17 @@ const ARTIST_ICON = Icon.select({
 	android: import('@expo/material-symbols/person.xml'),
 })
 
+function videoParams(track: BilibiliTrack) {
+	return {
+		bvid: track.bilibiliMetadata.bvid,
+		...prepareCover(`search-${track.uniqueKey}`, {
+			id: track.id,
+			title: track.title,
+			cover: track.coverUrl,
+		}),
+	}
+}
+
 export function useSearchInteractions() {
 	const router = useRouter()
 	const openModal = useModalStore((state) => state.open)
@@ -44,7 +56,7 @@ export function useSearchInteractions() {
 			) {
 				router.navigate({
 					pathname: '/playlist/remote/multipage/[bvid]',
-					params: { bvid: track.bilibiliMetadata.bvid },
+					params: videoParams(track),
 				})
 
 				return
@@ -95,7 +107,7 @@ export function useSearchInteractions() {
 				onPress: () => {
 					router.navigate({
 						pathname: '/playlist/remote/multipage/[bvid]',
-						params: { bvid: item.bilibiliMetadata.bvid },
+						params: videoParams(item),
 					})
 				},
 			},

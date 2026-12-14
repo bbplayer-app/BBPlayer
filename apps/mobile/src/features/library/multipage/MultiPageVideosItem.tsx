@@ -4,8 +4,12 @@ import { StyleSheet, View } from 'react-native'
 import { Touchable } from 'react-native-gesture-handler'
 import { Divider, Icon, Text, useTheme } from 'react-native-paper'
 
-import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
+import {
+	PlaylistCover,
+	PlaylistTitle,
+	prepareCover,
+} from '@/features/playlist/PlaylistCover'
 import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
 import type { BilibiliFavoriteListContent } from '@/types/apis/bilibili'
 import { formatDurationToHHMMSS } from '@/utils/time'
@@ -14,6 +18,7 @@ const MultiPageVideosItem = memo(
 	({ item }: { item: BilibiliFavoriteListContent }) => {
 		const { isGrid, coverSize } = useLibraryGrid()
 		const router = useRouter()
+		const tag = `multipage-${item.bvid}`
 		const { colors } = useTheme()
 
 		return (
@@ -25,7 +30,14 @@ const MultiPageVideosItem = memo(
 						onPress={() => {
 							router.navigate({
 								pathname: '/playlist/remote/multipage/[bvid]',
-								params: { bvid: item.bvid },
+								params: {
+									bvid: item.bvid,
+									...prepareCover(tag, {
+										id: item.bvid,
+										title: item.title,
+										cover: item.cover,
+									}),
+								},
 							})
 						}}
 						style={[
@@ -48,7 +60,8 @@ const MultiPageVideosItem = memo(
 								},
 							]}
 						>
-							<CoverWithPlaceHolder
+							<PlaylistCover
+								tag={tag}
 								id={item.bvid}
 								cover={item.cover}
 								title={item.title}
@@ -60,13 +73,14 @@ const MultiPageVideosItem = memo(
 									isGrid && { marginLeft: 0, width: '100%' },
 								]}
 							>
-								<Text
+								<PlaylistTitle
+									tag={tag}
 									variant='titleMedium'
 									numberOfLines={isGrid ? 2 : undefined}
 									style={styles.title}
 								>
 									{item.title}
-								</Text>
+								</PlaylistTitle>
 								<Text variant='bodySmall'>
 									{item.upper.name}
 									{'\u2009'}•{''}
