@@ -95,6 +95,10 @@ export default function LyricsSettingsPage() {
 		(state) => state.settings.enableAppleStyleLyrics,
 	)
 
+	const autoHideLyricsControls = useAppStore(
+		(state) => state.settings.autoHideLyricsControls,
+	)
+
 	const setSettings = useAppStore((state) => state.setSettings)
 
 	const isStatusBarLyricsProviderActive =
@@ -289,6 +293,28 @@ export default function LyricsSettingsPage() {
 						onValueChange={() =>
 							setSettings({
 								enableOldSchoolStyleLyric: !enableOldSchoolStyleLyric,
+							})
+						}
+					/>
+				</View>
+				<View style={styles.settingRow}>
+					<View style={{ flex: 1, marginRight: 16 }}>
+						<Text>沉浸式歌词</Text>
+						<Text
+							style={{
+								fontSize: 12,
+								opacity: 0.55,
+								marginTop: 4,
+							}}
+						>
+							歌词页一段时间不操作后进入全屏，隐藏播放控件、标题栏和系统状态栏，触摸屏幕即可恢复
+						</Text>
+					</View>
+					<UniversalSwitch
+						value={autoHideLyricsControls}
+						onValueChange={() =>
+							setSettings({
+								autoHideLyricsControls: !autoHideLyricsControls,
 							})
 						}
 					/>
