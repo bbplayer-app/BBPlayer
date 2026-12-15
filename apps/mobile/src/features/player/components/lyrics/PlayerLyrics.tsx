@@ -16,8 +16,10 @@ import {
 	View,
 } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
+import type { SharedValue } from 'react-native-reanimated'
 import Animated, {
 	useAnimatedScrollHandler,
+	useAnimatedStyle,
 	useSharedValue,
 	useDerivedValue,
 } from 'react-native-reanimated'
@@ -45,6 +47,9 @@ import { LyricsOffsetControl } from './LyricsOffsetControl'
 
 // Keep enough room for lyrics above the playback panel (all sizes are in dp).
 const MIN_HEIGHT_WITH_CONTROLS = 520
+
+// 与 packages/lyrics-view AppleLyrics.kt 的 ALIGN_POSITION 保持一致
+const NATIVE_LYRICS_ALIGN_POSITION = 0.35
 
 type DisplayLyricLine = LyricLine & { isPaddingItem?: boolean }
 
@@ -124,10 +129,21 @@ const Lyrics = memo(function Lyrics({
 	currentIndex,
 	onPressBackground,
 	embedded = false,
+	controlsHidden = false,
+	controlsVisibility,
+	onAutoHideAvailableChange,
+	immersiveTopExtent = 0,
 }: {
 	currentIndex: number
 	embedded?: boolean
 	onPressBackground?: () => void
+	// 沉浸模式由播放页统一控制（同时隐藏状态栏和标题栏）
+	controlsHidden?: boolean
+	controlsVisibility?: SharedValue<number>
+	// 告诉播放页当前歌词页能否进入沉浸模式
+	onAutoHideAvailableChange?: (available: boolean) => void
+	// 沉浸时歌词页向上多出的高度（状态栏 + 标题栏）
+	immersiveTopExtent?: number
 }) {
 	const dimensions = useWindowDimensions()
 	const windowHeight = dimensions.height
@@ -296,6 +312,21 @@ const Lyrics = memo(function Lyrics({
 		setOffsetMenuVisible(true)
 	}, [])
 
+	// 只有带完整播放控件的单页歌词才能沉浸；调整偏移量时不隐藏
+	const canAutoHide = showControls && !offsetMenuVisible
+
+	useEffect(() => {
+		onAutoHideAvailableChange?.(canAutoHide)
+	}, [canAutoHide, onAutoHideAvailableChange])
+
+	useEffect(() => {
+		return () => onAutoHideAvailableChange?.(false)
+	}, [onAutoHideAvailableChange])
+
+	const controlsAnimatedStyle = useAnimatedStyle(() => ({
+		opacity: controlsVisibility ? controlsVisibility.value : 1,
+	}))
+
 	if (!track) return null
 
 	if (isPending) {
@@ -428,7 +459,21 @@ const Lyrics = memo(function Lyrics({
 		)
 	}
 
-	const hasFluidControls = isFluidBackground && showControls
+	// 沉浸时控件已隐藏，歌词不再给底部控件留位置，铺满整页
+	const hasFluidControls = isFluidBackground && showControls && !controlsHidden
+
+	// 原生歌词把当前行放在可视高度（视图高度 - bottomInset）的固定比例处。
+	// 进入沉浸时歌词页顶部上移 immersiveTopExtent、底部不动，若不补偿当前行会跳一下。
+	// 设显示时 bottomInset 为 b，要让当前行在屏幕上的位置不变，沉浸时需要
+	// b - extent * (1 - ratio) / ratio。结果为负时只放大可视高度（原生会把渐隐位置限制在视图底部）
+	const visibleBottomInset =
+		isFluidBackground && showControls ? LYRICS_CONTROLS_OVERLAY_HEIGHT - 60 : 0
+
+	const nativeBottomInset = controlsHidden
+		? visibleBottomInset -
+			(immersiveTopExtent * (1 - NATIVE_LYRICS_ALIGN_POSITION)) /
+				NATIVE_LYRICS_ALIGN_POSITION
+		: visibleBottomInset
 
 	const renderNativeLyrics = () => (
 		<NativeLyricsView
@@ -440,7 +485,7 @@ const Lyrics = memo(function Lyrics({
 			blendMode={isDarkTheme ? 'plus' : 'normal'}
 			fadeTop={60}
 			fadeBottom={60}
-			bottomInset={hasFluidControls ? LYRICS_CONTROLS_OVERLAY_HEIGHT - 60 : 0}
+			bottomInset={nativeBottomInset}
 			onLinePress={({ nativeEvent }) => {
 				void handleJumpToLyric(nativeEvent.index)
 			}}
@@ -508,18 +553,34 @@ const Lyrics = memo(function Lyrics({
 
 			{/* 播放器控件覆盖层 */}
 			{(showControls || embedded) && (
-				<LyricsControlOverlay
-					playbackControls={!embedded}
-					offsetMenuVisible={offsetMenuVisible}
-					showTranslationToggle={!!lyrics?.tlyric && !!lyrics?.romalrc}
-					translationType={preferredLyricType}
-					onToggleTranslation={() =>
-						setPreferredLyricType((prev) =>
-							prev === 'translation' ? 'romaji' : 'translation',
-						)
-					}
-					onEditLyrics={handleEditLyrics}
-					onOpenOffsetMenu={handleOpenOffsetMenu}
+				<Animated.View
+					style={[
+						StyleSheet.absoluteFill,
+						controlsAnimatedStyle,
+						{ pointerEvents: controlsHidden ? 'none' : 'box-none' },
+					]}
+				>
+					<LyricsControlOverlay
+						playbackControls={!embedded}
+						offsetMenuVisible={offsetMenuVisible}
+						showTranslationToggle={!!lyrics?.tlyric && !!lyrics?.romalrc}
+						translationType={preferredLyricType}
+						onToggleTranslation={() =>
+							setPreferredLyricType((prev) =>
+								prev === 'translation' ? 'romaji' : 'translation',
+							)
+						}
+						onEditLyrics={handleEditLyrics}
+						onOpenOffsetMenu={handleOpenOffsetMenu}
+					/>
+				</Animated.View>
+			)}
+
+			{/* 控件隐藏时接住原控件区域的点击，只用来唤出控件，避免误触到下面的歌词行 */}
+			{controlsHidden && (
+				<View
+					style={styles.hiddenControlsTouchCatcher}
+					onStartShouldSetResponder={() => true}
 				/>
 			)}
 
@@ -568,6 +629,13 @@ const styles = StyleSheet.create({
 	},
 	gradient: {
 		height: 60,
+	},
+	hiddenControlsTouchCatcher: {
+		position: 'absolute',
+		bottom: 0,
+		left: 0,
+		right: 0,
+		height: LYRICS_CONTROLS_OVERLAY_HEIGHT,
 	},
 })
 

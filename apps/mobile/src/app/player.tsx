@@ -9,17 +9,20 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
 	AppState,
 	Platform,
+	StatusBar,
 	StyleSheet,
 	useColorScheme,
 	useWindowDimensions,
 	View,
 } from 'react-native'
+import { SystemBars } from 'react-native-edge-to-edge'
 import PagerView from 'react-native-pager-view'
 import { useTheme } from 'react-native-paper'
-import {
+import Animated, {
 	cancelAnimation,
 	createAnimatedComponent,
 	Easing,
+	useAnimatedStyle,
 	useDerivedValue,
 	useEvent,
 	useHandler,
@@ -43,6 +46,7 @@ import { PlayerHeader } from '@/features/player/components/main/PlayerHeader'
 import PlayerMainTab from '@/features/player/components/main/PlayerMainTab'
 import { PlayerFunctionalMenu } from '@/features/player/components/menu/PlayerFunctionalMenu'
 import { FluidBackground } from '@/features/player/components/visuals/FluidBackground'
+import { useAutoHideControls } from '@/features/player/hooks/useAutoHideControls'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import usePreventRemove from '@/hooks/router/usePreventRemove'
 import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
@@ -280,6 +284,35 @@ export default function PlayerPage() {
 
 	const [menuVisible, setMenuVisible] = useState(false)
 
+	const autoHideLyricsControls = useAppStore(
+		(state) => state.settings.autoHideLyricsControls,
+	)
+
+	const [lyricsCanAutoHide, setLyricsCanAutoHide] = useState(false)
+
+	// 沉浸模式：歌词页一段时间无操作后隐藏底部控件、标题栏和系统栏
+	const {
+		hidden: immersive,
+		wake: wakeImmersive,
+		visibility: chromeVisibility,
+	} = useAutoHideControls(
+		autoHideLyricsControls &&
+			lyricsCanAutoHide &&
+			!isTwoPane &&
+			index === 1 &&
+			isFocused &&
+			isForeground &&
+			!menuVisible,
+	)
+
+	// 标题栏自然高度（取整，避免亚像素抖动反复触发渲染），沉浸时收起占位让歌词铺满
+	const [headerHeight, setHeaderHeight] = useState(0)
+
+	// 只有透明度做动画；占位的收起和恢复一次到位，配合歌词视图的补偿，当前行不会跳
+	const headerAnimatedStyle = useAnimatedStyle(() => ({
+		opacity: chromeVisibility.value,
+	}))
+
 	const jumpTo = (key: string) => {
 		if (isTwoPane) return
 		const targetIndex = key === 'lyrics' ? 1 : 0
@@ -400,6 +433,12 @@ export default function PlayerPage() {
 		handleDismiss()
 	})
 
+	// 隐藏状态栏后安全区顶部会变成 0，用状态栏高度兜底，避免整页内容上移跳动
+	const topInset =
+		Platform.OS === 'android'
+			? Math.max(insets.top, StatusBar.currentHeight ?? 0)
+			: insets.top
+
 	const scrimEndVec = vec(0, height * 0.5)
 
 	const pageScrollHandler = usePageScrollHandler({
@@ -410,7 +449,13 @@ export default function PlayerPage() {
 	})
 
 	return (
-		<View style={[styles.fullScreen, { backgroundColor: colors.background }]}>
+		<View
+			style={[styles.fullScreen, { backgroundColor: colors.background }]}
+			// 触摸事件会冒泡上来，任何位置的触摸都能退出沉浸模式并重新计时
+			onTouchStart={wakeImmersive}
+			onTouchEnd={wakeImmersive}
+		>
+			<SystemBars hidden={immersive} />
 			<View style={styles.fullScreen}>
 				{isFluidBackground && (
 					<SilentErrorBoundary
@@ -461,12 +506,7 @@ export default function PlayerPage() {
 				)}
 
 				<View
-					style={[
-						styles.container,
-						{
-							paddingTop: insets.top,
-						},
-					]}
+					style={[styles.container, { paddingTop: immersive ? 0 : topInset }]}
 				>
 					<View
 						// pointerEvents 为 auto 时这个 View 只参与布局，会被 Fabric 拍平；切到 none 后又要建出原生 View，
@@ -478,14 +518,28 @@ export default function PlayerPage() {
 							{ pointerEvents: menuVisible ? 'none' : 'auto' },
 						]}
 					>
-						<Computed>
-							<PlayerHeader
-								onMorePress={() => setMenuVisible(true)}
-								onBack={handleDismiss}
-								index={index}
-								scrollX={scrollX}
-							/>
-						</Computed>
+						{/* 沉浸时淡出，并用负 margin 收起占位（不改高度，标题栏本身的布局不受影响） */}
+						<Animated.View
+							style={[
+								headerAnimatedStyle,
+								{
+									marginBottom: immersive ? -headerHeight : 0,
+									pointerEvents: immersive ? 'none' : 'auto',
+								},
+							]}
+							onLayout={({ nativeEvent }) =>
+								setHeaderHeight(Math.round(nativeEvent.layout.height))
+							}
+						>
+							<Computed>
+								<PlayerHeader
+									onMorePress={() => setMenuVisible(true)}
+									onBack={handleDismiss}
+									index={index}
+									scrollX={scrollX}
+								/>
+							</Computed>
+						</Animated.View>
 						<Computed>
 							{() => {
 								const podcast =
@@ -520,6 +574,10 @@ export default function PlayerPage() {
 												onPressBackground={
 													isTwoPane ? undefined : () => jumpTo('main')
 												}
+												controlsHidden={immersive}
+												controlsVisibility={chromeVisibility}
+												onAutoHideAvailableChange={setLyricsCanAutoHide}
+												immersiveTopExtent={topInset + headerHeight}
 											/>
 										)}
 									</SectionErrorBoundary>
