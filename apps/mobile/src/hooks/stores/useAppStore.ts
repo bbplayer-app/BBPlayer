@@ -138,6 +138,7 @@ export const useAppStore = create<AppState>()(
 					lyricSource: 'netease',
 					enableVerbatimLyrics: true,
 					enableAppleStyleLyrics: true,
+					autoHideLyricsControls: true,
 					enableDataCollection: true,
 					downloadMaxParallelTasks: 1,
 					enableMinimalistMode: false,
