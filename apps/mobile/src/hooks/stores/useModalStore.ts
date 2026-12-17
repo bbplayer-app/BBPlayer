@@ -1,4 +1,3 @@
-import { router } from 'expo-router'
 import type { Emitter } from 'mitt'
 import mitt from 'mitt'
 import { create } from 'zustand'
@@ -6,6 +5,8 @@ import { immer } from 'zustand/middleware/immer'
 
 import type { ModalInstance, ModalKey, ModalPropsMap } from '@/types/navigation'
 import toast from '@/utils/toast'
+
+let navigateToModalHost: (() => void) | undefined
 
 interface ModalState {
 	modals: ModalInstance[]
@@ -45,7 +46,7 @@ export const useModalStore = create<ModalState>()(
 				modals: [...state.modals, { key, props, options }],
 			}))
 
-			router.navigate('/modal')
+			navigateToModalHost?.()
 		},
 
 		close: (key) => {
@@ -76,3 +77,14 @@ export const useModalStore = create<ModalState>()(
 )
 
 export const openModal = useModalStore.getState().open
+
+export function registerModalHostNavigation(navigate: () => void) {
+	navigateToModalHost = navigate
+
+	// 启动期间收到的请求已经在 store 里，根导航挂载后再显示。
+	if (useModalStore.getState().modals.length > 0) navigate()
+
+	return () => {
+		if (navigateToModalHost === navigate) navigateToModalHost = undefined
+	}
+}

@@ -6,7 +6,7 @@ import {
 import * as Sentry from '@sentry/react-native'
 import { focusManager, onlineManager } from '@tanstack/react-query'
 import { AppMetricsRoot } from 'expo-app-metrics'
-import { router, Stack } from 'expo-router'
+import { router, Stack, useRouter } from 'expo-router'
 import * as Updates from 'expo-updates'
 import { useEffect, useRef, useState } from 'react'
 import type { AppStateStatus } from 'react-native'
@@ -38,6 +38,7 @@ import {
 import { initPlaybackContextStore } from '@/hooks/stores/playbackContextStore'
 import { serializeCookieObject } from '@/hooks/stores/useAppStore'
 import useAppStoreObj from '@/hooks/stores/useAppStore'
+import { registerModalHostNavigation } from '@/hooks/stores/useModalStore'
 import { usePlayerStore } from '@/hooks/stores/usePlayerStore'
 import { initializeSentry } from '@/lib/config/sentry'
 import drizzleDb from '@/lib/db/db'
@@ -186,6 +187,7 @@ function settleNowPlayingBar(routeName: string) {
 
 function RootLayout() {
 	startStartupPhase('app.startup.root_mount')
+	const modalRouter = useRouter()
 	const nativelyPoppingToRef = useRef<string | null>(null)
 	const [isReady, setIsReady] = useState(false)
 
@@ -268,6 +270,12 @@ function RootLayout() {
 			}
 		}
 	}, [isReady, migrationsSuccess])
+
+	useEffect(() => {
+		if (!isReady || !migrationsSuccess) return
+
+		return registerModalHostNavigation(() => modalRouter.navigate('/modal'))
+	}, [isReady, migrationsSuccess, modalRouter])
 
 	useEffect(() => {
 		if (migrationsError) {
