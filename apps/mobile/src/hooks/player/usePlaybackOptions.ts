@@ -5,7 +5,7 @@ import { AppState } from 'react-native'
 import {
 	orpheusQueryKeys,
 	useShuffleMode,
-	useSleepTimerEndTime,
+	useSleepTimer,
 } from '@/hooks/queries/orpheus'
 import { useTracedQuery } from '@/hooks/utils/useTracedQuery'
 import { queryClient } from '@/lib/config/queryClient'
@@ -28,7 +28,7 @@ export function usePlaybackOptions() {
 		queryFn: () => Orpheus.getPlaybackSpeed(),
 	})
 
-	const { data: sleepEndTime } = useSleepTimerEndTime()
+	const { data: sleepTimer } = useSleepTimer()
 	useEffect(() => {
 		const speedSubscription = Orpheus.addListener(
 			'onPlaybackSpeedChanged',
@@ -48,7 +48,7 @@ export function usePlaybackOptions() {
 		}
 	}, [])
 
-	return { shuffle, repeat, speed, sleepEndTime }
+	return { shuffle, repeat, speed, sleepTimer }
 }
 
 export async function setPlayerShuffleMode(enabled: boolean) {

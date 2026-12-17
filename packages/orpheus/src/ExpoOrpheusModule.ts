@@ -677,9 +677,16 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	/**
 	 * 启动或替换睡眠定时器。
 	 *
-	 * Android 会在定时器触发时暂停播放。非正数时长会取消定时器。
+	 * 到点时立即暂停播放。非正数时长会取消定时器。
 	 */
 	setSleepTimer(durationMs: number): Promise<void>
+	/** 到点后等待当前曲目自然结束。 */
+	setSleepTimerAfterTrack?(durationMs: number): Promise<void>
+	getSleepTimerState?(): Promise<{
+		endAt: number
+		finishTrack: boolean
+		waiting: boolean
+	} | null>
 	/**
 	 * 返回睡眠定时器结束的 wall-clock 时间戳，单位为毫秒。
 	 *

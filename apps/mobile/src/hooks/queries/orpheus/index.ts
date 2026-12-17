@@ -203,13 +203,23 @@ export function listenPlayerQueueChanges() {
 	})
 }
 
-export function useSleepTimerEndTime() {
+export function useSleepTimer() {
 	return useTracedQuery({
 		span: { name: 'player.sleep_timer' },
 		queryFn: async () => {
-			return await Orpheus.getSleepTimerEndTime()
+			if (Orpheus.getSleepTimerState) return Orpheus.getSleepTimerState()
+			const endAt = await Orpheus.getSleepTimerEndTime()
+
+			return endAt ? { endAt, finishTrack: false, waiting: false } : null
 		},
 		queryKey: orpheusQueryKeys.sleepTimer(),
+		refetchInterval: ({ state }) => {
+			const timer = state.data
+
+			if (!timer) return false
+
+			return timer.waiting ? 1000 : Math.max(250, timer.endAt - Date.now())
+		},
 		gcTime: 0,
 		staleTime: 0,
 	})

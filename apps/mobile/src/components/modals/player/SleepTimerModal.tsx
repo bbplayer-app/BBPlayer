@@ -1,10 +1,10 @@
 import { Orpheus } from '@bbplayer/orpheus'
 import { useEffect, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
-import { Dialog, Text, TextInput } from 'react-native-paper'
+import { Checkbox, Dialog, Text, TextInput } from 'react-native-paper'
 
 import Button from '@/components/common/Button'
-import { useSleepTimerEndTime } from '@/hooks/queries/orpheus'
+import { useSleepTimer } from '@/hooks/queries/orpheus'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import { toastAndLogError } from '@/utils/error-handling'
 import { formatDurationToHHMMSS } from '@/utils/time'
@@ -14,36 +14,59 @@ const PRESET_DURATIONS = [15, 30, 45, 60] // in minutes
 
 const SleepTimerModal = () => {
 	const close = useModalStore((state) => state.close)
-	const { data: sleepTimerEndAt } = useSleepTimerEndTime()
+	const { data: timer, refetch } = useSleepTimer()
+	const [finishTrack, setFinishTrack] = useState(false)
+	const checked = timer?.finishTrack ?? finishTrack
+	const sleepTimerEndAt = timer?.waiting ? null : timer?.endAt
 	const [remainingTime, setRemainingTime] = useState<number | null>(null)
 	const [customInputVisible, setCustomInputVisible] = useState(false)
 	const [customMinutes, setCustomMinutes] = useState('')
 
 	useEffect(() => {
-		if (sleepTimerEndAt) {
-			const interval = setInterval(() => {
-				const remaining = Math.round((sleepTimerEndAt - Date.now()) / 1000)
-
-				if (remaining > 0) {
-					setRemainingTime(remaining)
-				} else {
-					setRemainingTime(null)
-					clearInterval(interval)
-				}
-			}, 1000)
-
-			const remaining = Math.round((sleepTimerEndAt - Date.now()) / 1000)
-			setRemainingTime(remaining > 0 ? remaining : null)
-
-			return () => clearInterval(interval)
-		} else {
+		if (!sleepTimerEndAt) {
 			setRemainingTime(null)
+
+			return
 		}
+
+		const update = () =>
+			setRemainingTime(
+				Math.max(0, Math.ceil((sleepTimerEndAt - Date.now()) / 1000)),
+			)
+
+		update()
+		const interval = setInterval(update, 1000)
+
+		return () => clearInterval(interval)
 	}, [sleepTimerEndAt])
+
+	const startTimer = async (durationMs: number, afterTrack: boolean) => {
+		if (afterTrack && Orpheus.setSleepTimerAfterTrack) {
+			await Orpheus.setSleepTimerAfterTrack(durationMs)
+		} else {
+			await Orpheus.setSleepTimer(durationMs)
+		}
+
+		await refetch()
+	}
+
+	const toggleFinishTrack = async () => {
+		if (!timer) {
+			setFinishTrack(!checked)
+
+			return
+		}
+
+		try {
+			await startTimer(Math.max(1, timer.endAt - Date.now()), !checked)
+		} catch (e) {
+			toastAndLogError('更新定时器失败', e, 'Modal.SleepTimer')
+		}
+	}
 
 	const handleSetTimer = async (minutes: number) => {
 		try {
-			await Orpheus.setSleepTimer(minutes * 60 * 1000)
+			await startTimer(minutes * 60 * 1000, checked)
 			toast.success('设置定时器成功')
 			close('SleepTimer')
 		} catch (e) {
@@ -54,6 +77,7 @@ const SleepTimerModal = () => {
 	const handleCancelTimer = async () => {
 		try {
 			await Orpheus.cancelSleepTimer()
+			await refetch()
 			toast.success('取消定时器成功')
 			close('SleepTimer')
 		} catch (e) {
@@ -65,7 +89,9 @@ const SleepTimerModal = () => {
 		<>
 			<Dialog.Title>定时关闭</Dialog.Title>
 			<Dialog.Content>
-				{remainingTime ? (
+				{timer?.waiting ? (
+					<Text style={styles.promptText}>当前曲目播完后将停止播放</Text>
+				) : remainingTime ? (
 					<View style={styles.remainingTimeContainer}>
 						<Text variant='headlineMedium'>
 							剩余 {formatDurationToHHMMSS(remainingTime)}
@@ -73,6 +99,15 @@ const SleepTimerModal = () => {
 					</View>
 				) : (
 					<Text style={styles.promptText}>选择一个预设时间或自定义</Text>
+				)}
+				{Orpheus.setSleepTimerAfterTrack && (
+					<Checkbox.Item
+						testID='sleep-timer-finish-track'
+						label='播完当前曲目后再停止'
+						status={checked ? 'checked' : 'unchecked'}
+						disabled={timer?.waiting}
+						onPress={toggleFinishTrack}
+					/>
 				)}
 				<View style={styles.presetContainer}>
 					{PRESET_DURATIONS.map((minutes) => (
@@ -128,7 +163,7 @@ const SleepTimerModal = () => {
 				)}
 			</Dialog.Content>
 			<Dialog.Actions>
-				{sleepTimerEndAt && (
+				{timer && (
 					<Button
 						testID='sleep-timer-cancel'
 						onPress={handleCancelTimer}

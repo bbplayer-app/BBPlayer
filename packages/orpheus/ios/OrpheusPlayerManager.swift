@@ -18,6 +18,8 @@ class OrpheusPlayerManager: NSObject {
     private var imageCache = NSCache<NSString, UIImage>()
     private var sleepTimer: Timer?
     private var sleepTimerEndTime: Date?
+    private var finishTrackOnTimeout = false
+    private var waitingForTrackEnd = false
 
     private var playbackSpeed: Float = 1.0
     private var nowPlayingArtworkUrl: String?
@@ -252,6 +254,13 @@ class OrpheusPlayerManager: NSObject {
         beginTransitionTask()
         finishLoadedTrack(playedToEnd: true)
 
+        if waitingForTrackEnd {
+            stopForSleepTimer()
+            GeneralStorage.shared.savePosition(index: queueManager.getCurrentIndex(), positionSec: 0)
+            endTransitionTask()
+            return
+        }
+
         if repeatMode == .track, let trackId = loadedTrackId {
             // As on Android, each natural loop counts as a new start of the same track.
             replayLoadedTrack(trackId)
@@ -406,6 +415,7 @@ class OrpheusPlayerManager: NSObject {
     }
     
     private func stopPlayback() {
+        cancelSleepTimer()
         loadedTrackId = nil
         pendingStartPosition = nil
         pendingLookup = nil
@@ -1122,24 +1132,47 @@ class OrpheusPlayerManager: NSObject {
     
     // MARK: - Sleep Timer
     
-    func setSleepTimer(durationMs: Double) {
+    func setSleepTimer(durationMs: Double, finishTrack: Bool = false) {
         cancelSleepTimer()
         guard durationMs > 0 else { return }
         
         let interval = durationMs / 1000.0
+        finishTrackOnTimeout = finishTrack
         sleepTimerEndTime = Date().addingTimeInterval(interval)
         
         sleepTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
-            self?.stayPausedAfterInterruption = true
-            self?.pause()
-            self?.cancelSleepTimer()
+            guard let self else { return }
+            self.sleepTimer = nil
+            if finishTrack && self.wantsPlayback &&
+                (self.pendingLookup != nil || (self.loadedTrackId != nil && !self.loadedTrackFinished)) {
+                self.waitingForTrackEnd = true
+                return
+            }
+            self.stopForSleepTimer()
         }
+    }
+
+    private func stopForSleepTimer() {
+        stayPausedAfterInterruption = true
+        pause()
+        cancelSleepTimer()
+    }
+
+    func getSleepTimerState() -> [String: Any]? {
+        guard let endTime = sleepTimerEndTime else { return nil }
+        return [
+            "endAt": endTime.timeIntervalSince1970 * 1000.0,
+            "finishTrack": finishTrackOnTimeout,
+            "waiting": waitingForTrackEnd
+        ]
     }
     
     func cancelSleepTimer() {
         sleepTimer?.invalidate()
         sleepTimer = nil
         sleepTimerEndTime = nil
+        finishTrackOnTimeout = false
+        waitingForTrackEnd = false
     }
     
     func getSleepTimerEndTime() -> Double? {

@@ -997,18 +997,30 @@ class ExpoOrpheusModule : Module() {
             }
         }
 
-        AsyncFunction("setSleepTimer") { durationMs: Long ->
-            OrpheusMusicService.instance?.startSleepTimer(durationMs)
-            return@AsyncFunction null
+        AsyncFunction("setSleepTimer") Coroutine { durationMs: Long ->
+            withContext(Dispatchers.Main.immediate) {
+                OrpheusMusicService.instance?.startSleepTimer(durationMs)
+            }
         }
 
-        AsyncFunction("getSleepTimerEndTime") {
-            return@AsyncFunction OrpheusMusicService.instance?.getSleepTimerRemaining()
+        AsyncFunction("setSleepTimerAfterTrack") Coroutine { durationMs: Long ->
+            withContext(Dispatchers.Main.immediate) {
+                OrpheusMusicService.instance?.startSleepTimer(durationMs, finishTrack = true)
+            }
         }
 
-        AsyncFunction("cancelSleepTimer") {
-            OrpheusMusicService.instance?.cancelSleepTimer()
-            return@AsyncFunction null
+        AsyncFunction("getSleepTimerState") Coroutine { ->
+            withContext(Dispatchers.Main.immediate) { OrpheusMusicService.instance?.getSleepTimerState() }
+        }
+
+        AsyncFunction("getSleepTimerEndTime") Coroutine { ->
+            withContext(Dispatchers.Main.immediate) { OrpheusMusicService.instance?.getSleepTimerRemaining() }
+        }
+
+        AsyncFunction("cancelSleepTimer") Coroutine { ->
+            withContext(Dispatchers.Main.immediate) {
+                OrpheusMusicService.instance?.cancelSleepTimer()
+            }
         }
 
         AsyncFunction("addToEnd") Coroutine { tracks: List<TrackRecord>, startFromId: String?, clearQueue: Boolean? ->

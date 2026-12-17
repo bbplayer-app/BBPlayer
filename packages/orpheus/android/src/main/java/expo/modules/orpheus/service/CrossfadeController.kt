@@ -570,6 +570,10 @@ class CrossfadeController(
     }
 
     /** 用户操作打断过渡 */
+    fun onSleepTimerExpired() {
+        if (state == State.ARMED || state == State.SPLICED) interrupt("sleep_timer")
+    }
+
     private fun interrupt(reason: String) {
         when (state) {
             State.IDLE -> return

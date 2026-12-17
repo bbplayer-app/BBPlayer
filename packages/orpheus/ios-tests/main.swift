@@ -143,11 +143,41 @@ test("pause while the next stream is on the way keeps it paused") {
     check(f.player.rate > 0, "play should start it afterwards")
 }
 
+test("a sleep timer follows a manual skip and stops before repeat one") {
+    let f = playingA(queue: ["A", "B", "C"])
+    f.manager.setSleepTimer(durationMs: 1, finishTrack: true)
+    pump()
+    check(f.player.rate > 0, "A should keep playing after expiry")
+    check(f.manager.getSleepTimerState()?["waiting"] as? Bool == true, "waiting should be visible")
+    f.manager.playNext()
+    answer("B")
+    f.player.becomeReady(duration: 200)
+    check(f.player.rate > 0, "B should start after the skip")
+    f.manager.setExecuteRepeatMode(.track)
+    f.postPlayedToEnd()
+    check(f.player.rate == 0 && f.manager.getCurrentTrack()?.id == "B", "stop at the end of B")
+    check(f.events.finished.last?.position == 200, "record the full listen")
+    check(f.manager.getSleepTimerState() == nil, "clear the timer")
+    check(UIApplication.shared.runningTasks.isEmpty, "release the background task")
+    f.manager.play()
+    check(f.player.rate > 0, "play should work again")
+}
+
+test("canceling a waiting sleep timer restores automatic advance") {
+    let f = playingA()
+    f.manager.setSleepTimer(durationMs: 1, finishTrack: true)
+    pump()
+    f.manager.cancelSleepTimer()
+    f.postPlayedToEnd()
+    check(f.manager.getCurrentTrack()?.id == "B", "advance normally after cancellation")
+}
+
 test("sleep timer between a natural end and the next stream keeps it paused") {
     let f = playingA()
     f.postPlayedToEnd()
     check(f.manager.getCurrentTrack()?.id == "B", "the queue should have advanced")
-    f.manager.pause()
+    f.manager.setSleepTimer(durationMs: 1)
+    pump()
     f.player.calls.removeAll()
     answer("B")
     check(f.player.count("play") == 0, "the next track must not start after the timer fired")

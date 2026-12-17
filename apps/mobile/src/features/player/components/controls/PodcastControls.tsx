@@ -33,7 +33,8 @@ export function PodcastControls({
 		(state) => showComments && state.isOpen,
 	)
 
-	const { speed, sleepEndTime } = usePlaybackOptions()
+	const { speed, sleepTimer } = usePlaybackOptions()
+	const sleepEndTime = sleepTimer?.waiting ? null : sleepTimer?.endAt
 	const [now, setNow] = useState(() => Date.now())
 	useEffect(() => {
 		if (!sleepEndTime) return
@@ -57,7 +58,9 @@ export function PodcastControls({
 			accessibilityLabel:
 				remaining > 0
 					? `定时关闭，剩余 ${formatDurationToHHMMSS(remaining)}`
-					: '定时关闭',
+					: sleepTimer?.waiting
+						? '播完当前曲目后停止'
+						: '定时关闭',
 			onPress: () => useModalStore.getState().open('SleepTimer', undefined),
 		},
 		{

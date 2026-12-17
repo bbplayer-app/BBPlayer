@@ -278,6 +278,14 @@ public class ExpoOrpheusModule: Module {
         OrpheusPlayerManager.shared.setSleepTimer(durationMs: durationMs)
     }.runOnQueue(.main)
 
+    AsyncFunction("setSleepTimerAfterTrack") { (durationMs: Double) in
+        OrpheusPlayerManager.shared.setSleepTimer(durationMs: durationMs, finishTrack: true)
+    }.runOnQueue(.main)
+
+    AsyncFunction("getSleepTimerState") { () -> [String: Any]? in
+        return OrpheusPlayerManager.shared.getSleepTimerState()
+    }.runOnQueue(.main)
+
     AsyncFunction("getSleepTimerEndTime") { () -> Double? in
         return OrpheusPlayerManager.shared.getSleepTimerEndTime()
     }.runOnQueue(.main)

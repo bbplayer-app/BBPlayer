@@ -1,63 +1,69 @@
 package expo.modules.orpheus.util
 
 import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 
-class SleepTimeController(private val player: Player) {
-
-    private val handler = Handler(Looper.getMainLooper())
-
-    private var internalStopTargetMs: Long? = null
+@androidx.annotation.OptIn(UnstableApi::class)
+class SleepTimeController(
+    private val player: ExoPlayer,
+    private val onWaitForTrackEnd: () -> Unit,
+) : Player.Listener {
+    private val handler = Handler(player.applicationLooper)
+    private var targetMs: Long? = null
+    private var finishTrack = false
+    private var waiting = false
 
     private val stopRunnable = Runnable {
-        performStop()
+        if (finishTrack && player.playWhenReady && player.currentMediaItem != null &&
+            player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE
+        ) {
+            waiting = true
+            onWaitForTrackEnd()
+            player.addListener(this)
+            player.pauseAtEndOfMediaItems = true
+        } else {
+            player.pause()
+            cancel()
+        }
     }
 
-    /**
-     * 开启定时器
-     * @param durationMs 多少毫秒后停止
-     */
-    fun start(durationMs: Long) {
-        if (durationMs <= 0) {
-            cancel()
-            return
-        }
-
+    fun start(durationMs: Long, finishTrack: Boolean) {
         cancel()
-
-        internalStopTargetMs = SystemClock.elapsedRealtime() + durationMs
-
+        if (durationMs <= 0) return
+        this.finishTrack = finishTrack
+        targetMs = SystemClock.elapsedRealtime() + durationMs
         handler.postDelayed(stopRunnable, durationMs)
     }
 
-    /**
-     * 取消定时器
-     */
     fun cancel() {
-        internalStopTargetMs = null
         handler.removeCallbacks(stopRunnable)
-    }
-
-    /**
-     * @return 返回的是标准的 UTC 时间戳 (System.currentTimeMillis 格式)，如果没开启则返回 null
-     */
-    fun getStopTimeMs(): Long? {
-        val target = internalStopTargetMs ?: return null
-        val nowElapsed = SystemClock.elapsedRealtime()
-
-        val remainingMs = target - nowElapsed
-
-        if (remainingMs <= 0) {
-            return null
+        targetMs = null
+        finishTrack = false
+        if (waiting) {
+            waiting = false
+            player.removeListener(this)
+            player.pauseAtEndOfMediaItems = false
         }
-
-        return System.currentTimeMillis() + remainingMs
     }
 
-    private fun performStop() {
-        player.pause()
-        cancel()
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) cancel()
+    }
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) cancel()
+    }
+
+    fun getStopTimeMs(): Long? {
+        val target = targetMs ?: return null
+        return System.currentTimeMillis() + (target - SystemClock.elapsedRealtime())
+    }
+
+    fun state(): Map<String, Any>? {
+        val endAt = getStopTimeMs() ?: return null
+        return mapOf("endAt" to endAt, "finishTrack" to finishTrack, "waiting" to waiting)
     }
 }

@@ -438,7 +438,7 @@ class OrpheusMusicService : MediaLibraryService() {
             .build()
 
         restorePlayerState(GeneralStorage.isRestoreEnabled())
-        sleepTimerManager = SleepTimeController(player!!)
+        sleepTimerManager = SleepTimeController(player!!) { crossfadeController?.onSleepTimerExpired() }
 
         crossfadeController?.release()
         crossfadeController = mixer?.let { m ->
@@ -905,6 +905,8 @@ class OrpheusMusicService : MediaLibraryService() {
         AudioQualityStore.removeListener(audioQualityStoreListener)
         audioDebugTracker?.onAudioFormatChangedListener = null
         instance = null
+        sleepTimerManager?.cancel()
+        sleepTimerManager = null
 
         crossfadeController?.release()
         crossfadeController = null
@@ -932,9 +934,9 @@ class OrpheusMusicService : MediaLibraryService() {
         shuffleManager.setShuffleEnabled(enabled)
     }
 
-    fun startSleepTimer(durationMs: Long) {
+    fun startSleepTimer(durationMs: Long, finishTrack: Boolean = false) {
         NativeLog.info(LogTags.SERVICE, "player.sleep_timer.started", mapOf("player.duration_ms" to durationMs))
-        sleepTimerManager?.start(durationMs)
+        sleepTimerManager?.start(durationMs, finishTrack)
     }
 
     fun cancelSleepTimer() {
@@ -942,8 +944,10 @@ class OrpheusMusicService : MediaLibraryService() {
         sleepTimerManager?.cancel()
     }
 
+    fun getSleepTimerState() = sleepTimerManager?.state()
+
     fun getSleepTimerRemaining(): Long? {
-        return sleepTimerManager?.getStopTimeMs()
+        return sleepTimerManager?.getStopTimeMs()?.takeIf { it > System.currentTimeMillis() }
     }
 
     var callback: MediaLibrarySession.Callback = @UnstableApi
