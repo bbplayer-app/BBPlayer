@@ -831,6 +831,64 @@ export class PlaylistService {
 		)
 	}
 
+	private getPlaylistType(playlistId: number) {
+		return traceSpan(
+			this.traceParent,
+			dbSpan('SELECT', 'playlists', 'playlist.type'),
+			async (span) => {
+				if (!span || !('$client' in this.db)) {
+					return this.db.query.playlists.findFirst({
+						columns: { type: true },
+						where: { id: playlistId },
+					})
+				}
+
+				// 通用 db span 保留总耗时。各阶段记录 JS 等待时间，包含原生调度和回传。
+				const measure = async <T>(
+					phase: 'prepare' | 'execute' | 'get_first' | 'finalize',
+					run: () => Promise<T>,
+				) => {
+					const startedAt = performance.now()
+
+					try {
+						return await run()
+					} finally {
+						span.setAttribute(
+							`bbplayer.db.${phase}_ms`,
+							performance.now() - startedAt,
+						)
+					}
+				}
+
+				const client = this.db.$client
+
+				const statement = await measure('prepare', () =>
+					client.prepareAsync(
+						'SELECT type FROM playlists WHERE id = ? LIMIT 1',
+					),
+				)
+
+				try {
+					type PlaylistTypeRow = Pick<
+						typeof schema.playlists.$inferSelect,
+						'type'
+					>
+
+					const result = await measure('execute', () =>
+						statement.executeAsync<PlaylistTypeRow>(playlistId),
+					)
+
+					return (
+						(await measure('get_first', () => result.getFirstAsync())) ??
+						undefined
+					)
+				} finally {
+					await measure('finalize', () => statement.finalizeAsync())
+				}
+			},
+		)
+	}
+
 	/**
 	 * 获取播放列表中的所有歌曲
 	 * @param playlistId - 目标播放列表的 ID。
@@ -841,15 +899,7 @@ export class PlaylistService {
 	): ResultAsync<Track[], DatabaseError | ServiceError> {
 		return ResultAsync.fromPromise(
 			(async () => {
-				const type = await traceSpan(
-					this.traceParent,
-					dbSpan('SELECT', 'playlists', 'playlist.type'),
-					() =>
-						this.db.query.playlists.findFirst({
-							columns: { type: true },
-							where: { id: playlistId },
-						}),
-				)
+				const type = await this.getPlaylistType(playlistId)
 
 				if (!type) throw createPlaylistNotFound(playlistId)
 
@@ -1375,15 +1425,7 @@ export class PlaylistService {
 
 		return ResultAsync.fromPromise(
 			(async () => {
-				const playlist = await traceSpan(
-					this.traceParent,
-					dbSpan('SELECT', 'playlists', 'playlist.type'),
-					() =>
-						this.db.query.playlists.findFirst({
-							columns: { type: true },
-							where: { id: playlistId },
-						}),
-				)
+				const playlist = await this.getPlaylistType(playlistId)
 
 				if (!playlist) throw createPlaylistNotFound(playlistId)
 
@@ -1499,15 +1541,7 @@ export class PlaylistService {
 				if (cursor) {
 					isDynamic = cursor.isDynamic
 				} else {
-					const playlist = await traceSpan(
-						this.traceParent,
-						dbSpan('SELECT', 'playlists', 'playlist.type'),
-						() =>
-							this.db.query.playlists.findFirst({
-								columns: { type: true },
-								where: { id: playlistId },
-							}),
-					)
+					const playlist = await this.getPlaylistType(playlistId)
 
 					if (!playlist) throw createPlaylistNotFound(playlistId)
 					isDynamic = playlist.type === 'dynamic'
