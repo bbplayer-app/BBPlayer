@@ -1281,50 +1281,35 @@ export class PlaylistService {
 		})
 	}
 
-	/**
-	 * 通过 uniqueKey 获取包含指定歌曲的所有播放列表。
-	 * @param uniqueKey track uniqueKey
-	 */
-	public getPlaylistsContainingTrackByUniqueKey(
+	public containsTrack(
+		playlistId: number,
 		uniqueKey: string,
-	): ResultAsync<(typeof schema.playlists.$inferSelect)[], DatabaseError> {
-		return this.trackService
-			.findTrackIdsByUniqueKeys([uniqueKey])
-			.andThen((trackIds) => {
-				if (!trackIds.has(uniqueKey)) return okAsync([])
+	): ResultAsync<boolean, DatabaseError> {
+		return ResultAsync.fromPromise(
+			traceSpan(
+				this.traceParent,
+				dbSpan(
+					'SELECT',
+					['playlist_tracks', 'tracks'],
+					'playlist.contains_track',
+				),
+				async () => {
+					const row = await this.db.get<{ present: number }>(sql`
+						SELECT EXISTS (
+							SELECT 1 FROM ${schema.playlistTracks}
+							WHERE ${schema.playlistTracks.playlistId} = ${playlistId}
+							AND ${schema.playlistTracks.trackId} = (
+								SELECT ${schema.tracks.id} FROM ${schema.tracks}
+								WHERE ${schema.tracks.uniqueKey} = ${uniqueKey}
+							)
+						) AS present
+					`)
 
-				return ResultAsync.fromPromise(
-					traceSpan(
-						this.traceParent,
-						dbSpan('SELECT', 'playlists', 'playlists'),
-						() =>
-							this.db.query.playlists.findMany({
-								where: {
-									RAW: (playlists) =>
-										inArray(
-											playlists.id,
-											this.db
-												.select({
-													playlistId: schema.playlistTracks.playlistId,
-												})
-												.from(schema.playlistTracks)
-												.where(
-													eq(
-														schema.playlistTracks.trackId,
-														trackIds.get(uniqueKey)!,
-													),
-												),
-										),
-								},
-							}),
-					),
-					(e) =>
-						new DatabaseError('获取包含该歌曲的播放列表失败', {
-							cause: e,
-						}),
-				)
-			})
-			.andThen((playlists) => okAsync(playlists))
+					return row?.present === 1
+				},
+			),
+			(cause) => new DatabaseError('判断歌单是否包含歌曲失败', { cause }),
+		)
 	}
 
 	/**

@@ -33,8 +33,12 @@ export const playlistKeys = {
 		[...playlistKeys.all, 'playlistMetadata', playlistId] as const,
 	playlistsContainingTrack: (id: number | string | undefined) =>
 		[...playlistKeys.all, 'playlistsContainingTrack', id] as const,
-	allPlaylistsContainingTrack: (id: number | string | undefined) =>
-		[...playlistKeys.all, 'allPlaylistsContainingTrack', id] as const,
+	containsTrack: (playlistId: number, uniqueKey: string | undefined) =>
+		[
+			...playlistKeys.playlistContents(playlistId),
+			'containsTrack',
+			uniqueKey,
+		] as const,
 	searchTracksInPlaylist: (playlistId: number, query: string) =>
 		[...playlistKeys.all, 'searchTracksInPlaylist', playlistId, query] as const,
 	searchPlaylists: (query: string) =>
@@ -112,19 +116,20 @@ export const usePlaylistsContainingTrack = (uniqueKey: string | undefined) => {
 	})
 }
 
-export const useAllPlaylistsContainingTrack = (
+export const usePlaylistContainsTrack = (
+	playlistId: number,
 	uniqueKey: string | undefined,
 ) => {
 	return useTracedQuery({
-		span: { name: 'playlist.all_containing_track' },
-		queryKey: playlistKeys.allPlaylistsContainingTrack(uniqueKey),
+		span: { name: 'playlist.contains_track' },
+		queryKey: playlistKeys.containsTrack(playlistId, uniqueKey),
 		queryFn:
 			uniqueKey !== undefined
 				? ({ span }) =>
 						returnOrThrowAsync(
 							playlistService
 								.withTrace(span)
-								.getPlaylistsContainingTrackByUniqueKey(uniqueKey),
+								.containsTrack(playlistId, uniqueKey),
 						)
 				: skipToken,
 		enabled: uniqueKey !== undefined,

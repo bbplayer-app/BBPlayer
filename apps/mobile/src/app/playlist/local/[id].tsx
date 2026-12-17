@@ -58,7 +58,7 @@ import {
 } from '@/hooks/mutations/db/playlist'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import {
-	useAllPlaylistsContainingTrack,
+	usePlaylistContainsTrack,
 	usePlaylistContents,
 	usePlaylistContentsInfinite,
 	usePlaylistMetadata,
@@ -320,8 +320,10 @@ function LocalPlaylistContent({
 
 	const openModal = useModalStore((state) => state.open)
 
-	const { data: playlistsContainingCurrentTrack } =
-		useAllPlaylistsContainingTrack(currentTrack?.uniqueKey)
+	const { data: isCurrentTrackInPlaylist } = usePlaylistContainsTrack(
+		Number(id),
+		currentTrack?.uniqueKey,
+	)
 
 	const allLoadedTracks =
 		(
@@ -499,10 +501,6 @@ function LocalPlaylistContent({
 	const [visibleTrackKeys, setVisibleTrackKeys] = useState<string[]>([])
 	const [isLocatingCurrentTrack, setIsLocatingCurrentTrack] = useState(false)
 	const lastCurrentTrackLookupPageCountRef = useRef<number | null>(null)
-
-	const isCurrentTrackInPlaylist = playlistsContainingCurrentTrack?.some(
-		(playlist) => playlist.id === Number(id),
-	)
 
 	const isCurrentTrackVisible =
 		!currentTrackKey || visibleTrackKeys.includes(currentTrackKey)
