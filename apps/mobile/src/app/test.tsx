@@ -21,7 +21,8 @@ import { alert } from '@/components/modals/AlertModal'
 import { SyncFailuresSheet } from '@/features/playlist/local/components/SyncFailuresSheet'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import { useModalStore } from '@/hooks/stores/useModalStore'
-import db, { expoDb } from '@/lib/db/db'
+import { importDatabaseFile } from '@/lib/backup/import'
+import db from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
 import { sharedPlaylistFacade } from '@/lib/facades/sharedPlaylist'
 import lyricService from '@/lib/services/lyricService'
@@ -351,30 +352,13 @@ export default function TestPage() {
 								return
 							}
 
-							const pickedFile = new File(result.assets[0].uri)
-							const dbDir = new Directory(Paths.document, 'SQLite')
-							const dbFile = new File(dbDir, 'db.db')
+							await importDatabaseFile(new File(result.assets[0].uri))
 
-							if (!dbDir.exists) {
-								dbDir.create()
+							try {
+								await Expo.reloadAppAsync()
+							} catch (error) {
+								toastAndLogError('导入成功，请手动重启应用', error, 'TestPage')
 							}
-
-							expoDb.closeSync()
-
-							// WAL 模式下旧的 -wal/-shm 会被套用到新文件上，必须一起删掉
-							for (const file of [
-								dbFile,
-								new File(dbDir, 'db.db-wal'),
-								new File(dbDir, 'db.db-shm'),
-							]) {
-								if (file.exists) {
-									file.delete()
-								}
-							}
-
-							pickedFile.copySync(dbFile)
-
-							toast.success('导入成功')
 						} catch (error) {
 							toastAndLogError('导入数据库失败', error, 'TestPage')
 						}

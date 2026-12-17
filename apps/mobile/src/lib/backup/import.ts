@@ -22,11 +22,22 @@ let restoreInProgress = false
  * 恢复完成后需要重启应用以刷新内存中的设置。
  */
 export async function restoreBackup(filePath: string): Promise<void> {
+	await withRestoreLock(() => performRestoreBackup(filePath))
+}
+
+export async function importDatabaseFile(file: File): Promise<void> {
+	await withRestoreLock(async () => {
+		await restoreDatabase(file, expoDb)
+		clearLegacyMigrationKeys()
+	})
+}
+
+async function withRestoreLock(restore: () => Promise<void>) {
 	if (restoreInProgress) throw new Error('已有备份正在恢复，请等待完成')
 	restoreInProgress = true
 
 	try {
-		await performRestoreBackup(filePath)
+		await restore()
 	} finally {
 		restoreInProgress = false
 	}
@@ -59,7 +70,7 @@ async function performRestoreBackup(filePath: string): Promise<void> {
 		throw new Error('备份文件无效：缺少 database.db')
 	}
 
-	await restoreDatabaseBytes(await dbEntry.async('uint8array'), expoDb)
+	await restoreDatabase(await dbEntry.async('uint8array'), expoDb)
 
 	// The restored database now owns migration state. Never let this device's
 	// legacy MMKV flags seed state for a different database.
@@ -95,8 +106,8 @@ async function performRestoreBackup(filePath: string): Promise<void> {
 }
 
 /** Validate a staged snapshot and atomically copy it into an open database. */
-export async function restoreDatabaseBytes(
-	dbBytes: Uint8Array,
+async function restoreDatabase(
+	source: Uint8Array | File,
 	destination: SQLite.SQLiteDatabase,
 ): Promise<void> {
 	// Stage and validate before touching the live database. SQLite's backup API
@@ -107,8 +118,18 @@ export async function restoreDatabaseBytes(
 	)
 
 	try {
-		await stagedFile.write(dbBytes)
-		const tempDb = SQLite.openDatabaseSync(stagedFile.uri)
+		if (source instanceof File) {
+			await source.copy(stagedFile)
+		} else {
+			await stagedFile.write(source)
+		}
+
+		// Expo SQLite 会把数据库名拼到目录后，完整 URI 作为文件名会打开另一个空库。
+		const tempDb = SQLite.openDatabaseSync(
+			stagedFile.name,
+			{ useNewConnection: true },
+			Paths.cache.uri,
+		)
 
 		try {
 			const check = tempDb.getFirstSync<{ quick_check: string }>(
@@ -116,7 +137,28 @@ export async function restoreDatabaseBytes(
 			)
 
 			if (check?.quick_check !== 'ok') throw new Error('备份数据库损坏')
-			tempDb.execSync('DELETE FROM playlist_sync_queue')
+
+			const tables = new Set(
+				tempDb
+					.getAllSync<{ name: string }>(
+						"SELECT name FROM sqlite_master WHERE type = 'table'",
+					)
+					.map((table) => table.name),
+			)
+
+			if (
+				!['playlists', 'tracks', 'playlist_tracks'].every((name) =>
+					tables.has(name),
+				)
+			) {
+				throw new Error('备份数据库缺少歌单或歌曲表')
+			}
+
+			// 备份恢复时丢弃待同步操作。测试页导入原始数据库时保留队列。
+			if (source instanceof Uint8Array && tables.has('playlist_sync_queue')) {
+				tempDb.execSync('DELETE FROM playlist_sync_queue')
+			}
+
 			await SQLite.backupDatabaseAsync({
 				sourceDatabase: tempDb,
 				destDatabase: destination,
