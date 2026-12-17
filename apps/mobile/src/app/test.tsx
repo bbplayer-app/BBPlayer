@@ -4,6 +4,7 @@ import { TrueSheet } from '@lodev09/react-native-true-sheet'
 import * as Sentry from '@sentry/react-native'
 import dayjs from 'dayjs'
 import { asc, sql } from 'drizzle-orm'
+import * as Expo from 'expo'
 import * as DocumentPicker from 'expo-document-picker'
 import { Directory, File, Paths } from 'expo-file-system'
 import { router } from 'expo-router'
@@ -163,7 +164,6 @@ export default function TestPage() {
 
 		try {
 			if (isUpdatePending) {
-				expoDb.closeSync()
 				await Updates.reloadAsync()
 
 				return
@@ -186,7 +186,6 @@ export default function TestPage() {
 					description: '现在更新',
 				})
 				setTimeout(() => {
-					expoDb.closeSync()
 					void Updates.reloadAsync()
 				}, 1000)
 			}
@@ -530,9 +529,7 @@ export default function TestPage() {
 						mode='contained'
 						onPress={() => {
 							storage.set('first_open', true)
-							expoDb.closeSync()
-							const { DevSettings } = require('react-native')
-							DevSettings.reload()
+							void Expo.reloadAppAsync()
 						}}
 						style={styles.button}
 					>

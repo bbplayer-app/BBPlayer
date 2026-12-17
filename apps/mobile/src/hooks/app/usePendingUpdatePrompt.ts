@@ -2,7 +2,6 @@ import * as Updates from 'expo-updates'
 import { useEffect, useRef } from 'react'
 import { AppState } from 'react-native'
 
-import { expoDb } from '@/lib/db/db'
 import log from '@/utils/log'
 import toast from '@/utils/toast'
 
@@ -10,7 +9,6 @@ const logger = log.extend('usePendingUpdatePrompt')
 
 async function restartToApplyUpdate() {
 	try {
-		expoDb.closeSync()
 		await Updates.reloadAsync()
 	} catch (error) {
 		logger.error('update.ota.reload_failed', {}, error)

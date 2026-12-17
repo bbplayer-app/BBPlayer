@@ -5,6 +5,12 @@
 项目的 CHANGELOG 格式符合 [Keep a Changelog]，
 且版本号遵循 [Semantic Versioning]。 ~~(然而，事实上遵循的是 [Pride Versioning])~~
 
+## [UNRELEASED]
+
+### Fixed
+
+- 修复应用热更新或修改数据分享设置后重启时，音乐库偶发查询失败的问题
+
 ## [2.10.0] - 2026-12-13
 
 ### Added
