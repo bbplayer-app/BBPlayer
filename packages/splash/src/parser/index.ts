@@ -4,14 +4,7 @@ import { parseTimeTag } from '../utils/time'
 
 import { parseSpans } from './spans'
 
-/**
- * 解析 SPL (Salt Player Lyrics) 格式歌词
- *
- * @param lrcContent SPL/LRC 格式的歌词字符串
- * @returns 解析后的歌词数据对象 {@link SplLyricData}
- * @throws {SplParseError} 当遇到无法解析的行时抛出错误
- */
-export function parseSpl(lrcContent: string): SplLyricData {
+function parseRawLines(lrcContent: string) {
 	const lines = lrcContent.split(/\r?\n/)
 	const meta: Record<string, string> = {}
 	const rawLinesMap = new Map<number, RawLine[]>()
@@ -81,6 +74,18 @@ export function parseSpl(lrcContent: string): SplLyricData {
 		})
 	}
 
+	return { meta, rawLinesMap }
+}
+
+/**
+ * 解析 SPL (Salt Player Lyrics) 格式歌词
+ *
+ * @param lrcContent SPL/LRC 格式的歌词字符串
+ * @returns 解析后的歌词数据对象 {@link SplLyricData}
+ * @throws {SplParseError} 当遇到无法解析的行时抛出错误
+ */
+export function parseSpl(lrcContent: string): SplLyricData {
+	const { meta, rawLinesMap } = parseRawLines(lrcContent)
 	const sortedTimes = Array.from(rawLinesMap.keys()).sort((a, b) => a - b)
 
 	const finalLines: LyricLine[] = []
@@ -139,6 +144,34 @@ export function parseSpl(lrcContent: string): SplLyricData {
 		meta,
 		lines: finalLines,
 	}
+}
+
+/** 将混排的 SPL 主歌词与翻译拆分，保留原始逐字时间标记。 */
+export function splitSplLyrics(lrcContent: string) {
+	const { meta, rawLinesMap } = parseRawLines(lrcContent)
+
+	if (rawLinesMap.size === 0) {
+		throw new SplParseError(1, '未找到歌词时间戳')
+	}
+
+	const main = Object.entries(meta).map(([key, value]) => `[${key}:${value}]`)
+	const translations: string[] = []
+	const sortedTimes = Array.from(rawLinesMap.keys()).sort((a, b) => a - b)
+
+	for (const time of sortedTimes) {
+		const minutes = Math.floor(time / 60000)
+		const seconds = Math.floor((time % 60000) / 1000)
+		const milliseconds = time % 1000
+		const tag = `[${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(milliseconds).padStart(3, '0')}]`
+		const [primary, ...secondary] = rawLinesMap.get(time)!
+		main.push(tag + primary.content)
+
+		if (secondary.length > 0) {
+			translations.push(tag + secondary.map((line) => line.content).join(' '))
+		}
+	}
+
+	return { lrc: main.join('\n'), tlyric: translations.join('\n') }
 }
 
 /**

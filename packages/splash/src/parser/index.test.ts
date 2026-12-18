@@ -1,4 +1,6 @@
-import { parseSpl, verify } from './index'
+import { parseAndMergeLyrics } from './merge'
+
+import { parseSpl, splitSplLyrics, verify } from './index'
 
 describe('SPL Parser Integration (整体集成测试)', () => {
 	test('应该解析基础 LRC', () => {
@@ -159,5 +161,34 @@ describe('verify', () => {
 		expect(result.isValid).toBe(false)
 		expect(result.error.line).toBe(1)
 		expect(result.error.message).toContain('未找到时间戳')
+	})
+})
+
+describe('splitSplLyrics', () => {
+	test('拆分显式和隐式翻译，保留逐字标记及元数据', () => {
+		const input = `\uFEFF[ti:Title]\r\n[00:01.00]Hello<00:01.50> world[00:02.00]\r\n你好\r\n[00:03.00]Next\r\n[00:01.000]世界\r\n[00:03.00]下一句`
+		const result = splitSplLyrics(input)
+		expect(result.lrc).toBe(
+			'[ti:Title]\n[00:01.000]Hello<00:01.50> world[00:02.00]\n[00:03.000]Next',
+		)
+		expect(result.tlyric).toBe('[00:01.000]你好 世界\n[00:03.000]下一句')
+		const merged = parseAndMergeLyrics(result)
+		expect(merged[0].spans).toEqual(parseSpl(input).lines[0].spans)
+		expect(merged[0].translation).toBe('你好 世界')
+	})
+
+	test('展开重复时间戳并保留空白时间行', () => {
+		const result = splitSplLyrics('[00:01.00][00:03.00]Main\n翻译\n[00:05.00]')
+		expect(result.lrc).toBe('[00:01.000]Main\n[00:03.000]Main\n[00:05.000]')
+		expect(result.tlyric).toBe('[00:01.000]翻译\n[00:03.000]翻译')
+	})
+
+	test('支持没有翻译的 LRC，并拒绝无时间戳的文件', () => {
+		expect(splitSplLyrics('[00:01.00]Main')).toEqual({
+			lrc: '[00:01.000]Main',
+			tlyric: '',
+		})
+		expect(() => splitSplLyrics('[ti:Title]')).toThrow(/未找到歌词时间戳/)
+		expect(() => splitSplLyrics('plain text')).toThrow(/未找到时间戳/)
 	})
 })
