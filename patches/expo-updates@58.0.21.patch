@@ -23,3 +23,373 @@ diff --git a/android/src/main/java/expo/modules/updates/launcher/DatabaseLaunche
    }
  
    private fun embeddedAssetFileMap(): MutableMap<AssetEntity, String> {
+
+diff --git a/android/src/main/java/expo/modules/updates/UpdatesConfiguration.kt b/android/src/main/java/expo/modules/updates/UpdatesConfiguration.kt
+index d2173b2..4b3eab0 100644
+--- a/android/src/main/java/expo/modules/updates/UpdatesConfiguration.kt
++++ b/android/src/main/java/expo/modules/updates/UpdatesConfiguration.kt
+@@ -7,6 +7,10 @@ import android.util.Log
+ import expo.modules.core.errors.InvalidArgumentException
+ import expo.modules.updates.codesigning.CodeSigningConfiguration
+ 
++// BBPlayer's installation ID is request metadata, independent of the update's identity.
++internal fun <V> Map<String, V>.updateIdentityHeaders(): Map<String, V> =
++  filterKeys { !it.equals("x-bbplayer-installation-id", ignoreCase = true) }
++
+ enum class UpdatesConfigurationValidationResult {
+   VALID,
+   INVALID_NOT_ENABLED,
+diff --git a/android/src/main/java/expo/modules/updates/db/BuildData.kt b/android/src/main/java/expo/modules/updates/db/BuildData.kt
+index 5c91b3d..5d11d3e 100644
+--- a/android/src/main/java/expo/modules/updates/db/BuildData.kt
++++ b/android/src/main/java/expo/modules/updates/db/BuildData.kt
+@@ -2,6 +2,7 @@ package expo.modules.updates.db
+ 
+ import expo.modules.manifests.core.toMap
+ import expo.modules.updates.UpdatesConfiguration
++import expo.modules.updates.updateIdentityHeaders
+ import expo.modules.updates.db.dao.JSONDataDao
+ import expo.modules.updates.manifest.ManifestMetadata
+ import org.json.JSONObject
+@@ -57,7 +58,12 @@ object BuildData {
+     databaseBuildData: JSONObject
+   ): Boolean {
+     val configBuildData = defaultBuildData + getBuildDataFromConfig(updatesConfiguration).toMap()
+-    val dbBuildData = defaultBuildData + databaseBuildData.toMap()
++    val dbBuildData = (defaultBuildData + databaseBuildData.toMap()).toMutableMap()
++    // Old builds stored the installation ID in static build data as well.
++    val headersKey = UpdatesConfiguration.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY
++    databaseBuildData.optJSONObject(headersKey)?.let {
++      dbBuildData[headersKey] = it.toMap().updateIdentityHeaders()
++    }
+     return configBuildData == dbBuildData
+   }
+ 
+@@ -84,7 +90,7 @@ object BuildData {
+ 
+   private fun getBuildDataFromConfig(updatesConfiguration: UpdatesConfiguration): JSONObject {
+     val requestHeadersJSON = JSONObject().apply {
+-      for ((key, value) in updatesConfiguration.requestHeaders) put(key, value)
++      for ((key, value) in updatesConfiguration.requestHeaders.updateIdentityHeaders()) put(key, value)
+     }
+     val buildData = JSONObject().apply {
+       put(UpdatesConfiguration.UPDATES_CONFIGURATION_UPDATE_URL_KEY, updatesConfiguration.updateUrl.toString())
+diff --git a/android/src/main/java/expo/modules/updates/manifest/EmbeddedUpdate.kt b/android/src/main/java/expo/modules/updates/manifest/EmbeddedUpdate.kt
+index 3778c7e..f7ff94b 100644
+--- a/android/src/main/java/expo/modules/updates/manifest/EmbeddedUpdate.kt
++++ b/android/src/main/java/expo/modules/updates/manifest/EmbeddedUpdate.kt
+@@ -4,6 +4,7 @@ import android.net.Uri
+ import android.util.Log
+ import expo.modules.jsonutils.getNullable
+ import expo.modules.updates.UpdatesConfiguration
++import expo.modules.updates.updateIdentityHeaders
+ import expo.modules.updates.db.entity.AssetEntity
+ import expo.modules.updates.db.entity.UpdateEntity
+ import expo.modules.updates.db.enums.UpdateStatus
+@@ -93,7 +94,7 @@ class EmbeddedUpdate private constructor(
+       runtimeVersion = configuration.getRuntimeVersion(),
+       assets = manifest.getAssets(),
+       url = configuration.originalEmbeddedUpdateUrl,
+-      requestHeaders = configuration.originalEmbeddedRequestHeaders
++      requestHeaders = configuration.originalEmbeddedRequestHeaders.updateIdentityHeaders()
+     )
+   }
+ }
+diff --git a/android/src/main/java/expo/modules/updates/manifest/ExpoUpdatesUpdate.kt b/android/src/main/java/expo/modules/updates/manifest/ExpoUpdatesUpdate.kt
+index f44bb15..2c757e6 100644
+--- a/android/src/main/java/expo/modules/updates/manifest/ExpoUpdatesUpdate.kt
++++ b/android/src/main/java/expo/modules/updates/manifest/ExpoUpdatesUpdate.kt
+@@ -5,6 +5,7 @@ import android.util.Log
+ import expo.modules.jsonutils.getNullable
+ import expo.modules.jsonutils.require
+ import expo.modules.updates.UpdatesConfiguration
++import expo.modules.updates.updateIdentityHeaders
+ import expo.modules.updates.UpdatesUtils
+ import expo.modules.updates.db.entity.AssetEntity
+ import expo.modules.updates.db.entity.UpdateEntity
+@@ -121,7 +122,7 @@ class ExpoUpdatesUpdate private constructor(
+         assets = resolvedManifest.getAssets(),
+         extensions = extensions,
+         url = configuration.updateUrl,
+-        requestHeaders = configuration.requestHeaders
++        requestHeaders = configuration.requestHeaders.updateIdentityHeaders()
+       )
+ 
+       update.assetEntityList.forEach { asset ->
+diff --git a/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyDevelopmentClient.kt b/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyDevelopmentClient.kt
+index 6da8df0..7ac81a2 100644
+--- a/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyDevelopmentClient.kt
++++ b/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyDevelopmentClient.kt
+@@ -1,6 +1,7 @@
+ package expo.modules.updates.selectionpolicy
+ 
+ import expo.modules.updates.UpdatesConfiguration
++import expo.modules.updates.updateIdentityHeaders
+ import expo.modules.updates.db.entity.UpdateEntity
+ import org.json.JSONObject
+ 
+@@ -18,6 +19,6 @@ class LauncherSelectionPolicyDevelopmentClient(
+   ): UpdateEntity? =
+     updates
+       .filter { runtimeVersion == it.runtimeVersion && SelectionPolicies.matchesFilters(it, filters) }
+-      .filter { (it.url == null && it.requestHeaders == null) || (it.url == config?.updateUrl && it.requestHeaders == config?.requestHeaders) }
++      .filter { (it.url == null && it.requestHeaders == null) || (it.url == config?.updateUrl && it.requestHeaders?.updateIdentityHeaders() == config?.requestHeaders?.updateIdentityHeaders()) }
+       .maxByOrNull { it.commitTime }
+ }
+diff --git a/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyFilterAware.kt b/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyFilterAware.kt
+index da9df9b..4b0e694 100644
+--- a/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyFilterAware.kt
++++ b/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyFilterAware.kt
+@@ -1,6 +1,7 @@
+ package expo.modules.updates.selectionpolicy
+ 
+ import expo.modules.updates.UpdatesConfiguration
++import expo.modules.updates.updateIdentityHeaders
+ import expo.modules.updates.db.entity.UpdateEntity
+ import org.json.JSONObject
+ 
+@@ -21,6 +22,6 @@ class LauncherSelectionPolicyFilterAware(
+   ): UpdateEntity? =
+     updates
+       .filter { runtimeVersion == it.runtimeVersion && SelectionPolicies.matchesFilters(it, filters) }
+-      .filter { (it.url == null && it.requestHeaders == null) || (it.url == config.updateUrl && it.requestHeaders == config.requestHeaders) }
++      .filter { (it.url == null && it.requestHeaders == null) || (it.url == config.updateUrl && it.requestHeaders?.updateIdentityHeaders() == config.requestHeaders.updateIdentityHeaders()) }
+       .maxByOrNull { it.commitTime }
+ }
+diff --git a/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyDevelopmentClient.kt b/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyDevelopmentClient.kt
+index 2338280..8499846 100644
+--- a/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyDevelopmentClient.kt
++++ b/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyDevelopmentClient.kt
+@@ -1,6 +1,7 @@
+ package expo.modules.updates.selectionpolicy
+ 
+ import expo.modules.updates.UpdatesConfiguration
++import expo.modules.updates.updateIdentityHeaders
+ import expo.modules.updates.db.entity.UpdateEntity
+ import expo.modules.updates.loader.UpdateDirective
+ import org.json.JSONObject
+@@ -36,7 +37,7 @@ class LoaderSelectionPolicyDevelopmentClient(private val config: UpdatesConfigur
+     }
+ 
+     // if new update doesn't match the configured request headers, don't load it
+-    if (newUpdate.requestHeaders != null && newUpdate.requestHeaders != config?.requestHeaders) {
++    if (newUpdate.requestHeaders != null && newUpdate.requestHeaders?.updateIdentityHeaders() != config?.requestHeaders?.updateIdentityHeaders()) {
+       return false
+     }
+ 
+@@ -46,7 +47,7 @@ class LoaderSelectionPolicyDevelopmentClient(private val config: UpdatesConfigur
+     }
+ 
+     // if the launched update no longer matches the configured request headers, we should load the new update
+-    if (launchedUpdate.requestHeaders != null && launchedUpdate.requestHeaders != config?.requestHeaders) {
++    if (launchedUpdate.requestHeaders != null && launchedUpdate.requestHeaders?.updateIdentityHeaders() != config?.requestHeaders?.updateIdentityHeaders()) {
+       return true
+     }
+ 
+diff --git a/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyFilterAware.kt b/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyFilterAware.kt
+index 77a0a08..d236940 100644
+--- a/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyFilterAware.kt
++++ b/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyFilterAware.kt
+@@ -1,6 +1,7 @@
+ package expo.modules.updates.selectionpolicy
+ 
+ import expo.modules.updates.UpdatesConfiguration
++import expo.modules.updates.updateIdentityHeaders
+ import expo.modules.updates.db.entity.UpdateEntity
+ import expo.modules.updates.loader.UpdateDirective
+ import org.json.JSONObject
+@@ -40,7 +41,7 @@ class LoaderSelectionPolicyFilterAware(private val config: UpdatesConfiguration)
+     }
+ 
+     // if new update doesn't match the configured request headers, don't load it
+-    if (newUpdate.requestHeaders != null && newUpdate.requestHeaders != config.requestHeaders) {
++    if (newUpdate.requestHeaders != null && newUpdate.requestHeaders?.updateIdentityHeaders() != config.requestHeaders.updateIdentityHeaders()) {
+       return false
+     }
+ 
+@@ -50,7 +51,7 @@ class LoaderSelectionPolicyFilterAware(private val config: UpdatesConfiguration)
+     }
+ 
+     // if the launched update no longer matches the configured request headers, we should load the new update
+-    if (launchedUpdate.requestHeaders != null && launchedUpdate.requestHeaders != config.requestHeaders) {
++    if (launchedUpdate.requestHeaders != null && launchedUpdate.requestHeaders?.updateIdentityHeaders() != config.requestHeaders.updateIdentityHeaders()) {
+       return true
+     }
+ 
+diff --git a/ios/EXUpdates/AppLauncher/AppLauncherWithDatabase.swift b/ios/EXUpdates/AppLauncher/AppLauncherWithDatabase.swift
+index 80504be..b6b181f 100644
+--- a/ios/EXUpdates/AppLauncher/AppLauncherWithDatabase.swift
++++ b/ios/EXUpdates/AppLauncher/AppLauncherWithDatabase.swift
+@@ -115,7 +115,11 @@ public class AppLauncherWithDatabase: NSObject, AppLauncher {
+           filteredLaunchableUpdates.append(update)
+         }
+ 
+-        completion(nil, selectionPolicy.launchableUpdate(fromUpdates: filteredLaunchableUpdates, filters: manifestFilters))
++        let selectedUpdate = selectionPolicy.launchableUpdate(fromUpdates: filteredLaunchableUpdates, filters: manifestFilters)
++        // If the selected channel has no matching update yet, only fall back to
++        // the update embedded in the current binary.
++        let embeddedFallback = filteredLaunchableUpdates.first { $0.updateId == embeddedManifest?.updateId }
++        completion(nil, selectedUpdate ?? embeddedFallback)
+       }
+     }
+   }
+diff --git a/ios/EXUpdates/Database/UpdatesBuildData.swift b/ios/EXUpdates/Database/UpdatesBuildData.swift
+index 69cc630..94f0abf 100644
+--- a/ios/EXUpdates/Database/UpdatesBuildData.swift
++++ b/ios/EXUpdates/Database/UpdatesBuildData.swift
+@@ -63,7 +63,7 @@ internal final class UpdatesBuildData {
+   static func getBuildDataFromConfig(_ config: UpdatesConfig) -> [String: Any] {
+     return [
+       "EXUpdatesURL": config.updateUrl.absoluteString,
+-      "EXUpdatesRequestHeaders": config.requestHeaders,
++      "EXUpdatesRequestHeaders": config.requestHeaders.updateIdentityHeaders,
+       "EXUpdatesHasEmbeddedUpdate": config.hasEmbeddedUpdate
+     ]
+   }
+@@ -106,10 +106,17 @@ internal final class UpdatesBuildData {
+   }
+ 
+   internal static func isBuildDataConsistent(_ lhs: [AnyHashable: Any], _ rhs: [AnyHashable: Any]) -> Bool {
+-    let lhsWithDefault = lhs
++    var lhsWithDefault = lhs
+       .merging(defaultBuildData) { current, _ in current }
+-    let rhsWithDefault = rhs
++    var rhsWithDefault = rhs
+       .merging(defaultBuildData) { current, _ in current }
++    // Old builds stored the installation ID in static build data as well.
++    if let headers = lhsWithDefault["EXUpdatesRequestHeaders"] as? [String: Any] {
++      lhsWithDefault["EXUpdatesRequestHeaders"] = headers.updateIdentityHeaders
++    }
++    if let headers = rhsWithDefault["EXUpdatesRequestHeaders"] as? [String: Any] {
++      rhsWithDefault["EXUpdatesRequestHeaders"] = headers.updateIdentityHeaders
++    }
+     // safest dictionary comparison conversion is still in objective-c
+     // swiftlint:disable:next legacy_objc_type
+     return NSDictionary(dictionary: lhsWithDefault).isEqual(to: rhsWithDefault)
+diff --git a/ios/EXUpdates/Database/UpdatesDatabase.swift b/ios/EXUpdates/Database/UpdatesDatabase.swift
+index 7e5fb88..9e4b040 100644
+--- a/ios/EXUpdates/Database/UpdatesDatabase.swift
++++ b/ios/EXUpdates/Database/UpdatesDatabase.swift
+@@ -155,7 +155,7 @@ public final class UpdatesDatabase: NSObject {
+         update.successfulLaunchCount,
+         update.failedLaunchCount,
+         config.updateUrl.absoluteString,
+-        Self.encodeRequestHeaders(config.requestHeaders)
++        Self.encodeRequestHeaders((update.requestHeaders ?? config.requestHeaders).updateIdentityHeaders)
+       ]
+     )
+   }
+diff --git a/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyDevelopmentClient.swift b/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyDevelopmentClient.swift
+index 44760b0..9c1ff11 100644
+--- a/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyDevelopmentClient.swift
++++ b/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyDevelopmentClient.swift
+@@ -19,7 +19,7 @@ public final class LauncherSelectionPolicyDevelopmentClient: NSObject, LauncherS
+   public func launchableUpdate(fromUpdates updates: [Update], filters: [String: Any]?) -> Update? {
+     return updates
+       .filter { runtimeVersion == $0.runtimeVersion && SelectionPolicies.doesUpdate($0, matchFilters: filters) }
+-      .filter { ($0.url == nil && $0.requestHeaders == nil) || ($0.url == config?.updateUrl && $0.requestHeaders == config?.requestHeaders) }
++      .filter { ($0.url == nil && $0.requestHeaders == nil) || ($0.url == config?.updateUrl && $0.requestHeaders?.updateIdentityHeaders == config?.requestHeaders.updateIdentityHeaders) }
+       .sorted { $0.commitTime > $1.commitTime }.first
+   }
+ }
+diff --git a/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyFilterAware.swift b/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyFilterAware.swift
+index 94ae31e..100e47c 100644
+--- a/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyFilterAware.swift
++++ b/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyFilterAware.swift
+@@ -22,7 +22,7 @@ public final class LauncherSelectionPolicyFilterAware: NSObject, LauncherSelecti
+   public func launchableUpdate(fromUpdates updates: [Update], filters: [String: Any]?) -> Update? {
+     return updates
+       .filter { runtimeVersion == $0.runtimeVersion && SelectionPolicies.doesUpdate($0, matchFilters: filters) }
+-      .filter { ($0.url == nil && $0.requestHeaders == nil) || ($0.url == config.updateUrl && $0.requestHeaders == config.requestHeaders) }
++      .filter { ($0.url == nil && $0.requestHeaders == nil) || ($0.url == config.updateUrl && $0.requestHeaders?.updateIdentityHeaders == config.requestHeaders.updateIdentityHeaders) }
+       .sorted { $0.commitTime > $1.commitTime }.first
+   }
+ }
+diff --git a/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyDevelopmentClient.swift b/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyDevelopmentClient.swift
+index a08bcc7..d9b2150 100644
+--- a/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyDevelopmentClient.swift
++++ b/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyDevelopmentClient.swift
+@@ -36,7 +36,7 @@ public final class LoaderSelectionPolicyDevelopmentClient: NSObject, LoaderSelec
+     }
+ 
+     // if new update doesn't match the configured request headers, don't load it
+-    if newUpdate.requestHeaders != nil && newUpdate.requestHeaders != config?.requestHeaders {
++    if newUpdate.requestHeaders != nil && newUpdate.requestHeaders?.updateIdentityHeaders != config?.requestHeaders.updateIdentityHeaders {
+       return false
+     }
+ 
+@@ -46,7 +46,7 @@ public final class LoaderSelectionPolicyDevelopmentClient: NSObject, LoaderSelec
+     }
+ 
+     // if the launched update no longer matches the configured request headers, we should load the new update
+-    if launchedUpdate.requestHeaders != nil && launchedUpdate.requestHeaders != config?.requestHeaders {
++    if launchedUpdate.requestHeaders != nil && launchedUpdate.requestHeaders?.updateIdentityHeaders != config?.requestHeaders.updateIdentityHeaders {
+       return true
+     }
+ 
+diff --git a/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyFilterAware.swift b/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyFilterAware.swift
+index 0df4329..cfc4f6e 100644
+--- a/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyFilterAware.swift
++++ b/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyFilterAware.swift
+@@ -40,7 +40,7 @@ public final class LoaderSelectionPolicyFilterAware: NSObject, LoaderSelectionPo
+     }
+ 
+     // if new update doesn't match the configured request headers, don't load it
+-    if newUpdate.requestHeaders != nil && newUpdate.requestHeaders != config.requestHeaders {
++    if newUpdate.requestHeaders != nil && newUpdate.requestHeaders?.updateIdentityHeaders != config.requestHeaders.updateIdentityHeaders {
+       return false
+     }
+ 
+@@ -50,7 +50,7 @@ public final class LoaderSelectionPolicyFilterAware: NSObject, LoaderSelectionPo
+     }
+ 
+     // if the launched update no longer matches the configured request headers, we should load the new update
+-    if launchedUpdate.requestHeaders != nil && launchedUpdate.requestHeaders != config.requestHeaders {
++    if launchedUpdate.requestHeaders != nil && launchedUpdate.requestHeaders?.updateIdentityHeaders != config.requestHeaders.updateIdentityHeaders {
+       return true
+     }
+ 
+diff --git a/ios/EXUpdates/Update/EmbeddedUpdate.swift b/ios/EXUpdates/Update/EmbeddedUpdate.swift
+index 9928539..313f248 100644
+--- a/ios/EXUpdates/Update/EmbeddedUpdate.swift
++++ b/ios/EXUpdates/Update/EmbeddedUpdate.swift
+@@ -59,7 +59,7 @@ public final class EmbeddedUpdate: Update {
+       isDevelopmentMode: false,
+       assetsFromManifest: processedAssets,
+       url: config.originalEmbeddedUpdateUrl,
+-      requestHeaders: config.originalEmbeddedRequestHeaders
++      requestHeaders: config.originalEmbeddedRequestHeaders.updateIdentityHeaders
+     )
+   }
+ }
+diff --git a/ios/EXUpdates/Update/ExpoUpdatesUpdate.swift b/ios/EXUpdates/Update/ExpoUpdatesUpdate.swift
+index 6c92da3..14e8e55 100644
+--- a/ios/EXUpdates/Update/ExpoUpdatesUpdate.swift
++++ b/ios/EXUpdates/Update/ExpoUpdatesUpdate.swift
+@@ -94,7 +94,7 @@ public final class ExpoUpdatesUpdate: Update {
+       isDevelopmentMode: isDevelopmentMode,
+       assetsFromManifest: processedAssets,
+       url: config.updateUrl,
+-      requestHeaders: config.requestHeaders
++      requestHeaders: config.requestHeaders.updateIdentityHeaders
+     )
+   }
+ 
+diff --git a/ios/EXUpdates/UpdatesConfig.swift b/ios/EXUpdates/UpdatesConfig.swift
+index bfb41a2..d2e61cb 100644
+--- a/ios/EXUpdates/UpdatesConfig.swift
++++ b/ios/EXUpdates/UpdatesConfig.swift
+@@ -5,6 +5,13 @@
+ 
+ import Foundation
+ 
++// BBPlayer's installation ID is request metadata, independent of the update's identity.
++internal extension Dictionary where Key == String {
++  var updateIdentityHeaders: Self {
++    filter { $0.key.caseInsensitiveCompare("x-bbplayer-installation-id") != .orderedSame }
++  }
++}
++
+ @objc(EXUpdatesCheckAutomaticallyConfig)
+ public enum CheckAutomaticallyConfig: Int {
+   case Always = 0
