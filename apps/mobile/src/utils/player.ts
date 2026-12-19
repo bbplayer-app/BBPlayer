@@ -3,6 +3,7 @@ import type { Result } from 'neverthrow'
 import { err, ok } from 'neverthrow'
 
 import { trackKeys } from '@/hooks/queries/db/track'
+import { playHistoryKeys } from '@/hooks/queries/playHistory'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { bilibiliApi } from '@/lib/api/bilibili/api'
 import { queryClient } from '@/lib/config/queryClient'
@@ -250,6 +251,9 @@ async function finalizeAndRecordCurrentTrack(
 
 		void queryClient.invalidateQueries({
 			queryKey: trackKeys.history(),
+		})
+		void queryClient.invalidateQueries({
+			queryKey: playHistoryKeys.all,
 		})
 
 		await reportPlaybackHistory(uniqueKey, effectivePlayed).catch((error) =>
