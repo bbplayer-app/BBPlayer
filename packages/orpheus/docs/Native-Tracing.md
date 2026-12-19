@@ -3,7 +3,7 @@
 Orpheus 在原生侧记录两类 span：
 
 - **等待出声**：`PlaybackTracer` 记录 `playback.wait_for_audio` transaction，即用户想播但还没出声的这段时间。
-- **请求**：`BilibiliRepository.execute` 为 nav、playurl、pagelist 每次请求记录一个 `http.client` span。span 名和属性与 JS 侧 `ApiClient` 一致，所以 Sentry 里的 Bilibili API monitor 和 dashboard 会把两侧的请求放在一起统计。用属性 `bbplayer.source: native` 可以区分原生请求。
+- **请求**：`BilibiliRepository.execute` 为 nav、playurl、pagelist 每次请求记录一个 `http.client` span。span 名和属性与 JS 侧 `ApiClient` 一致，dashboard 可以按接口聚合两侧请求，用属性 `bbplayer.source: native` 区分原生请求。请求线程中断时记录 `cancelled` 状态和 `bbplayer.cancelled: true`，超时等网络错误仍记录 `RequestFailed`。Sentry 的 JS API 整体失败 monitor 按 `sdk.name:sentry.javascript.react-native` 筛选，原生 playurl monitor 使用 `bilibili.api.request_failed` 日志并排除旧客户端上报的 `interrupted`。
 
 ## 等待出声
 

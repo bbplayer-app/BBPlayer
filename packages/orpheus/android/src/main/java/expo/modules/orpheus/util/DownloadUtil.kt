@@ -656,16 +656,21 @@ object DownloadUtil {
                 } catch (e: StreamMismatchException) {
                     throw e
                 } catch (e: Exception) {
-                    if (forPlayback) OrpheusTelemetry.recordStream(uri.toString(), mapOf("kind" to "resolve_failed"))
-                    // 播放器会重试，重试耗尽才会变成 onPlayerError
-                    NativeLog.warning(
-                        LogTags.STREAM,
-                        "stream.resolve.failed",
-                        mapOf(
-                            "bilibili.bvid" to uri.getQueryParameter("bvid"),
-                        ),
-                        e,
-                    )
+                    if (BilibiliRepository.isRequestCancelled(e)) {
+                        resolveStatus = SpanStatus.CANCELLED
+                        resolveSpan?.setData("bbplayer.cancelled", true)
+                    } else {
+                        if (forPlayback) OrpheusTelemetry.recordStream(uri.toString(), mapOf("kind" to "resolve_failed"))
+                        // 播放器会重试，重试耗尽才会变成 onPlayerError
+                        NativeLog.warning(
+                            LogTags.STREAM,
+                            "stream.resolve.failed",
+                            mapOf(
+                                "bilibili.bvid" to uri.getQueryParameter("bvid"),
+                            ),
+                            e,
+                        )
+                    }
                     throw IOException("Resolve Url Failed: ${e.message}", e)
                 } finally {
                     PlaybackTracer.onResolveFinished(resolveSpan, resolveStatus)

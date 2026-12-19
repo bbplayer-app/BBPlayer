@@ -14,6 +14,8 @@ import io.sentry.TransactionOptions
 import retrofit2.Call
 import retrofit2.Response
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -34,6 +36,14 @@ data class ResolvedAudio(
 
 object BilibiliRepository {
 
+    // Media3 取消加载时会中断线程，Okio 随即抛出 InterruptedIOException("interrupted")。
+    // SocketTimeoutException 同样继承 InterruptedIOException，但仍属于真正的网络失败。
+    internal fun isRequestCancelled(error: Exception): Boolean =
+        error is InterruptedException ||
+            (error is InterruptedIOException &&
+                error !is SocketTimeoutException &&
+                (Thread.currentThread().isInterrupted || error.message == "interrupted"))
+
     private val api: BilibiliApi by lazy {
         NetworkModule.retrofit.create(BilibiliApi::class.java)
     }
@@ -49,6 +59,12 @@ object BilibiliRepository {
             val result = block(span)
             status = SpanStatus.OK
             return result
+        } catch (e: Exception) {
+            if (isRequestCancelled(e)) {
+                status = SpanStatus.CANCELLED
+                span?.setData("bbplayer.cancelled", true)
+            }
+            throw e
         } finally {
             span?.finish(status)
         }
@@ -83,8 +99,13 @@ object BilibiliRepository {
             TransactionOptions().apply { isBindToScope = false },
         )
 
-        fun finish(errorType: String?, error: Throwable? = null) {
+        fun finish(errorType: String?, error: Throwable? = null, cancelled: Boolean = false) {
             fields.forEach { (key, value) -> if (value != null) span.setData(key, value) }
+            if (cancelled) {
+                span.setData("bbplayer.cancelled", true)
+                span.finish(SpanStatus.CANCELLED)
+                return
+            }
             if (errorType == null) {
                 span.finish(SpanStatus.OK)
                 return
@@ -100,8 +121,12 @@ object BilibiliRepository {
         val response = try {
             call.execute()
         } catch (e: Exception) {
-            // IOException 是网络层失败；其他异常来自 JSON 反序列化
-            finish(if (e is IOException) "RequestFailed" else "ResponseFailed", e)
+            if (isRequestCancelled(e)) {
+                finish(null, cancelled = true)
+            } else {
+                // IOException 是网络层失败；其他异常来自 JSON 反序列化
+                finish(if (e is IOException) "RequestFailed" else "ResponseFailed", e)
+            }
             throw e
         }
 
