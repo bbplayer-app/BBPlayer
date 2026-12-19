@@ -8,7 +8,7 @@ patchedDependencies:
   '@ark/schema': 89bfbe230b7151b655d8979ead0c68ced88a48f5d18ab73a51eeb5bf7d12a0b2
   '@nandorojo/galeria@3.1.0': ee30da8dad5221898132c30f995ac405833867464557c55fb97b95318f66c8d2
   '@react-native-masked-view/masked-view': b1567c58d6c467647dc295caa57fd2c168940827e013d3e2f53ad0a31f023d68
-  expo-updates@58.0.21: 3ccad5a689f7ee2850040f6e98c241062502c507a8594f0876668bb9d4d485a7
+  expo-updates@58.0.21: f2e38952160935995ca0ba1f3473e2ee981d7ef3f6bfc2ca6e8ade18a7d9e6e9
   metro-runtime@0.87.1: f71656f37f8ad0e2e914c7a29a9e1f9aab00e7111d91f5772575981f8b73ea4c
   metro@0.87.1: 55fa38cd414c896a0c6ceac5bce15c7debcf6fc07d9515ecd14220a2ab2adc55
   number-flow-react-native@0.5.1: c39492bb503dbf42327cdea25447c3454a723e2fab7d53a9a5f2f1c7336022af
@@ -314,7 +314,7 @@ importers:
         version: 58.0.7(expo@58.0.23)(react-native-web@0.21.1(react-dom@19.2.3(react@19.3.0))(react@19.3.0))(react-native@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.0.0(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(supports-color@10.2.2)
       expo-updates:
         specifier: ~58.0.21
-        version: 58.0.21(patch_hash=3ccad5a689f7ee2850040f6e98c241062502c507a8594f0876668bb9d4d485a7)(expo-dev-client@58.0.18(expo@58.0.23)(react-native@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.0.0(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2)))(expo@58.0.23)(react-native@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.0.0(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)(supports-color@10.2.2)
+        version: 58.0.21(patch_hash=f2e38952160935995ca0ba1f3473e2ee981d7ef3f6bfc2ca6e8ade18a7d9e6e9)(expo-dev-client@58.0.18(expo@58.0.23)(react-native@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.0.0(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2)))(expo@58.0.23)(react-native@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.0.0(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)(supports-color@10.2.2)
       expo-wavy-slider:
         specifier: workspace:*
         version: link:../../packages/expo-wavy-slider
@@ -20808,7 +20808,7 @@ snapshots:
       dotenv: 17.4.2
       expo: 58.0.23(d63e66f7e09b09ee68780f0655a2748a)
       expo-router: 58.0.30(b0bc339bfebeeaa958701938e22d2708)
-      expo-updates: 58.0.21(patch_hash=3ccad5a689f7ee2850040f6e98c241062502c507a8594f0876668bb9d4d485a7)(expo-dev-client@58.0.18(expo@58.0.23)(react-native@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.0.0(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2)))(expo@58.0.23)(react-native@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.0.0(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)(supports-color@10.2.2)
+      expo-updates: 58.0.21(patch_hash=f2e38952160935995ca0ba1f3473e2ee981d7ef3f6bfc2ca6e8ade18a7d9e6e9)(expo-dev-client@58.0.18(expo@58.0.23)(react-native@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.0.0(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2)))(expo@58.0.23)(react-native@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.0.0(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)(supports-color@10.2.2)
       metro: 0.87.2(supports-color@10.2.2)
       metro-config: 0.87.2(supports-color@10.2.2)
       metro-resolver: 0.87.2
@@ -24466,7 +24466,7 @@ snapshots:
     dependencies:
       expo: 58.0.23(d63e66f7e09b09ee68780f0655a2748a)
 
-  expo-updates@58.0.21(patch_hash=3ccad5a689f7ee2850040f6e98c241062502c507a8594f0876668bb9d4d485a7)(expo-dev-client@58.0.18(expo@58.0.23)(react-native@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.0.0(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2)))(expo@58.0.23)(react-native@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.0.0(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)(supports-color@10.2.2):
+  expo-updates@58.0.21(patch_hash=f2e38952160935995ca0ba1f3473e2ee981d7ef3f6bfc2ca6e8ade18a7d9e6e9)(expo-dev-client@58.0.18(expo@58.0.23)(react-native@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.0.0(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2)))(expo@58.0.23)(react-native@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.0.0(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)(supports-color@10.2.2):
     dependencies:
       '@expo/code-signing-certificates': 0.0.7
       '@expo/env': 2.5.4(supports-color@10.2.2)

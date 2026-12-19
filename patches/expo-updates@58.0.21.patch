@@ -23,7 +23,6 @@ diff --git a/android/src/main/java/expo/modules/updates/launcher/DatabaseLaunche
    }
  
    private fun embeddedAssetFileMap(): MutableMap<AssetEntity, String> {
-
 diff --git a/android/src/main/java/expo/modules/updates/UpdatesConfiguration.kt b/android/src/main/java/expo/modules/updates/UpdatesConfiguration.kt
 index d2173b2..4b3eab0 100644
 --- a/android/src/main/java/expo/modules/updates/UpdatesConfiguration.kt
