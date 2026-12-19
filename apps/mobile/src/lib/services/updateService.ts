@@ -1,6 +1,7 @@
 import type { Span } from '@sentry/react-native'
 import * as Application from 'expo-application'
 import Constants from 'expo-constants'
+import * as Updates from 'expo-updates'
 import { err, ok, ResultAsync, type Result } from 'neverthrow'
 import { fetch, prefetchOnAppStart } from 'react-native-nitro-fetch'
 
@@ -30,10 +31,21 @@ export interface UpdateManifest {
 	forced?: boolean
 }
 
+/**
+ * 只有官方构建才会检查更新。
+ *
+ * `Updates.isEnabled` 来自原生配置里的 `updates.enabled`：从源码直接构建
+ * （包括下游二次开发）时是 false，此时既不请求官方 APK 更新清单，也不做热更新。
+ * 用原生开关而不是 extra 里的标记，是因为热更新的 public config 由发布时生成，
+ * 少注入一个环境变量就会让 OTA 之后的客户端误判自己的构建类型。
+ */
+export const isAppUpdateCheckAvailable = (): boolean =>
+	Updates.isEnabled && Boolean(getManifestUrl())
+
 export function registerUpdatePrefetch(): void {
 	const manifestUrl = getManifestUrl()
 
-	if (!manifestUrl) return
+	if (!Updates.isEnabled || !manifestUrl) return
 	void prefetchOnAppStart(manifestUrl, { prefetchKey: UPDATE_PREFETCH_KEY })
 }
 

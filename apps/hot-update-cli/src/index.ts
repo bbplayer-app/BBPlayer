@@ -6,6 +6,11 @@ import { runAdminCommand } from './commands/admin.js'
 import { showFingerprint } from './commands/fingerprint.js'
 import { publishUpdate } from './commands/publish.js'
 
+// 这个 CLI 只用于发布 BBPlayer 官方热更新。`expo export` 产出的 public config
+// 会随 manifest 一起下发给客户端，必须带上官方构建标记，否则 OTA 之后客户端
+// 会认为自己不是官方包，更新检查和遥测都会静默停掉。
+process.env.BBPLAYER_OFFICIAL_BUILD ??= '1'
+
 const COMMAND_NAMES = [
 	'publish',
 	'fingerprint',

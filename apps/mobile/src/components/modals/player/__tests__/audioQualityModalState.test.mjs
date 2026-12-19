@@ -180,6 +180,51 @@ test('createPendingSwitchTimer settle 后不再触发，且可重新 start', () 
 	assert.equal(fired, 1)
 })
 
+test('createPendingSwitchTimer restart 换成新时长从头计时（reload 回答后只等确认）', () => {
+	const { scheduler, advance } = createManualScheduler()
+	let fired = 0
+
+	const timer = createPendingSwitchTimer(
+		3000,
+		() => {
+			fired += 1
+		},
+		scheduler,
+	)
+
+	timer.start(15000)
+	advance(10000)
+	assert.equal(fired, 0)
+
+	timer.restart(3000)
+	advance(2999)
+	assert.equal(fired, 0)
+
+	advance(1)
+	assert.equal(fired, 1)
+})
+
+test('createPendingSwitchTimer 已 settle 时 restart 不再计时（事件先于 reload 回答）', () => {
+	const { scheduler, advance, pendingCount } = createManualScheduler()
+	let fired = 0
+
+	const timer = createPendingSwitchTimer(
+		3000,
+		() => {
+			fired += 1
+		},
+		scheduler,
+	)
+
+	timer.start(15000)
+	timer.settle()
+	timer.restart(3000)
+	assert.equal(pendingCount(), 0)
+
+	advance(20000)
+	assert.equal(fired, 0)
+})
+
 test('createPendingSwitchTimer dispose 后永久失效', () => {
 	const { scheduler, advance } = createManualScheduler()
 	let fired = 0

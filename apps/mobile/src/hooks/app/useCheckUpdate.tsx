@@ -1,3 +1,4 @@
+import * as Updates from 'expo-updates'
 import { useEffect } from 'react'
 
 import { useModalStore } from '@/hooks/stores/useModalStore'
@@ -8,7 +9,9 @@ import { storage } from '@/utils/mmkv'
 export default function useCheckUpdate() {
 	const open = useModalStore((state) => state.open)
 	useEffect(() => {
-		if (__DEV__) {
+		// 非官方构建不会启用 expo-updates，此时不检查安装包更新，
+		// 免得 fork 用户被引导去下载官方 APK。
+		if (__DEV__ || !Updates.isEnabled) {
 			return
 		}
 

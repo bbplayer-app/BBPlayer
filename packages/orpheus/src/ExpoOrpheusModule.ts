@@ -87,6 +87,12 @@ export type AudioQualityActualKind =
 	| 'local'
 	| 'unknown'
 
+/**
+ * 没按所选音质播放、又不是因为视频没有这一档时的原因，在加载这首时定下。
+ * - spectrum：iOS 加载这首时开着频谱，选了 MP4（频谱只能从 MP4 里取音频数据）。之后关掉频谱，这首仍是 MP4
+ */
+export type AudioQualityFallbackReason = 'spectrum'
+
 export interface AudioQualityInfo {
 	preferredQuality: AudioQualityPreference
 	actualKind: AudioQualityActualKind
@@ -96,6 +102,7 @@ export interface AudioQualityInfo {
 	isFallback: boolean
 	isFromDownloadCache: boolean
 	availableQualities?: AudioQuality[]
+	fallbackReason?: AudioQualityFallbackReason
 	/** 当前曲目各档音质 B 站标注的平均码率（bps），用于估算大小；没有的档位不出现 */
 	qualityBandwidths?: Partial<Record<AudioQuality, number>>
 }
@@ -119,7 +126,20 @@ export interface DolbySupportInfo {
 
 export interface ReloadAudioQualityResult {
 	reloaded: boolean
-	reason: 'reloaded' | 'downloaded' | 'not_bilibili' | 'no_track'
+	/**
+	 * spectrum：iOS 开着频谱，这首放的是或马上会是频谱用的 MP4，不重新加载，所选音质在关掉频谱后生效。
+	 * 换 MP4 没成功、还在放 HLS 的曲目照常切档
+	 * failed：iOS 取新音质的流失败或没有可用链接，这首接着放原来的流
+	 * not_loaded：iOS 这首还没加载（恢复会话后还没按播放，或取流失败），按播放时用新音质加载
+	 */
+	reason:
+		| 'reloaded'
+		| 'downloaded'
+		| 'not_bilibili'
+		| 'no_track'
+		| 'spectrum'
+		| 'failed'
+		| 'not_loaded'
 }
 
 export interface AndroidPlaybackErrorEvent {

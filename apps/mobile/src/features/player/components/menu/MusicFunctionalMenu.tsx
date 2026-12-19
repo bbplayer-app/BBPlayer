@@ -47,37 +47,33 @@ export function MusicFunctionalMenu({
 				/>
 				<PlayerDownloadButton onAction={handleAction} />
 			</HighFreqRow>
+			<List.Item
+				testID='player-menu-audio-quality'
+				title='默认音质'
+				description={audioQualityLabel}
+				left={(props) => (
+					<List.Icon
+						{...props}
+						icon='music-note'
+					/>
+				)}
+				onPress={() =>
+					handleAction(() => openModal('AudioQuality', { scope: 'track' }))
+				}
+			/>
 			{Platform.OS === 'android' && (
-				<>
-					<List.Item
-						testID='player-menu-audio-quality'
-						title='默认音质'
-						description={audioQualityLabel}
-						left={(props) => (
-							<List.Icon
-								{...props}
-								icon='music-note'
-							/>
-						)}
-						onPress={() =>
-							handleAction(() => openModal('AudioQuality', { scope: 'track' }))
-						}
-					/>
-					<List.Item
-						testID='player-menu-equalizer'
-						title='均衡器'
-						description={equalizerEnabled ? '已开启' : '已关闭'}
-						left={(props) => (
-							<List.Icon
-								{...props}
-								icon='equalizer'
-							/>
-						)}
-						onPress={() =>
-							handleAction(() => router.push('/settings/equalizer'))
-						}
-					/>
-				</>
+				<List.Item
+					testID='player-menu-equalizer'
+					title='均衡器'
+					description={equalizerEnabled ? '已开启' : '已关闭'}
+					left={(props) => (
+						<List.Icon
+							{...props}
+							icon='equalizer'
+						/>
+					)}
+					onPress={() => handleAction(() => router.push('/settings/equalizer'))}
+				/>
 			)}
 			<PlaybackStatusAction onAction={handleAction} />
 			<PlayerModeSwitch onAction={handleAction} />
