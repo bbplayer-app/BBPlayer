@@ -31,6 +31,11 @@ export function getPlaybackQueueRevision() {
 	return queueRevision
 }
 
+/** 队列被直接编辑前调用，使已经开始的延迟替换失效。 */
+export function invalidatePendingQueueReplacement() {
+	bumpQueueRevision()
+}
+
 async function resolveInitialMode(
 	playlistId: number | undefined,
 	parent: TraceParent,

@@ -36,7 +36,10 @@ import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStor
 import usePlayerStore from '@/hooks/stores/usePlayerStore'
 import { useDeferredSheetAction } from '@/hooks/ui/useDeferredSheetAction'
 import { useMenuActions } from '@/hooks/ui/useMenuActions'
-import { clearPlaybackQueue } from '@/lib/player/playbackSession'
+import {
+	clearPlaybackQueue,
+	invalidatePendingQueueReplacement,
+} from '@/lib/player/playbackSession'
 import { toastAndLogError } from '@/utils/error-handling'
 import * as Haptics from '@/utils/haptics'
 
@@ -272,6 +275,7 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 	}, [])
 
 	const removeTrackHandler = useCallback(async (index: number) => {
+		invalidatePendingQueueReplacement()
 		await Orpheus.removeTrack(index)
 	}, [])
 
@@ -385,6 +389,7 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 		setDrag(null)
 
 		if (active && active.from !== active.to) {
+			invalidatePendingQueueReplacement()
 			void Orpheus.moveTrack(active.from, active.to).catch((error: unknown) =>
 				toastAndLogError('调整播放队列失败', error, 'Player.Queue'),
 			)
@@ -393,6 +398,7 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 
 	const reverseRemainingQueueHandler = useCallback(async () => {
 		void Haptics.performHaptics(Haptics.AndroidHaptics.Confirm)
+		invalidatePendingQueueReplacement()
 		await Orpheus.reverseRemainingQueue()
 	}, [])
 

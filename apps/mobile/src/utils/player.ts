@@ -15,6 +15,7 @@ import type { Track } from '@/types/core/media'
 
 import { toastAndLogError } from './error-handling'
 import log, { flatErrorMessage } from './log'
+import toast from './toast'
 
 const logger = log.extend('Utils.Player')
 
@@ -190,9 +191,15 @@ async function addToQueue({
 			playlistId,
 		}
 
-		return clearQueue
+		const submitted = await (clearQueue
 			? startPlayback(options, expectedQueueRevision)
-			: enqueueTracks(options)
+			: enqueueTracks(options))
+
+		if (!submitted) {
+			toast.info('播放队列已发生变化，本次播放已取消')
+		}
+
+		return submitted
 	} catch (error) {
 		toastAndLogError('添加到播放队列失败', error, 'Utils.Player')
 
