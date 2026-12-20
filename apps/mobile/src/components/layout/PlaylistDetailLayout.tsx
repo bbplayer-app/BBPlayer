@@ -21,9 +21,11 @@ export function usePlaylistSidebar() {
 export default function PlaylistDetailLayout({
 	header,
 	children,
+	headerOutsideList = false,
 }: {
 	header: ReactElement
 	children: (listHeader: ReactElement | null) => ReactNode
+	headerOutsideList?: boolean
 }) {
 	const { colors } = useTheme()
 	const { width, isTwoPane } = useResponsiveLayout()
@@ -31,7 +33,12 @@ export default function PlaylistDetailLayout({
 	const currentTrackId = useCurrentTrackId()
 
 	if (!isTwoPane) {
-		return <View style={styles.fill}>{children(header)}</View>
+		return (
+			<View style={styles.fill}>
+				{headerOutsideList && header}
+				{children(headerOutsideList ? null : header)}
+			</View>
+		)
 	}
 
 	const paneWidth = Math.min(400, Math.max(300, width * 0.3))

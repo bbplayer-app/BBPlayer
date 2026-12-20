@@ -373,6 +373,7 @@ export default function UploaderPage() {
 			</Animated.View>
 
 			<PlaylistDetailLayout
+				headerOutsideList
 				header={
 					<View>
 						<PlaylistHeader
