@@ -29,7 +29,6 @@ import AppProviders from '@/components/providers'
 import useCheckUpdate from '@/hooks/app/useCheckUpdate'
 import { useDataCollectionSync } from '@/hooks/app/useDataCollectionSync'
 import { useFastMigrations } from '@/hooks/app/useFastMigrations'
-import usePendingUpdatePrompt from '@/hooks/app/usePendingUpdatePrompt'
 import { listenPlayerQueueChanges } from '@/hooks/queries/orpheus'
 import {
 	nowPlayingBarStore$,
@@ -195,7 +194,6 @@ function RootLayout() {
 		useFastMigrations(drizzleDb, migrations)
 
 	useCheckUpdate()
-	usePendingUpdatePrompt()
 	useDataCollectionSync()
 
 	onlineManager.setEventListener((setOnline) => {
