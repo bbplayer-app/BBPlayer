@@ -241,12 +241,24 @@ function MyPageContent() {
 								/>
 							)}
 							<List.Item
+								testID='my-play-history'
+								title='播放历史'
+								left={(props) => (
+									<List.Icon
+										{...props}
+										icon='history'
+									/>
+								)}
+								right={chevron}
+								onPress={() => router.navigate('/history/log')}
+							/>
+							<List.Item
 								testID='my-recently-played'
 								title='最近常听'
 								left={(props) => (
 									<List.Icon
 										{...props}
-										icon='history'
+										icon='chart-line'
 									/>
 								)}
 								right={chevron}
