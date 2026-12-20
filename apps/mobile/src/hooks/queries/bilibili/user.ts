@@ -10,6 +10,7 @@ import {
 	useTracedQuery,
 } from '@/hooks/utils/useTracedQuery'
 import { bilibiliApi } from '@/lib/api/bilibili/api'
+import type { BilibiliUserUploadedVideosOrder } from '@/types/apis/bilibili'
 import { returnOrThrowAsync } from '@/utils/neverthrow-utils'
 
 export const userQueryKeys = {
@@ -17,8 +18,22 @@ export const userQueryKeys = {
 	personalInformation: () =>
 		[...userQueryKeys.all, 'personalInformation'] as const,
 	recentlyPlayed: () => [...userQueryKeys.all, 'recentlyPlayed'] as const,
-	uploadedVideos: (mid: number, keyword?: string) =>
-		[...userQueryKeys.all, 'uploadedVideos', mid, keyword ?? ''] as const,
+	uploadedVideos: (
+		mid: number,
+		keyword?: string,
+		order?: BilibiliUserUploadedVideosOrder,
+	) =>
+		[
+			...userQueryKeys.all,
+			'uploadedVideos',
+			mid,
+			keyword ?? '',
+			order ?? 'pubdate',
+		] as const,
+	topUploadedVideos: (mid: number, order: BilibiliUserUploadedVideosOrder) =>
+		[...userQueryKeys.all, 'topUploadedVideos', mid, order] as const,
+	spaceCollections: (mid: number) =>
+		[...userQueryKeys.all, 'spaceCollections', mid] as const,
 	otherUserInfo: (mid: number) =>
 		[...userQueryKeys.all, 'otherUserInfo', mid] as const,
 	navInfo: (uid: string) => [...userQueryKeys.all, 'navInfo', uid] as const,
@@ -121,6 +136,7 @@ export const useRecentlyPlayed = () => {
 export const useInfiniteGetUserUploadedVideos = (
 	mid: number,
 	keyword?: string,
+	order: BilibiliUserUploadedVideosOrder = 'pubdate',
 ) => {
 	// 这个接口有风控校验
 	const hasCookie = useAppStore((s) => s.hasBilibiliCookie())
@@ -128,13 +144,14 @@ export const useInfiniteGetUserUploadedVideos = (
 
 	return useTracedInfiniteQuery({
 		span: { name: 'bilibili.user.uploaded_videos' },
-		queryKey: userQueryKeys.uploadedVideos(mid, keyword),
+		queryKey: userQueryKeys.uploadedVideos(mid, keyword, order),
 		queryFn: ({ pageParam, signal, span }) =>
 			returnOrThrowAsync(
 				bilibiliApi.withTrace(span).getUserUploadedVideos({
 					mid,
 					pn: pageParam,
 					keyword,
+					order,
 					signal,
 				}),
 			),
@@ -150,6 +167,56 @@ export const useInfiniteGetUserUploadedVideos = (
 		},
 		initialPageParam: 1,
 		staleTime: 1,
+	})
+}
+
+export const useGetTopUserUploadedVideos = (
+	mid: number,
+	order: BilibiliUserUploadedVideosOrder = 'click',
+) => {
+	return useTracedQuery({
+		span: { name: 'bilibili.user.top_uploaded_videos' },
+		queryKey: userQueryKeys.topUploadedVideos(mid, order),
+		queryFn: ({ signal, span }) =>
+			returnOrThrowAsync(
+				bilibiliApi.withTrace(span).getUserUploadedVideos({
+					mid,
+					pn: 1,
+					order,
+					pageSize: 50,
+					signal,
+				}),
+			),
+		enabled: false,
+		staleTime: 5 * 60 * 1000,
+	})
+}
+
+export const useInfiniteUserSpaceCollections = (mid: number) => {
+	const hasCookie = useAppStore((s) => s.hasBilibiliCookie())
+	const enabled = !!mid && hasCookie
+
+	return useTracedInfiniteQuery({
+		span: { name: 'bilibili.user.space_collections' },
+		queryKey: userQueryKeys.spaceCollections(mid),
+		queryFn: ({ pageParam, signal, span }) =>
+			returnOrThrowAsync(
+				bilibiliApi.withTrace(span).getUserSpaceCollections({
+					mid,
+					pageNumber: pageParam,
+					signal,
+				}),
+			),
+		enabled,
+		initialPageParam: 1,
+		getNextPageParam: (lastPage) => {
+			const { page } = lastPage.items_lists
+
+			return page.page_num * page.page_size < page.total
+				? page.page_num + 1
+				: undefined
+		},
+		staleTime: 5 * 60 * 1000,
 	})
 }
 

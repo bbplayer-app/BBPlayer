@@ -38,6 +38,10 @@ interface PlaylistHeaderProps {
 	primaryButtonTextColor?: string
 	secondaryButtonContainerColor?: string
 	secondaryButtonIconColor?: string
+	collection?: {
+		id: number
+		title: string
+	}
 }
 
 /**
@@ -56,6 +60,7 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 	primaryButtonColor,
 	primaryButtonTextColor,
 	secondaryButtonIconColor,
+	collection,
 	...props
 }: PlaylistHeaderProps) {
 	const router = useRouter()
@@ -173,6 +178,26 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 				)}
 			</View>
 
+			{collection && (
+				<TouchableRipple
+					onPress={() =>
+						router.navigate({
+							pathname: '/playlist/remote/collection/[id]',
+							params: { id: String(collection.id) },
+						})
+					}
+					style={styles.collectionLink}
+				>
+					<Text
+						variant='bodyMedium'
+						style={{ color: primaryButtonColor }}
+						numberOfLines={1}
+					>
+						合集 · {collection.title}
+					</Text>
+				</TouchableRipple>
+			)}
+
 			{resumeCard && onClickResume && (
 				<View
 					style={[
@@ -255,6 +280,13 @@ const styles = StyleSheet.create({
 	resumeCard: {
 		marginTop: 12,
 		marginHorizontal: 16,
+	},
+	collectionLink: {
+		marginHorizontal: 16,
+		marginBottom: 12,
+		paddingVertical: 6,
+		paddingHorizontal: 8,
+		borderRadius: 8,
 	},
 	sidebarResumeCard: {
 		marginHorizontal: 24,
