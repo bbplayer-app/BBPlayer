@@ -503,15 +503,17 @@ export default function UploaderPage() {
 						}
 						onEndReached={hasNextPage ? () => fetchNextPage() : undefined}
 						hasNextPage={hasNextPage}
-						ListEmptyComponent={
-							isUploadedVideosError && tracks.length === 0 ? (
-								<PlaylistError
-									text='加载投稿失败'
-									onRetry={() => void refetch()}
-									style={styles.inlineError}
-								/>
-							) : undefined
-						}
+						{...(isUploadedVideosError && tracks.length === 0
+							? {
+									ListEmptyComponent: (
+										<PlaylistError
+											text='加载投稿失败'
+											onRetry={() => void refetch()}
+											style={styles.inlineError}
+										/>
+									),
+								}
+							: {})}
 					/>
 				)}
 			</PlaylistDetailLayout>

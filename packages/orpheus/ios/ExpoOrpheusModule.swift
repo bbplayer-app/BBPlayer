@@ -68,6 +68,10 @@ public class ExpoOrpheusModule: Module {
             self?.sendEvent("onQueueChanged", [:])
         }
 
+        manager.onUserPaused = { [weak self] in
+            self?.sendEvent("onUserPaused", [:])
+        }
+
         manager.onPlaybackSpeedChanged = { [weak self] speed in
             self?.sendEvent("onPlaybackSpeedChanged", ["speed": speed])
         }
@@ -93,6 +97,7 @@ public class ExpoOrpheusModule: Module {
             "onTrackStarted",
             "onTrackFinished",
             "onQueueChanged",
+            "onUserPaused",
             "onCoverDownloadProgress",
             "onExportProgress",
             "onStatusBarLyricsStatusChanged",
@@ -258,7 +263,7 @@ public class ExpoOrpheusModule: Module {
         OrpheusPlayerManager.shared.addToEnd(tracks: tracks, startFromId: startFromId, clearQueue: clearQueue)
     }.runOnQueue(.main)
 
-    AsyncFunction("playNext") { (track: Track) in
+    AsyncFunction("playNext") { (track: Track) -> Bool in
         OrpheusPlayerManager.shared.addToNext(track: track)
     }.runOnQueue(.main)
 

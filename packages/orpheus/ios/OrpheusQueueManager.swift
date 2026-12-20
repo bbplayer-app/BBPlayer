@@ -252,38 +252,49 @@ class OrpheusQueueManager {
         }
     }
 
-    func insertNext(track: Track) {
+    func insertNext(track: Track) -> Bool {
+        let existing = backingQueue.firstIndex(where: { $0.id == track.id })
+        if let existing, existing == currentIndex {
+            return false
+        }
+
+        let previousIds = backingQueue.map(\.id)
+        let previousCurrentIndex = currentIndex
+        let previousShuffleIndices = shuffleIndices
+
         // As on Android, a track already in the queue moves instead of appearing twice.
-        if let existing = backingQueue.firstIndex(where: { $0.id == track.id }) {
-            guard existing != currentIndex else { return }
+        if let existing {
             _ = removeTrack(at: existing)
         }
 
         if backingQueue.isEmpty {
-             append(tracks: [track])
-             return
+            append(tracks: [track])
+        } else {
+            let insertIndex = currentIndex + 1
+            backingQueue.insert(track, at: insertIndex)
+
+            if var indices = shuffleIndices {
+                // We inserted at `insertIndex`.
+                // Any index >= insertIndex in `indices` needs to be incremented.
+                for i in 0..<indices.count {
+                    if indices[i] >= insertIndex {
+                        indices[i] += 1
+                    }
+                }
+
+                // Now add our new item (which is at `insertIndex`) to the playback order
+                // It should be after current PLAYBACK position.
+                let currentPlaybackPos = getPlaybackIndex(for: currentIndex)
+                let targetPlaybackPos = currentPlaybackPos + 1
+                indices.insert(insertIndex, at: targetPlaybackPos)
+
+                shuffleIndices = indices
+            }
         }
-        
-        let insertIndex = currentIndex + 1
-        backingQueue.insert(track, at: insertIndex)
-        
-        if var indices = shuffleIndices {
-             // We inserted at `insertIndex`.
-             // Any index >= insertIndex in `indices` needs to be incremented.
-             for i in 0..<indices.count {
-                 if indices[i] >= insertIndex {
-                     indices[i] += 1
-                 }
-             }
-             
-             // Now add our new item (which is at `insertIndex`) to the playback order
-             // It should be after current PLAYBACK position.
-             let currentPlaybackPos = getPlaybackIndex(for: currentIndex)
-             let targetPlaybackPos = currentPlaybackPos + 1
-             indices.insert(insertIndex, at: targetPlaybackPos)
-             
-             shuffleIndices = indices
-        }
+
+        return backingQueue.map(\.id) != previousIds
+            || currentIndex != previousCurrentIndex
+            || shuffleIndices != previousShuffleIndices
     }
     
     func clear() {

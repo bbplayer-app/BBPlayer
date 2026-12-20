@@ -447,6 +447,8 @@ export type OrpheusEvents = {
 	}): void
 	onStatusBarLyricsStatusChanged(): void
 	onQueueChanged(): void
+	/** 用户通过系统媒体控制或原生浮窗暂停播放；播放器内部暂停不会触发 */
+	onUserPaused(): void
 	/** 仅 Android：与播放服务的连接失败且重连也失败，播放器在本次运行中不可用 */
 	onControllerConnectFailed(event: { message: string }): void
 	/** 仅 Android：当前这首结尾的过渡计划或进度变化 */
@@ -676,16 +678,18 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 		clearQueue?: boolean,
 	): Promise<void>
 	/**
+	 * 原生 Sentry SDK 初始化完成后调用：把 SDK 初始化之前产生的播放器状态（context、tag）补写到原生 scope。
+	 */
+	syncTelemetry(): void
+	/**
 	 * 将 `track` 放到当前曲目之后。
 	 *
 	 * 如果队列中已经存在同一曲目，会移动已有项而不是重复添加；当前正在播放的同一曲目不会被移动。
 	 * 随机播放模式下也会同步更新遍历顺序，让该曲目成为逻辑上的下一首。
+	 *
+	 * @returns 是否实际修改了队列。
 	 */
-	/**
-	 * 原生 Sentry SDK 初始化完成后调用：把 SDK 初始化之前产生的播放器状态（context、tag）补写到原生 scope。
-	 */
-	syncTelemetry(): void
-	playNext(track: Track): Promise<void>
+	playNext(track: Track): Promise<boolean>
 	/**
 	 * 按索引移除队列项。
 	 *

@@ -25,6 +25,7 @@ final class Events {
     var started: [(id: String, reason: TransitionReason)] = []
     var finished: [(id: String, position: Double, duration: Double)] = []
     var errors: [String] = []
+    var userPauses = 0
 }
 
 struct Fixture {
@@ -78,6 +79,7 @@ func makeFixture() -> Fixture {
     manager.onTrackStarted = { events.started.append(($0, $1)) }
     manager.onTrackFinished = { events.finished.append(($0, $1, $2)) }
     manager.onPlayerError = { events.errors.append($0) }
+    manager.onUserPaused = { events.userPauses += 1 }
     pump()
     return Fixture(manager: manager, player: AVPlayer.created.last!, events: events)
 }
@@ -469,8 +471,16 @@ test("the lock screen buttons act on the player") {
     let center = MPRemoteCommandCenter.shared()
     _ = center.togglePlayPauseCommand.handler?(MPRemoteCommandEvent())
     check(f.player.rate == 0, "toggle should pause")
+    check(f.events.userPauses == 1, "a remote pause should be reported as a user pause")
     _ = center.togglePlayPauseCommand.handler?(MPRemoteCommandEvent())
     check(f.player.rate > 0, "toggle should play")
+    _ = center.pauseCommand.handler?(MPRemoteCommandEvent())
+    check(f.player.rate == 0, "pause should pause")
+    check(f.events.userPauses == 2, "the pause command should be reported as a user pause")
+    f.manager.play()
+    f.manager.pause()
+    check(f.events.userPauses == 2, "an internal pause must not be reported as a user pause")
+    f.manager.play()
     _ = center.nextTrackCommand.handler?(MPRemoteCommandEvent())
     check(f.manager.getCurrentTrack()?.id == "B", "next should move to B")
 }
@@ -674,12 +684,15 @@ test("the queue wraps around only when it repeats") {
 
 test("play next moves a queued track instead of adding a copy") {
     let queue = queueOf(["A", "B", "C"])
-    queue.insertNext(track: track("C"))
+    check(queue.insertNext(track: track("C")), "moving C should change the queue")
     check(ids(queue.getPlaybackQueue()) == ["A", "C", "B"], "C should move up behind A")
-    queue.insertNext(track: track("A"))
+    check(!queue.insertNext(track: track("A")), "the current track should not change the queue")
     check(ids(queue.getPlaybackQueue()) == ["A", "C", "B"], "the current track should stay where it is")
-    queue.insertNext(track: track("D"))
+    check(!queue.insertNext(track: track("C")), "a track already next should not change the queue")
+    check(ids(queue.getPlaybackQueue()) == ["A", "C", "B"], "C should still be next")
+    check(queue.insertNext(track: track("D")), "a new track should change the queue")
     check(ids(queue.getPlaybackQueue()) == ["A", "D", "C", "B"], "a new track should come next")
+    check(!queue.insertNext(track: track("D")), "a track already next should not change the queue")
 }
 
 test("play next while shuffled comes right after the current track") {

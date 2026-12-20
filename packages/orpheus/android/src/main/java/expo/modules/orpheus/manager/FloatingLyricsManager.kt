@@ -43,6 +43,8 @@ class FloatingLyricsManager(private val context: Context, private val player: Ex
 
     /** Callback invoked when the user clicks "清空歌词" in the settings panel. */
     var onClearLyricsRequested: ((trackId: String) -> Unit)? = null
+    /** Callback invoked when the user pauses from the floating controls. */
+    var onPauseByUser: (() -> Unit)? = null
 
     private var currentLine: LyricsLine? = null
     private var currentProgressMs: Long = 0L
@@ -264,7 +266,12 @@ class FloatingLyricsManager(private val context: Context, private val player: Ex
         controlsRow.addView(createControlButton(R.drawable.outline_skip_previous_24) { player?.seekToPreviousMediaItem() })
         controlsRow.addView(View(uiContext), LinearLayout.LayoutParams(40, 1))
         playPauseButton = createControlButton(if (player?.isPlaying == true) R.drawable.outline_pause_24 else R.drawable.outline_play_arrow_24) {
-            if (player?.isPlaying == true) player.pause() else player?.play()
+            if (player?.isPlaying == true) {
+                val pauseByUser = onPauseByUser
+                if (pauseByUser != null) pauseByUser() else player.pause()
+            } else {
+                player?.play()
+            }
         }.apply { textSize = 28f }
         controlsRow.addView(playPauseButton)
         controlsRow.addView(View(uiContext), LinearLayout.LayoutParams(40, 1))

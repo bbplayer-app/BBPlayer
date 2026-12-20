@@ -42,6 +42,7 @@ import { usePlayerStore } from '@/hooks/stores/usePlayerStore'
 import { initializeSentry } from '@/lib/config/sentry'
 import drizzleDb from '@/lib/db/db'
 import { runAfterStartup } from '@/lib/performance'
+import { initializePlaybackSession } from '@/lib/player/playbackSession'
 import { playerSideEffects } from '@/lib/player/PlayerSideEffects'
 import { purgeLegacyPlaybackCache } from '@/lib/player/purgeLegacyPlaybackCache'
 import { getLyricService } from '@/lib/services/getLyricService'
@@ -134,6 +135,7 @@ function runAppInit() {
 		useAppStoreObj.getState()
 
 		initPlaybackContextStore()
+		initializePlaybackSession()
 		usePlayerStore.getState().initialize()
 		playerSideEffects.initialize()
 

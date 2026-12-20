@@ -19,6 +19,7 @@ import type { PlayerMode } from '@/types/core/playback'
 let queueRevision = 0
 let playbackPauseIntentRevision = 0
 let queueMutationTail: Promise<void> = Promise.resolve()
+let playbackPauseListenerInitialized = false
 
 function bumpQueueRevision() {
 	queueRevision += 1
@@ -41,6 +42,16 @@ export function markPlaybackPaused() {
 /** 返回当前暂停意图版本，供延迟起播请求确认用户期间是否暂停过。 */
 export function getPlaybackPauseIntentRevision() {
 	return playbackPauseIntentRevision
+}
+
+/** 订阅原生播放器收到的用户暂停操作，例如锁屏和通知栏控制。 */
+export function initializePlaybackSession() {
+	if (playbackPauseListenerInitialized) return
+	playbackPauseListenerInitialized = true
+
+	Orpheus.addListener('onUserPaused', () => {
+		markPlaybackPaused()
+	})
 }
 
 /** 队列确实被修改后调用，使使用旧版本号提交的延迟替换失效。 */
@@ -221,21 +232,14 @@ async function submitTracksImpl(
 
 	applyResumeStrategy(context.mode)
 
-	const currentTrack = options.playNext ? await Orpheus.getCurrentTrack() : null
-
-	if (!isSubmissionCurrent(operationRevision, expectedPauseIntentRevision)) {
-		span?.setAttribute('playback.stale', true)
-
-		return false
-	}
-
 	if (options.playNext) {
-		if (currentTrack?.id !== options.tracks[0]?.id) {
-			await traceSpan(span, { name: 'Orpheus.playNext', op: 'function' }, () =>
-				Orpheus.playNext(options.tracks[0]),
-			)
-			bumpQueueRevision()
-		}
+		const queueChanged = await traceSpan(
+			span,
+			{ name: 'Orpheus.playNext', op: 'function' },
+			() => Orpheus.playNext(options.tracks[0]),
+		)
+
+		if (queueChanged) bumpQueueRevision()
 	} else {
 		await traceSpan(span, { name: 'Orpheus.addToEnd', op: 'function' }, () =>
 			Orpheus.addToEnd(options.tracks, options.startFromKey, replace),

@@ -73,8 +73,8 @@
   - `startFromId` (可选): 添加后由该 ID 开始播放。
   - `clearQueue` (可选): 是否先清空队列。
 
-- **`playNext(track: Track): Promise<void>`**
-  插队播放（下一首）。
+- **`playNext(track: Track): Promise<boolean>`**
+  插队播放（下一首），返回是否实际修改了队列。
 
 - **`clear(): Promise<void>`**
   清空队列。

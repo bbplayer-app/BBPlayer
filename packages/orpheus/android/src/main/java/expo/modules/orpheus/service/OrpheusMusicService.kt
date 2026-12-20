@@ -386,6 +386,7 @@ class OrpheusMusicService : MediaLibraryService() {
         shuffleManager = ShuffleManager { player }
 
         floatingLyricsManager = FloatingLyricsManager(this, player)
+        floatingLyricsManager.onPauseByUser = ::pauseByUser
         floatingLyricsManager.onClearLyricsRequested = { trackId ->
             lyricEventListeners.forEach { it.onLyricCleared(trackId) }
             sendRequestClearLyricsEvent(trackId)
@@ -688,6 +689,24 @@ class OrpheusMusicService : MediaLibraryService() {
         fun onAudioQualityChanged(info: AudioQualityInfo)
     }
 
+    interface UserPauseEventListener {
+        fun onUserPaused()
+    }
+
+    private val userPauseEventListeners = CopyOnWriteArrayList<UserPauseEventListener>()
+
+    fun addUserPauseEventListener(listener: UserPauseEventListener) {
+        userPauseEventListeners.add(listener)
+    }
+
+    fun removeUserPauseEventListener(listener: UserPauseEventListener) {
+        userPauseEventListeners.remove(listener)
+    }
+
+    private fun broadcastUserPaused() {
+        userPauseEventListeners.forEach { listener -> listener.onUserPaused() }
+    }
+
     private val audioQualityEventListeners = CopyOnWriteArrayList<AudioQualityEventListener>()
 
     fun addAudioQualityEventListener(listener: AudioQualityEventListener) {
@@ -944,6 +963,11 @@ class OrpheusMusicService : MediaLibraryService() {
         sleepTimerManager?.cancel()
     }
 
+    fun pauseByUser() {
+        player?.pause()
+        broadcastUserPaused()
+    }
+
     fun getSleepTimerState() = sleepTimerManager?.state()
 
     fun getSleepTimerRemaining(): Long? {
@@ -1000,6 +1024,20 @@ class OrpheusMusicService : MediaLibraryService() {
                     C.TIME_UNSET   // 进度未定
                 )
             )
+        }
+
+        @OptIn(UnstableApi::class)
+        override fun onPlayerInteractionFinished(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            playerCommands: Player.Commands
+        ) {
+            if (
+                playerCommands.contains(Player.COMMAND_PLAY_PAUSE) &&
+                !session.player.playWhenReady
+            ) {
+                broadcastUserPaused()
+            }
         }
     }
 
