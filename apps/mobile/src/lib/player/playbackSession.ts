@@ -17,6 +17,7 @@ import { traceOperation, traceSpan, type TraceParent } from '@/lib/tracing'
 import type { PlayerMode } from '@/types/core/playback'
 
 let queueRevision = 0
+let queueMutationTail: Promise<void> = Promise.resolve()
 
 function bumpQueueRevision() {
 	queueRevision += 1
@@ -31,9 +32,24 @@ export function getPlaybackQueueRevision() {
 	return queueRevision
 }
 
-/** 队列被直接编辑前调用，使已经开始的延迟替换失效。 */
-export function invalidatePendingQueueReplacement() {
+/** 队列确实被修改后调用，使使用旧版本号提交的延迟替换失效。 */
+export function markPlaybackQueueChanged() {
 	bumpQueueRevision()
+}
+
+/** 让直接编辑原生队列的操作与播放队列提交按顺序执行。 */
+export function withPlaybackQueueLock<T>(task: () => Promise<T>) {
+	return runQueueMutation(task)
+}
+
+function runQueueMutation<T>(task: () => Promise<T>): Promise<T> {
+	const result = queueMutationTail.then(task)
+	queueMutationTail = result.then(
+		() => undefined,
+		() => undefined,
+	)
+
+	return result
 }
 
 async function resolveInitialMode(
@@ -92,23 +108,32 @@ function resolveStartingTrackId(
  * 提交到原生播放队列，记录一个 playback.submit span，只覆盖 JS 这一侧（校验、查歌单、调用原生）。
  * 等待出声的时间由原生的 playback.wait_for_audio 记录（不论起播由谁触发都会经过原生），两者是独立的 trace。
  */
-async function submitTracks(
+function submitTracks(
 	options: QueueOptions,
 	replace: boolean,
 	operationRevision?: number,
 ) {
-	return traceOperation(
-		{
-			name: 'playback.submit',
-			op: 'playback',
-			attributes: {
-				'playback.track_count': options.tracks.length,
-				'playback.replace': replace,
-				'playback.play_next': options.playNext ?? false,
+	return runQueueMutation(() => {
+		if (
+			operationRevision !== undefined &&
+			operationRevision !== queueRevision
+		) {
+			return Promise.resolve(false)
+		}
+
+		return traceOperation(
+			{
+				name: 'playback.submit',
+				op: 'playback',
+				attributes: {
+					'playback.track_count': options.tracks.length,
+					'playback.replace': replace,
+					'playback.play_next': options.playNext ?? false,
+				},
 			},
-		},
-		(span) => submitTracksImpl(options, replace, span, operationRevision),
-	)
+			(span) => submitTracksImpl(options, replace, span, operationRevision),
+		)
+	})
 }
 
 async function submitTracksImpl(
@@ -177,6 +202,7 @@ async function submitTracksImpl(
 		)
 	}
 
+	bumpQueueRevision()
 	setPlaybackContext(context)
 
 	if (willPlay) {
@@ -193,19 +219,11 @@ export async function startPlayback(
 	options: QueueOptions,
 	expectedRevision?: number,
 ) {
-	if (expectedRevision !== undefined && expectedRevision !== queueRevision) {
-		return false
-	}
-
-	const operationRevision = bumpQueueRevision()
-
-	return submitTracks(options, true, operationRevision)
+	return submitTracks(options, true, expectedRevision)
 }
 
 /** Appending preserves the current session; an empty queue starts a new one. */
 export function enqueueTracks(options: QueueOptions) {
-	bumpQueueRevision()
-
 	return submitTracks(options, false)
 }
 
@@ -218,12 +236,14 @@ export async function switchPlayerMode(mode: PlayerMode) {
 }
 
 export async function clearPlaybackQueue() {
-	bumpQueueRevision()
 	assertPlaybackContextAvailable()
-	await Orpheus.pause()
-	await Orpheus.cancelSleepTimer()
-	await Orpheus.clear()
-	setPlaybackContext(null)
-	queryClient.setQueryData<Track[]>(orpheusQueryKeys.playerQueue(), [])
-	await usePlayerStore.getState().sync()
+	await runQueueMutation(async () => {
+		await Orpheus.pause()
+		await Orpheus.cancelSleepTimer()
+		await Orpheus.clear()
+		bumpQueueRevision()
+		setPlaybackContext(null)
+		queryClient.setQueryData<Track[]>(orpheusQueryKeys.playerQueue(), [])
+		await usePlayerStore.getState().sync()
+	})
 }
