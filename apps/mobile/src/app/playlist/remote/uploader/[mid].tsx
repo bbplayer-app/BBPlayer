@@ -41,6 +41,7 @@ import { useDoubleTapScrollToTop } from '@/hooks/ui/useDoubleTapScrollToTop'
 import { usePlaylistBackgroundColor } from '@/hooks/ui/usePlaylistBackgroundColor'
 import { useDebouncedValue } from '@/hooks/utils/useDebouncedValue'
 import { bv2av } from '@/lib/api/bilibili/utils'
+import { getPlaybackQueueRevision } from '@/lib/player/playbackSession'
 import type {
 	BilibiliUserInfo,
 	BilibiliUserUploadedVideosOrder,
@@ -241,6 +242,7 @@ export default function UploaderPage() {
 
 		playingTopTracksRef.current = true
 		setIsPlayingTopTracks(true)
+		const expectedQueueRevision = getPlaybackQueueRevision()
 
 		try {
 			const result = await refetchTopUploadedVideos()
@@ -261,7 +263,7 @@ export default function UploaderPage() {
 				return
 			}
 
-			await playTracks(topTracks, true)
+			await playTracks(topTracks, true, expectedQueueRevision)
 		} finally {
 			playingTopTracksRef.current = false
 			setIsPlayingTopTracks(false)

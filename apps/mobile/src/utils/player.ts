@@ -163,6 +163,7 @@ async function addToQueue({
 	startFromKey,
 	playNext,
 	playlistId,
+	expectedQueueRevision,
 }: {
 	tracks: Track[]
 	playNow: boolean
@@ -170,6 +171,7 @@ async function addToQueue({
 	startFromKey?: string
 	playNext: boolean
 	playlistId?: number
+	expectedQueueRevision?: number
 }): Promise<boolean> {
 	try {
 		const orpheusTracks: OrpheusTrack[] = []
@@ -180,16 +182,17 @@ async function addToQueue({
 			if (result.isOk()) orpheusTracks.push(result.value)
 		}
 
-		const submit = clearQueue ? startPlayback : enqueueTracks
-		await submit({
+		const options = {
 			tracks: orpheusTracks,
 			playNow,
 			startFromKey,
 			playNext,
 			playlistId,
-		})
+		}
 
-		return true
+		return clearQueue
+			? startPlayback(options, expectedQueueRevision)
+			: enqueueTracks(options)
 	} catch (error) {
 		toastAndLogError('添加到播放队列失败', error, 'Utils.Player')
 

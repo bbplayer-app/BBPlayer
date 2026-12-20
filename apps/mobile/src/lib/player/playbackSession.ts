@@ -16,6 +16,21 @@ import { playlistService } from '@/lib/services/playlistService'
 import { traceOperation, traceSpan, type TraceParent } from '@/lib/tracing'
 import type { PlayerMode } from '@/types/core/playback'
 
+let queueRevision = 0
+
+function bumpQueueRevision() {
+	queueRevision += 1
+
+	return queueRevision
+}
+
+/**
+ * 返回当前播放队列版本。延迟提交的队列替换可以用它确认期间是否发生了更新的队列操作。
+ */
+export function getPlaybackQueueRevision() {
+	return queueRevision
+}
+
 async function resolveInitialMode(
 	playlistId: number | undefined,
 	parent: TraceParent,
@@ -72,8 +87,12 @@ function resolveStartingTrackId(
  * 提交到原生播放队列，记录一个 playback.submit span，只覆盖 JS 这一侧（校验、查歌单、调用原生）。
  * 等待出声的时间由原生的 playback.wait_for_audio 记录（不论起播由谁触发都会经过原生），两者是独立的 trace。
  */
-async function submitTracks(options: QueueOptions, replace: boolean) {
-	await traceOperation(
+async function submitTracks(
+	options: QueueOptions,
+	replace: boolean,
+	operationRevision?: number,
+) {
+	return traceOperation(
 		{
 			name: 'playback.submit',
 			op: 'playback',
@@ -83,7 +102,7 @@ async function submitTracks(options: QueueOptions, replace: boolean) {
 				'playback.play_next': options.playNext ?? false,
 			},
 		},
-		(span) => submitTracksImpl(options, replace, span),
+		(span) => submitTracksImpl(options, replace, span, operationRevision),
 	)
 }
 
@@ -91,6 +110,7 @@ async function submitTracksImpl(
 	options: QueueOptions,
 	replace: boolean,
 	span: TraceParent,
+	operationRevision?: number,
 ) {
 	if (!options.tracks.length) throw new Error('没有可播放的内容')
 
@@ -134,6 +154,12 @@ async function submitTracksImpl(
 		span?.setAttribute('playback.starting_track_id', startingTrackId)
 	}
 
+	if (operationRevision !== undefined && operationRevision !== queueRevision) {
+		span?.setAttribute('playback.stale', true)
+
+		return false
+	}
+
 	applyResumeStrategy(context.mode)
 
 	if (options.playNext) {
@@ -153,15 +179,28 @@ async function submitTracksImpl(
 			Orpheus.play(),
 		)
 	}
+
+	return true
 }
 
 /** Replace the queue and begin a new continuous playback experience. */
-export function startPlayback(options: QueueOptions) {
-	return submitTracks(options, true)
+export async function startPlayback(
+	options: QueueOptions,
+	expectedRevision?: number,
+) {
+	if (expectedRevision !== undefined && expectedRevision !== queueRevision) {
+		return false
+	}
+
+	const operationRevision = bumpQueueRevision()
+
+	return submitTracks(options, true, operationRevision)
 }
 
 /** Appending preserves the current session; an empty queue starts a new one. */
 export function enqueueTracks(options: QueueOptions) {
+	bumpQueueRevision()
+
 	return submitTracks(options, false)
 }
 
@@ -174,6 +213,7 @@ export async function switchPlayerMode(mode: PlayerMode) {
 }
 
 export async function clearPlaybackQueue() {
+	bumpQueueRevision()
 	assertPlaybackContextAvailable()
 	await Orpheus.pause()
 	await Orpheus.cancelSleepTimer()

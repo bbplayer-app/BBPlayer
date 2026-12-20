@@ -8,7 +8,11 @@ import { addToQueue } from '@/utils/player'
 
 export function useRemotePlaylist() {
 	const playTracks = useCallback(
-		async (tracks: BilibiliTrack[], clearQueue = false) => {
+		async (
+			tracks: BilibiliTrack[],
+			clearQueue = false,
+			expectedQueueRevision?: number,
+		) => {
 			if (tracks.length === 0) return false
 
 			for (const track of tracks) {
@@ -36,6 +40,7 @@ export function useRemotePlaylist() {
 				clearQueue,
 				playNext: false,
 				startFromKey: tracks[0].uniqueKey,
+				expectedQueueRevision,
 			})
 		},
 		[],
