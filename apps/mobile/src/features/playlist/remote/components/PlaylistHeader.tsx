@@ -3,7 +3,14 @@ import type { ImageRef } from 'expo-image'
 import { useRouter } from 'expo-router'
 import { memo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
-import { Divider, Text, TouchableRipple } from 'react-native-paper'
+import {
+	Divider,
+	Icon,
+	Surface,
+	Text,
+	TouchableRipple,
+	useTheme,
+} from 'react-native-paper'
 import type { IconSource } from 'react-native-paper/lib/typescript/components/Icon'
 
 import Button from '@/components/common/Button'
@@ -64,6 +71,7 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 	...props
 }: PlaylistHeaderProps) {
 	const router = useRouter()
+	const { colors } = useTheme()
 	const { isCompact } = useResponsiveLayout()
 	const sidebar = usePlaylistSidebar()
 	const { resumeCard, onClickResume } = props
@@ -179,23 +187,47 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 			</View>
 
 			{collection && (
-				<TouchableRipple
-					onPress={() =>
-						router.navigate({
-							pathname: '/playlist/remote/collection/[id]',
-							params: { id: String(collection.id) },
-						})
-					}
-					style={styles.collectionLink}
+				<Surface
+					style={[
+						styles.collectionCard,
+						{
+							backgroundColor: colors.surfaceVariant,
+							borderColor: colors.outlineVariant,
+						},
+					]}
+					elevation={0}
 				>
-					<Text
-						variant='bodyMedium'
-						style={{ color: primaryButtonColor }}
-						numberOfLines={1}
+					<TouchableRipple
+						onPress={() =>
+							router.navigate({
+								pathname: '/playlist/remote/collection/[id]',
+								params: { id: String(collection.id) },
+							})
+						}
+						style={styles.collectionLink}
 					>
-						合集 · {collection.title}
-					</Text>
-				</TouchableRipple>
+						<View style={styles.collectionTextContainer}>
+							<Text
+								variant='labelMedium'
+								style={{ color: colors.onSurfaceVariant }}
+							>
+								所属合集
+							</Text>
+							<Text
+								variant='bodyMedium'
+								style={{ color: colors.onSurface }}
+								numberOfLines={1}
+							>
+								{collection.title}
+							</Text>
+						</View>
+						<Icon
+							source='chevron-right'
+							size={20}
+							color={colors.onSurfaceVariant}
+						/>
+					</TouchableRipple>
+				</Surface>
 			)}
 
 			{resumeCard && onClickResume && (
@@ -281,12 +313,24 @@ const styles = StyleSheet.create({
 		marginTop: 12,
 		marginHorizontal: 16,
 	},
-	collectionLink: {
+	collectionCard: {
 		marginHorizontal: 16,
 		marginBottom: 12,
-		paddingVertical: 6,
-		paddingHorizontal: 8,
-		borderRadius: 8,
+		borderWidth: StyleSheet.hairlineWidth,
+		borderRadius: 12,
+		overflow: 'hidden',
+	},
+	collectionLink: {
+		minHeight: 52,
+		paddingVertical: 8,
+		paddingHorizontal: 12,
+		flexDirection: 'row',
+		alignItems: 'center',
+		justifyContent: 'space-between',
+	},
+	collectionTextContainer: {
+		flex: 1,
+		gap: 2,
 	},
 	sidebarResumeCard: {
 		marginHorizontal: 24,

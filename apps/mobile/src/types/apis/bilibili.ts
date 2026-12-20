@@ -97,12 +97,12 @@ interface BilibiliVideoDetails {
 
 interface BilibiliUgcSeason {
 	id: number
-	name: string
+	title: string
 	intro?: string
 	sections: {
 		season_id: number
 		id: number
-		name: string
+		title: string
 		episodes: {
 			arc: {
 				aid: number

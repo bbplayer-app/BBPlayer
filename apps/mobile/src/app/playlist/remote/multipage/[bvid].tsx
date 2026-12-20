@@ -364,7 +364,7 @@ export default function MultipagePage() {
 							videoData.ugc_season
 								? {
 										id: videoData.ugc_season.id,
-										title: videoData.ugc_season.name,
+										title: videoData.ugc_season.title,
 									}
 								: undefined
 						}
