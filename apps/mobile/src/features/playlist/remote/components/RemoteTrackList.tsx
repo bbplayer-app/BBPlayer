@@ -74,6 +74,7 @@ export interface ExtraData {
 	selection: SelectionState
 	showItemCover?: boolean
 	currentTrackIdRef: RefObject<string | undefined>
+	isTransitioning: boolean
 }
 
 const renderItemDefault = ({
@@ -89,6 +90,7 @@ const renderItemDefault = ({
 		selection,
 		showItemCover,
 		currentTrackIdRef,
+		isTransitioning,
 	} = extraData
 
 	return (
@@ -99,7 +101,7 @@ const renderItemDefault = ({
 				playTrack(item)
 			}}
 			menuItems={trackMenuItems(item)}
-			disabled={!item.bilibiliMetadata.videoIsValid}
+			disabled={!item.bilibiliMetadata.videoIsValid || isTransitioning}
 			showCoverImage={showItemCover ?? true}
 			data={{
 				cover: item.coverUrl ?? undefined,
@@ -158,8 +160,9 @@ export function TrackList({
 			showItemCover,
 			currentTrackIdRef,
 			trackMenuItems,
+			isTransitioning,
 		}),
-		[selection, playTrack, showItemCover, trackMenuItems],
+		[selection, playTrack, showItemCover, trackMenuItems, isTransitioning],
 	)
 
 	const renderItem = renderCustomItem ?? renderItemDefault
@@ -203,17 +206,6 @@ export function TrackList({
 				}
 				{...legendListProps}
 			/>
-			{isTransitioning && (
-				<View
-					pointerEvents='auto'
-					style={[
-						styles.transitionOverlay,
-						{ backgroundColor: colors.background },
-					]}
-				>
-					<ActivityIndicator size='small' />
-				</View>
-			)}
 		</View>
 	)
 }
@@ -222,17 +214,6 @@ const styles = StyleSheet.create({
 	container: {
 		flex: 1,
 		minHeight: 0,
-		position: 'relative',
-	},
-	transitionOverlay: {
-		position: 'absolute',
-		top: 0,
-		right: 0,
-		bottom: 0,
-		left: 0,
-		alignItems: 'center',
-		justifyContent: 'center',
-		opacity: 0.72,
 	},
 	footerLoadingContainer: {
 		flexDirection: 'row',
