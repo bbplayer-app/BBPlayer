@@ -3,6 +3,7 @@ import { memo } from 'react'
 import { ScrollView, StyleSheet, View } from 'react-native'
 import { Divider, Text, TouchableRipple, useTheme } from 'react-native-paper'
 
+import ActivityIndicator from '@/components/common/ActivityIndicator'
 import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import type { BilibiliSpaceCollectionItem } from '@/types/apis/bilibili'
 
@@ -16,7 +17,11 @@ interface UploaderCollection {
 
 interface UploaderCollectionsSectionProps {
 	items: UploaderCollection[]
+	total?: number
 	isLoading?: boolean
+	hasNextPage?: boolean
+	isLoadingMore?: boolean
+	onLoadMore?: () => void
 }
 
 export function mapSpaceCollectionItems(
@@ -43,12 +48,16 @@ export function mapSpaceCollectionItems(
 export const UploaderCollectionsSection = memo(
 	function UploaderCollectionsSection({
 		items,
+		total,
 		isLoading = false,
+		hasNextPage = false,
+		isLoadingMore = false,
+		onLoadMore,
 	}: UploaderCollectionsSectionProps) {
 		const router = useRouter()
 		const { colors } = useTheme()
 
-		if (!isLoading && items.length === 0) return null
+		if (!isLoading && items.length === 0 && !hasNextPage) return null
 
 		return (
 			<View style={styles.container}>
@@ -61,7 +70,7 @@ export const UploaderCollectionsSection = memo(
 					</Text>
 					{!isLoading && (
 						<Text style={{ color: colors.onSurfaceVariant }}>
-							{items.length} 个
+							{total ?? items.length} 个
 						</Text>
 					)}
 				</View>
@@ -126,6 +135,31 @@ export const UploaderCollectionsSection = memo(
 								</TouchableRipple>
 							</View>
 						))}
+						{hasNextPage && (
+							<View
+								style={[
+									styles.loadMoreClip,
+									{ borderColor: colors.outlineVariant },
+								]}
+							>
+								<TouchableRipple
+									testID='uploader-collections-load-more'
+									onPress={onLoadMore}
+									disabled={isLoadingMore || !onLoadMore}
+									style={styles.loadMoreCard}
+								>
+									<View style={styles.loadMoreContent}>
+										{isLoadingMore && <ActivityIndicator size='small' />}
+										<Text
+											variant='labelLarge'
+											style={{ color: colors.onSurfaceVariant }}
+										>
+											{isLoadingMore ? '加载中...' : '加载更多'}
+										</Text>
+									</View>
+								</TouchableRipple>
+							</View>
+						)}
 					</ScrollView>
 				)}
 				<Divider style={styles.divider} />
@@ -149,6 +183,7 @@ const styles = StyleSheet.create({
 		fontWeight: 'bold',
 	},
 	list: {
+		alignItems: 'center',
 		gap: 8,
 		paddingHorizontal: 16,
 		paddingBottom: 16,
@@ -171,6 +206,22 @@ const styles = StyleSheet.create({
 	cardText: {
 		flex: 1,
 		gap: 2,
+	},
+	loadMoreClip: {
+		borderWidth: 1,
+		borderRadius: 12,
+		overflow: 'hidden',
+	},
+	loadMoreCard: {
+		minWidth: 96,
+		paddingHorizontal: 16,
+		paddingVertical: 14,
+	},
+	loadMoreContent: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		justifyContent: 'center',
+		gap: 6,
 	},
 	divider: {
 		marginTop: 4,

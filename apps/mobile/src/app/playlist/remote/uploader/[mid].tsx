@@ -144,6 +144,9 @@ export default function UploaderPage() {
 	const [sortOrder, setSortOrder] =
 		useState<BilibiliUserUploadedVideosOrder>('pubdate')
 
+	const [isPlayingTopTracks, setIsPlayingTopTracks] = useState(false)
+	const playingTopTracksRef = useRef(false)
+
 	const searchbarHeight = useSharedValue(0)
 	const debouncedQuery = useDebouncedValue(searchQuery, 200)
 	const openModal = useModalStore((state) => state.open)
@@ -163,7 +166,7 @@ export default function UploaderPage() {
 	const {
 		data: uploadedVideos,
 		isPending: isUploadedVideosPending,
-		isFetching: isUploadedVideosFetching,
+		isPlaceholderData: isUploadedVideosTransitioning,
 		isError: isUploadedVideosError,
 		fetchNextPage,
 		refetch,
@@ -178,6 +181,9 @@ export default function UploaderPage() {
 	const {
 		data: spaceCollections,
 		isPending: isSpaceCollectionsPending,
+		isFetchingNextPage: isSpaceCollectionsFetchingNext,
+		hasNextPage: hasNextSpaceCollections,
+		fetchNextPage: fetchNextSpaceCollections,
 		refetch: refetchSpaceCollections,
 	} = useInfiniteUserSpaceCollections(Number(mid))
 
@@ -211,6 +217,7 @@ export default function UploaderPage() {
 	} = usePlaylistBackgroundColor(coverRef, theme.dark, colors.background)
 
 	const { playTrack, playTracks } = useRemotePlaylist()
+	const isTopTracksBusy = isTopUploadedVideosFetching || isPlayingTopTracks
 
 	const collectionItems = useMemo(
 		() =>
@@ -224,28 +231,51 @@ export default function UploaderPage() {
 	)
 
 	const handlePlayTopTracks = async () => {
-		if (isTopUploadedVideosFetching || !uploaderUserInfo) return
-
-		const result = await refetchTopUploadedVideos()
-		const page = result.data
-
-		if (!page) {
-			toast.error('获取热门作品失败')
-
+		if (
+			playingTopTracksRef.current ||
+			isTopUploadedVideosFetching ||
+			!uploaderUserInfo
+		) {
 			return
 		}
 
-		const topTracks = page.list.vlist.map((item) =>
-			mapApiItemToTrack(item, uploaderUserInfo),
-		)
+		playingTopTracksRef.current = true
+		setIsPlayingTopTracks(true)
 
-		if (topTracks.length === 0) {
-			toast.info('这个 UP 主没有可播放的作品')
+		try {
+			const result = await refetchTopUploadedVideos()
 
-			return
+			if (result.isError || !result.data) {
+				toast.error('获取热门作品失败')
+
+				return
+			}
+
+			const topTracks = result.data.list.vlist.map((item) =>
+				mapApiItemToTrack(item, uploaderUserInfo),
+			)
+
+			if (topTracks.length === 0) {
+				toast.info('这个 UP 主没有可播放的作品')
+
+				return
+			}
+
+			await playTracks(topTracks, true)
+		} finally {
+			playingTopTracksRef.current = false
+			setIsPlayingTopTracks(false)
 		}
+	}
 
-		await playTracks(topTracks, true)
+	const handleSortOrderChange = (
+		nextOrder: BilibiliUserUploadedVideosOrder,
+	) => {
+		if (nextOrder === sortOrder) return
+
+		if (selectMode) exitSelectMode()
+
+		setSortOrder(nextOrder)
 	}
 
 	const playButtonText =
@@ -373,7 +403,6 @@ export default function UploaderPage() {
 			</Animated.View>
 
 			<PlaylistDetailLayout
-				headerOutsideList
 				header={
 					<View>
 						<PlaylistHeader
@@ -403,9 +432,7 @@ export default function UploaderPage() {
 							secondaryButtonText={playButtonText}
 							secondaryButtonIcon='play-circle'
 							onClickSecondaryButton={() => void handlePlayTopTracks()}
-							disableSecondaryButton={
-								isTopUploadedVideosFetching || isUploadedVideosFetching
-							}
+							disableSecondaryButton={isTopTracksBusy}
 							id={Number(mid)}
 							primaryButtonColor={primaryButtonColor}
 							primaryButtonTextColor={primaryButtonTextColor}
@@ -414,12 +441,16 @@ export default function UploaderPage() {
 						/>
 						<UploaderCollectionsSection
 							items={collectionItems}
+							total={spaceCollections?.pages[0]?.items_lists.page.total}
 							isLoading={isSpaceCollectionsPending}
+							hasNextPage={hasNextSpaceCollections}
+							isLoadingMore={isSpaceCollectionsFetchingNext}
+							onLoadMore={() => void fetchNextSpaceCollections()}
 						/>
 						<UploaderSortControls
 							value={sortOrder}
-							onChange={setSortOrder}
-							isFetching={isUploadedVideosFetching}
+							onChange={handleSortOrderChange}
+							isFetching={isUploadedVideosTransitioning || isTopTracksBusy}
 						/>
 					</View>
 				}
@@ -431,7 +462,7 @@ export default function UploaderPage() {
 						playTrack={playTrack}
 						trackMenuItems={trackMenuItems}
 						selection={selection}
-						isTransitioning={isUploadedVideosFetching}
+						isTransitioning={isUploadedVideosTransitioning}
 						ListHeaderComponent={listHeader}
 						refreshControl={
 							<RefreshControl
