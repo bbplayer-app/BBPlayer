@@ -53,6 +53,10 @@ interface TrackListProps extends Omit<
 	 */
 	hasNextPage?: boolean
 	/**
+	 * 列表数据正在切换，暂时阻止用户操作现有曲目
+	 */
+	isTransitioning?: boolean
+	/**
 	 * 自定义渲染列表项的函数（可选）
 	 */
 	renderCustomItem?: (
@@ -131,6 +135,7 @@ export function TrackList({
 	renderCustomItem,
 	listRef,
 	ListFooterComponent,
+	isTransitioning = false,
 	...legendListProps
 }: TrackListProps) {
 	const { colors } = useTheme()
@@ -160,7 +165,7 @@ export function TrackList({
 	const renderItem = renderCustomItem ?? renderItemDefault
 
 	return (
-		<>
+		<View style={styles.container}>
 			<LegendList
 				ref={listRef}
 				data={tracks}
@@ -198,11 +203,37 @@ export function TrackList({
 				}
 				{...legendListProps}
 			/>
-		</>
+			{isTransitioning && (
+				<View
+					pointerEvents='auto'
+					style={[
+						styles.transitionOverlay,
+						{ backgroundColor: colors.background },
+					]}
+				>
+					<ActivityIndicator size='small' />
+				</View>
+			)}
+		</View>
 	)
 }
 
 const styles = StyleSheet.create({
+	container: {
+		flex: 1,
+		minHeight: 0,
+		position: 'relative',
+	},
+	transitionOverlay: {
+		position: 'absolute',
+		top: 0,
+		right: 0,
+		bottom: 0,
+		left: 0,
+		alignItems: 'center',
+		justifyContent: 'center',
+		opacity: 0.72,
+	},
 	footerLoadingContainer: {
 		flexDirection: 'row',
 		alignItems: 'center',

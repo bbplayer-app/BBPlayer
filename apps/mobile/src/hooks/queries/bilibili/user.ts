@@ -1,3 +1,4 @@
+import { keepPreviousData } from '@tanstack/react-query'
 import { Image } from 'expo-image'
 
 import {
@@ -166,6 +167,7 @@ export const useInfiniteGetUserUploadedVideos = (
 			return lastPage.page.pn + 1
 		},
 		initialPageParam: 1,
+		placeholderData: keepPreviousData,
 		staleTime: 1,
 	})
 }

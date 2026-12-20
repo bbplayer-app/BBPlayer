@@ -163,6 +163,7 @@ export default function UploaderPage() {
 	const {
 		data: uploadedVideos,
 		isPending: isUploadedVideosPending,
+		isFetching: isUploadedVideosFetching,
 		isError: isUploadedVideosError,
 		fetchNextPage,
 		refetch,
@@ -303,11 +304,11 @@ export default function UploaderPage() {
 		return <PlaylistPageSkeleton animate={isListReady} />
 	}
 
-	if (isUploadedVideosPending && !startSearch) {
+	if (!uploadedVideos && isUploadedVideosPending && !startSearch) {
 		return <PlaylistPageSkeleton animate={isListReady} />
 	}
 
-	if (isUploadedVideosError || isUserInfoError) {
+	if ((!uploadedVideos && isUploadedVideosError) || isUserInfoError) {
 		return <PlaylistError text='加载失败' />
 	}
 
@@ -401,7 +402,9 @@ export default function UploaderPage() {
 							secondaryButtonText={playButtonText}
 							secondaryButtonIcon='play-circle'
 							onClickSecondaryButton={() => void handlePlayTopTracks()}
-							disableSecondaryButton={isTopUploadedVideosFetching}
+							disableSecondaryButton={
+								isTopUploadedVideosFetching || isUploadedVideosFetching
+							}
 							id={Number(mid)}
 							primaryButtonColor={primaryButtonColor}
 							primaryButtonTextColor={primaryButtonTextColor}
@@ -415,6 +418,7 @@ export default function UploaderPage() {
 						<UploaderSortControls
 							value={sortOrder}
 							onChange={setSortOrder}
+							isFetching={isUploadedVideosFetching}
 						/>
 					</View>
 				}
@@ -426,6 +430,7 @@ export default function UploaderPage() {
 						playTrack={playTrack}
 						trackMenuItems={trackMenuItems}
 						selection={selection}
+						isTransitioning={isUploadedVideosFetching}
 						ListHeaderComponent={listHeader}
 						refreshControl={
 							<RefreshControl

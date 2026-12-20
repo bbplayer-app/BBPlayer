@@ -7,6 +7,7 @@ import type { BilibiliUserUploadedVideosOrder } from '@/types/apis/bilibili'
 interface UploaderSortControlsProps {
 	value: BilibiliUserUploadedVideosOrder
 	onChange: (value: BilibiliUserUploadedVideosOrder) => void
+	isFetching?: boolean
 }
 
 const options: Array<{
@@ -21,11 +22,12 @@ const options: Array<{
 export const UploaderSortControls = memo(function UploaderSortControls({
 	value,
 	onChange,
+	isFetching = false,
 }: UploaderSortControlsProps) {
 	const { colors } = useTheme()
 
 	return (
-		<View style={styles.container}>
+		<View style={[styles.container, isFetching && styles.fetching]}>
 			<Text
 				variant='labelLarge'
 				style={styles.label}
@@ -41,6 +43,7 @@ export const UploaderSortControls = memo(function UploaderSortControls({
 							key={option.value}
 							testID={`uploader-sort-${option.value}`}
 							onPress={() => onChange(option.value)}
+							disabled={isFetching}
 							style={[
 								styles.option,
 								{
@@ -70,6 +73,9 @@ const styles = StyleSheet.create({
 		paddingHorizontal: 16,
 		paddingTop: 12,
 		paddingBottom: 16,
+	},
+	fetching: {
+		opacity: 0.7,
 	},
 	label: {
 		marginBottom: 8,
