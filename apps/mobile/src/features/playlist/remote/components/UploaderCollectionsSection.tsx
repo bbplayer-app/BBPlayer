@@ -161,12 +161,12 @@ const styles = StyleSheet.create({
 	},
 	card: {
 		backgroundColor: 'transparent',
+		padding: 8,
 	},
 	cardContent: {
 		flexDirection: 'row',
 		alignItems: 'center',
 		gap: 10,
-		padding: 8,
 	},
 	cardText: {
 		flex: 1,
