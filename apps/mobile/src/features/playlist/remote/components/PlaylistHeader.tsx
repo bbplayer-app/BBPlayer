@@ -206,26 +206,28 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 						}
 						style={styles.collectionLink}
 					>
-						<View style={styles.collectionTextContainer}>
-							<Text
-								variant='labelMedium'
-								style={{ color: colors.onSurfaceVariant }}
-							>
-								所属合集
-							</Text>
-							<Text
-								variant='bodyMedium'
-								style={{ color: colors.onSurface }}
-								numberOfLines={1}
-							>
-								{collection.title}
-							</Text>
+						<View style={styles.collectionContentRow}>
+							<View style={styles.collectionTextContainer}>
+								<Text
+									variant='labelMedium'
+									style={{ color: colors.onSurfaceVariant }}
+								>
+									所属合集
+								</Text>
+								<Text
+									variant='bodyMedium'
+									style={{ color: colors.onSurface }}
+									numberOfLines={1}
+								>
+									{collection.title}
+								</Text>
+							</View>
+							<Icon
+								source='chevron-right'
+								size={20}
+								color={colors.onSurfaceVariant}
+							/>
 						</View>
-						<Icon
-							source='chevron-right'
-							size={20}
-							color={colors.onSurfaceVariant}
-						/>
 					</TouchableRipple>
 				</Surface>
 			)}
@@ -324,6 +326,8 @@ const styles = StyleSheet.create({
 		minHeight: 52,
 		paddingVertical: 8,
 		paddingHorizontal: 12,
+	},
+	collectionContentRow: {
 		flexDirection: 'row',
 		alignItems: 'center',
 		justifyContent: 'space-between',
