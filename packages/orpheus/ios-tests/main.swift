@@ -686,9 +686,17 @@ test("play next moves a queued track instead of adding a copy") {
     let queue = queueOf(["A", "B", "C"])
     check(queue.insertNext(track: track("C")), "moving C should change the queue")
     check(ids(queue.getPlaybackQueue()) == ["A", "C", "B"], "C should move up behind A")
+    var updatedC = track("C")
+    updatedC.title = "C updated"
+    check(queue.insertNext(track: updatedC), "updating metadata should change the queue")
+    check(
+        queue.getQueue().first(where: { $0.id == "C" })?.title == "C updated",
+        "the updated metadata should be kept"
+    )
+    check(!queue.insertNext(track: updatedC), "identical track content should not change the queue")
     check(!queue.insertNext(track: track("A")), "the current track should not change the queue")
     check(ids(queue.getPlaybackQueue()) == ["A", "C", "B"], "the current track should stay where it is")
-    check(!queue.insertNext(track: track("C")), "a track already next should not change the queue")
+    check(!queue.insertNext(track: updatedC), "a track already next should not change the queue")
     check(ids(queue.getPlaybackQueue()) == ["A", "C", "B"], "C should still be next")
     check(queue.insertNext(track: track("D")), "a new track should change the queue")
     check(ids(queue.getPlaybackQueue()) == ["A", "D", "C", "B"], "a new track should come next")

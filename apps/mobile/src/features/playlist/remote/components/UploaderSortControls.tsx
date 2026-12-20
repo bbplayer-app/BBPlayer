@@ -34,7 +34,10 @@ export const UploaderSortControls = memo(function UploaderSortControls({
 			>
 				排序
 			</Text>
-			<View style={styles.options}>
+			<View
+				accessibilityRole='radiogroup'
+				style={styles.options}
+			>
 				{options.map((option) => {
 					const selected = value === option.value
 
@@ -42,6 +45,11 @@ export const UploaderSortControls = memo(function UploaderSortControls({
 						<TouchableRipple
 							key={option.value}
 							testID={`uploader-sort-${option.value}`}
+							accessibilityRole='radio'
+							accessibilityState={{
+								checked: selected,
+								disabled: isFetching,
+							}}
 							onPress={() => onChange(option.value)}
 							disabled={isFetching}
 							style={[

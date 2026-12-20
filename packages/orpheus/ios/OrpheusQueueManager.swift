@@ -2,6 +2,24 @@ import Foundation
 
 // 队列中所有有关 index 的操作都是以 backingQueue 为准的
 class OrpheusQueueManager {
+    private struct TrackSnapshot: Equatable {
+        let id: String
+        let url: String
+        let title: String?
+        let artist: String?
+        let artwork: String?
+        let duration: Double?
+
+        init(_ track: Track) {
+            id = track.id
+            url = track.url
+            title = track.title
+            artist = track.artist
+            artwork = track.artwork
+            duration = track.duration
+        }
+    }
+
     private var backingQueue: [Track] = []
     private var shuffleIndices: [Int]?
     private var currentIndex: Int = -1 // This is ALWAYS the index in backingQueue
@@ -258,7 +276,7 @@ class OrpheusQueueManager {
             return false
         }
 
-        let previousIds = backingQueue.map(\.id)
+        let previousTracks = backingQueue.map(TrackSnapshot.init)
         let previousCurrentIndex = currentIndex
         let previousShuffleIndices = shuffleIndices
 
@@ -292,7 +310,7 @@ class OrpheusQueueManager {
             }
         }
 
-        return backingQueue.map(\.id) != previousIds
+        return backingQueue.map(TrackSnapshot.init) != previousTracks
             || currentIndex != previousCurrentIndex
             || shuffleIndices != previousShuffleIndices
     }

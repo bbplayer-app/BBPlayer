@@ -1069,7 +1069,7 @@ class ExpoOrpheusModule : Module() {
                     }
                 }
 
-                val queueChanged = if (existingIndex != -1) {
+                val queueChanged: Boolean = if (existingIndex != -1) {
                     if (shuffleEnabled) {
                         // Remove the existing instance then re-add right after the current item.
                         // Using remove+add (rather than moveMediaItem) keeps the physical insertion
@@ -1080,6 +1080,7 @@ class ExpoOrpheusModule : Module() {
                             (currentPlayer.currentMediaItemIndex + 1).coerceAtMost(currentPlayer.mediaItemCount)
                         currentPlayer.addMediaItem(insertPhysical, mediaItem)
                         service.shuffleManager.repositionAsNext(insertPhysical)
+                        true
                     } else {
                         val targetIndex = currentPlayer.currentMediaItemIndex + 1
                         val safeTargetIndex = targetIndex.coerceAtMost(currentPlayer.mediaItemCount)

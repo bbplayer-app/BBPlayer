@@ -232,8 +232,10 @@ async function submitTracksImpl(
 
 	applyResumeStrategy(context.mode)
 
+	let queueChanged = false
+
 	if (options.playNext) {
-		const queueChanged = await traceSpan(
+		queueChanged = await traceSpan(
 			span,
 			{ name: 'Orpheus.playNext', op: 'function' },
 			() => Orpheus.playNext(options.tracks[0]),
@@ -245,9 +247,25 @@ async function submitTracksImpl(
 			Orpheus.addToEnd(options.tracks, options.startFromKey, replace),
 		)
 		bumpQueueRevision()
+		queueChanged = true
 	}
 
 	setPlaybackContext(context)
+
+	if (
+		expectedPauseIntentRevision !== undefined &&
+		expectedPauseIntentRevision !== playbackPauseIntentRevision
+	) {
+		if (queueChanged) {
+			await traceSpan(span, { name: 'Orpheus.pause', op: 'function' }, () =>
+				Orpheus.pause(),
+			)
+		}
+
+		span?.setAttribute('playback.stale', true)
+
+		return false
+	}
 
 	if (willPlay) {
 		await traceSpan(span, { name: 'Orpheus.play', op: 'function' }, () =>
