@@ -17,6 +17,7 @@ import { traceOperation, traceSpan, type TraceParent } from '@/lib/tracing'
 import type { PlayerMode } from '@/types/core/playback'
 
 let queueRevision = 0
+let playbackPauseIntentRevision = 0
 let queueMutationTail: Promise<void> = Promise.resolve()
 
 function bumpQueueRevision() {
@@ -30,6 +31,16 @@ function bumpQueueRevision() {
  */
 export function getPlaybackQueueRevision() {
 	return queueRevision
+}
+
+/** 用户明确暂停播放后递增，使尚未起播的延迟批量请求失效。 */
+export function markPlaybackPaused() {
+	playbackPauseIntentRevision += 1
+}
+
+/** 返回当前暂停意图版本，供延迟起播请求确认用户期间是否暂停过。 */
+export function getPlaybackPauseIntentRevision() {
+	return playbackPauseIntentRevision
 }
 
 /** 队列确实被修改后调用，使使用旧版本号提交的延迟替换失效。 */
@@ -82,6 +93,18 @@ interface QueueOptions {
 	playNext?: boolean
 }
 
+function isSubmissionCurrent(
+	expectedQueueRevision?: number,
+	expectedPauseIntentRevision?: number,
+) {
+	return (
+		(expectedQueueRevision === undefined ||
+			expectedQueueRevision === queueRevision) &&
+		(expectedPauseIntentRevision === undefined ||
+			expectedPauseIntentRevision === playbackPauseIntentRevision)
+	)
+}
+
 /**
  * 推断这次提交后会开始播放的 track，无法确定（或不会触发播放）时返回 undefined。
  *
@@ -112,12 +135,10 @@ function submitTracks(
 	options: QueueOptions,
 	replace: boolean,
 	operationRevision?: number,
+	expectedPauseIntentRevision?: number,
 ) {
 	return runQueueMutation(() => {
-		if (
-			operationRevision !== undefined &&
-			operationRevision !== queueRevision
-		) {
+		if (!isSubmissionCurrent(operationRevision, expectedPauseIntentRevision)) {
 			return Promise.resolve(false)
 		}
 
@@ -131,7 +152,14 @@ function submitTracks(
 					'playback.play_next': options.playNext ?? false,
 				},
 			},
-			(span) => submitTracksImpl(options, replace, span, operationRevision),
+			(span) =>
+				submitTracksImpl(
+					options,
+					replace,
+					span,
+					operationRevision,
+					expectedPauseIntentRevision,
+				),
 		)
 	})
 }
@@ -141,6 +169,7 @@ async function submitTracksImpl(
 	replace: boolean,
 	span: TraceParent,
 	operationRevision?: number,
+	expectedPauseIntentRevision?: number,
 ) {
 	if (!options.tracks.length) throw new Error('没有可播放的内容')
 
@@ -184,7 +213,7 @@ async function submitTracksImpl(
 		span?.setAttribute('playback.starting_track_id', startingTrackId)
 	}
 
-	if (operationRevision !== undefined && operationRevision !== queueRevision) {
+	if (!isSubmissionCurrent(operationRevision, expectedPauseIntentRevision)) {
 		span?.setAttribute('playback.stale', true)
 
 		return false
@@ -192,17 +221,28 @@ async function submitTracksImpl(
 
 	applyResumeStrategy(context.mode)
 
+	const currentTrack = options.playNext ? await Orpheus.getCurrentTrack() : null
+
+	if (!isSubmissionCurrent(operationRevision, expectedPauseIntentRevision)) {
+		span?.setAttribute('playback.stale', true)
+
+		return false
+	}
+
 	if (options.playNext) {
-		await traceSpan(span, { name: 'Orpheus.playNext', op: 'function' }, () =>
-			Orpheus.playNext(options.tracks[0]),
-		)
+		if (currentTrack?.id !== options.tracks[0]?.id) {
+			await traceSpan(span, { name: 'Orpheus.playNext', op: 'function' }, () =>
+				Orpheus.playNext(options.tracks[0]),
+			)
+			bumpQueueRevision()
+		}
 	} else {
 		await traceSpan(span, { name: 'Orpheus.addToEnd', op: 'function' }, () =>
 			Orpheus.addToEnd(options.tracks, options.startFromKey, replace),
 		)
+		bumpQueueRevision()
 	}
 
-	bumpQueueRevision()
 	setPlaybackContext(context)
 
 	if (willPlay) {
@@ -218,8 +258,14 @@ async function submitTracksImpl(
 export async function startPlayback(
 	options: QueueOptions,
 	expectedRevision?: number,
+	expectedPauseIntentRevision?: number,
 ) {
-	return submitTracks(options, true, expectedRevision)
+	return submitTracks(
+		options,
+		true,
+		expectedRevision,
+		expectedPauseIntentRevision,
+	)
 }
 
 /** Appending preserves the current session; an empty queue starts a new one. */

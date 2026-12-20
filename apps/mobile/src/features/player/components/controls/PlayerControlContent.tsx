@@ -9,6 +9,7 @@ import ActivityIndicator from '@/components/common/ActivityIndicator'
 import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
 import useStablePlaybackIndicator from '@/hooks/player/useStablePlaybackIndicator'
 import useTrackDuration from '@/hooks/player/useTrackProgress'
+import { markPlaybackPaused } from '@/lib/player/playbackSession'
 import { seekWithinTrack } from '@/lib/player/seek'
 import { toastAndLogError } from '@/utils/error-handling'
 import * as Haptics from '@/utils/haptics'
@@ -151,6 +152,7 @@ export function MainPlaybackControls({
 
 					try {
 						if (debouncedIsPlaying) {
+							markPlaybackPaused()
 							await Orpheus.pause()
 						} else {
 							await Orpheus.play()

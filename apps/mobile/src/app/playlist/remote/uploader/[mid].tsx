@@ -41,7 +41,10 @@ import { useDoubleTapScrollToTop } from '@/hooks/ui/useDoubleTapScrollToTop'
 import { usePlaylistBackgroundColor } from '@/hooks/ui/usePlaylistBackgroundColor'
 import { useDebouncedValue } from '@/hooks/utils/useDebouncedValue'
 import { bv2av } from '@/lib/api/bilibili/utils'
-import { getPlaybackQueueRevision } from '@/lib/player/playbackSession'
+import {
+	getPlaybackPauseIntentRevision,
+	getPlaybackQueueRevision,
+} from '@/lib/player/playbackSession'
 import type {
 	BilibiliUserInfo,
 	BilibiliUserUploadedVideosOrder,
@@ -192,6 +195,7 @@ export default function UploaderPage() {
 		data: uploaderUserInfo,
 		isPending: isUserInfoPending,
 		isError: isUserInfoError,
+		refetch: refetchUploaderUserInfo,
 	} = useOtherUserInfo(Number(mid))
 
 	const tracks = useMemo(() => {
@@ -243,6 +247,7 @@ export default function UploaderPage() {
 		playingTopTracksRef.current = true
 		setIsPlayingTopTracks(true)
 		const expectedQueueRevision = getPlaybackQueueRevision()
+		const expectedPauseIntentRevision = getPlaybackPauseIntentRevision()
 
 		try {
 			const result = await refetchTopUploadedVideos()
@@ -263,7 +268,12 @@ export default function UploaderPage() {
 				return
 			}
 
-			await playTracks(topTracks, true, expectedQueueRevision)
+			await playTracks(
+				topTracks,
+				true,
+				expectedQueueRevision,
+				expectedPauseIntentRevision,
+			)
 		} finally {
 			playingTopTracksRef.current = false
 			setIsPlayingTopTracks(false)
@@ -340,8 +350,13 @@ export default function UploaderPage() {
 		return <PlaylistPageSkeleton animate={isListReady} />
 	}
 
-	if ((!uploadedVideos && isUploadedVideosError) || isUserInfoError) {
-		return <PlaylistError text='加载失败' />
+	if (isUserInfoError || !uploaderUserInfo) {
+		return (
+			<PlaylistError
+				text='加载 UP 主信息失败'
+				onRetry={() => void refetchUploaderUserInfo()}
+			/>
+		)
 	}
 
 	return (
@@ -410,7 +425,11 @@ export default function UploaderPage() {
 						<PlaylistHeader
 							cover={coverRef ?? undefined}
 							title={uploaderUserInfo.name}
-							subtitles={`${uploadedVideos?.pages[0].page.count ?? 0}\u2009首歌曲`}
+							subtitles={
+								uploadedVideos
+									? `${uploadedVideos.pages[0].page.count}\u2009首歌曲`
+									: undefined
+							}
 							description={uploaderUserInfo.sign}
 							onClickMainButton={isSelf ? undefined : handleFollowing}
 							mainButtonIcon={isFollowing ? 'account-check' : 'account-plus'}
@@ -484,6 +503,15 @@ export default function UploaderPage() {
 						}
 						onEndReached={hasNextPage ? () => fetchNextPage() : undefined}
 						hasNextPage={hasNextPage}
+						ListEmptyComponent={
+							isUploadedVideosError && tracks.length === 0 ? (
+								<PlaylistError
+									text='加载投稿失败'
+									onRetry={() => void refetch()}
+									style={styles.inlineError}
+								/>
+							) : undefined
+						}
 					/>
 				)}
 			</PlaylistDetailLayout>
@@ -507,5 +535,9 @@ const styles = StyleSheet.create({
 	},
 	searchbarContainer: {
 		overflow: 'hidden',
+	},
+	inlineError: {
+		minHeight: 260,
+		backgroundColor: 'transparent',
 	},
 })

@@ -74,6 +74,17 @@ function areQueueTracksEqual(
 	)
 }
 
+interface QueueDragState {
+	from: number
+	to: number
+	slot: number
+	trackId: string
+}
+
+interface ActiveQueueDragState extends QueueDragState {
+	queueSnapshot: OrpheusTrack[]
+}
+
 const TrackItem = memo(
 	({
 		track,
@@ -234,19 +245,8 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 	const dragTouchOffsetRef = useRef(ROW_HEIGHT / 2)
 	const scrollDirectionRef = useRef(0)
 
-	const dragRef = useRef<{
-		from: number
-		to: number
-		slot: number
-		trackId: string
-	} | null>(null)
-
-	const [drag, setDrag] = useState<{
-		from: number
-		to: number
-		slot: number
-		trackId: string
-	} | null>(null)
+	const dragRef = useRef<ActiveQueueDragState | null>(null)
+	const [drag, setDrag] = useState<QueueDragState | null>(null)
 
 	const ghostY = useSharedValue(0)
 	const lineY = useSharedValue(0)
@@ -287,12 +287,16 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 	// LegendList 按 item 身份缓存行元素（见 Container 的 renderedItemInfo），
 	// 切歌不会重建行，所以回调不能闭包 currentTrackId / queue，必须每次读取最新值。
 	const getVerifiedNativeQueue = useCallback(
-		async (expectedIndex: number, expectedTrackId: string) => {
+		async (
+			expectedIndex: number,
+			expectedTrackId: string,
+			expectedQueue: OrpheusTrack[],
+		) => {
 			const currentQueue = await Orpheus.getQueue()
 
 			const isCurrentSnapshot =
-				areQueueTracksEqual(queueRef.current, currentQueue) &&
-				queueRef.current[expectedIndex]?.id === expectedTrackId &&
+				areQueueTracksEqual(expectedQueue, currentQueue) &&
+				expectedQueue[expectedIndex]?.id === expectedTrackId &&
 				currentQueue[expectedIndex]?.id === expectedTrackId
 
 			if (!isCurrentSnapshot) {
@@ -312,8 +316,12 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 
 			if (trackId === usePlayerStore.getState().orpheusTrack?.id) return
 
+			const displayedQueue = queueRef.current
+
 			await withPlaybackQueueLock(async () => {
-				if (!(await getVerifiedNativeQueue(index, trackId))) return
+				if (!(await getVerifiedNativeQueue(index, trackId, displayedQueue))) {
+					return
+				}
 
 				await Orpheus.skipTo(index)
 			})
@@ -323,8 +331,12 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 
 	const removeTrackHandler = useCallback(
 		async (index: number, trackId: string) => {
+			const displayedQueue = queueRef.current
+
 			await withPlaybackQueueLock(async () => {
-				if (!(await getVerifiedNativeQueue(index, trackId))) return
+				if (!(await getVerifiedNativeQueue(index, trackId, displayedQueue))) {
+					return
+				}
 
 				await Orpheus.removeTrack(index)
 				markPlaybackQueueChanged()
@@ -347,7 +359,7 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 			const slot = Math.max(
 				0,
 				Math.min(
-					queueRef.current.length,
+					active.queueSnapshot.length,
 					Math.round(
 						(ghostTop + dragTouchOffsetRef.current + scrollOffsetRef.current) /
 							ROW_HEIGHT,
@@ -420,9 +432,18 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 	const startDrag = useCallback(
 		(index: number, trackId: string, translationY: number, touchY: number) => {
 			if (dragRef.current || queueRef.current.length < 2) return
+
 			const touchOffset = Math.max(0, Math.min(ROW_HEIGHT, touchY))
 			const slot = index + (touchOffset >= ROW_HEIGHT / 2 ? 1 : 0)
-			const next = { from: index, to: index, slot, trackId }
+
+			const next: ActiveQueueDragState = {
+				from: index,
+				to: index,
+				slot,
+				trackId,
+				queueSnapshot: queueRef.current,
+			}
+
 			dragRef.current = next
 			setDrag(next)
 			dragStartTranslationRef.current = translationY
@@ -437,9 +458,18 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 	)
 
 	const moveTrackHandler = useCallback(
-		async (from: number, to: number, trackId: string) => {
+		async (
+			from: number,
+			to: number,
+			trackId: string,
+			queueSnapshot: OrpheusTrack[],
+		) => {
 			await withPlaybackQueueLock(async () => {
-				const currentQueue = await getVerifiedNativeQueue(from, trackId)
+				const currentQueue = await getVerifiedNativeQueue(
+					from,
+					trackId,
+					queueSnapshot,
+				)
 
 				if (
 					!currentQueue ||
@@ -464,15 +494,21 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 		setDrag(null)
 
 		if (active && active.from !== active.to) {
-			void moveTrackHandler(active.from, active.to, active.trackId).catch(
-				(error: unknown) =>
-					toastAndLogError('调整播放队列失败', error, 'Player.Queue'),
+			void moveTrackHandler(
+				active.from,
+				active.to,
+				active.trackId,
+				active.queueSnapshot,
+			).catch((error: unknown) =>
+				toastAndLogError('调整播放队列失败', error, 'Player.Queue'),
 			)
 		}
 	}, [stopAutoScroll, moveTrackHandler])
 
 	const reverseRemainingQueueHandler = useCallback(async () => {
 		if (shuffleMode !== false) return
+
+		const displayedQueue = queueRef.current
 
 		await withPlaybackQueueLock(async () => {
 			const [currentQueue, currentQueueIndex, currentShuffleMode] =
@@ -482,7 +518,7 @@ function PlayerQueueModal({ sheetRef, ...props }: PlayerQueueModalProps) {
 					Orpheus.getShuffleMode(),
 				])
 
-			if (!areQueueTracksEqual(queueRef.current, currentQueue)) {
+			if (!areQueueTracksEqual(displayedQueue, currentQueue)) {
 				toast.info('播放队列已更新，请重新操作')
 
 				return

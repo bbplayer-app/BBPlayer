@@ -41,6 +41,7 @@ import {
 import useAppStore from '@/hooks/stores/useAppStore'
 import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStore'
 import { NativeTabRailWidthContext } from '@/hooks/ui/useResponsiveLayout'
+import { markPlaybackPaused } from '@/lib/player/playbackSession'
 import * as Haptics from '@/utils/haptics'
 import { resolveBilibiliImageUrl, resolveTrackCover } from '@/utils/imageUrl'
 
@@ -113,6 +114,7 @@ const playPause = async (showingPause: boolean) => {
 	void Haptics.performHaptics(Haptics.AndroidHaptics.Context_Click)
 
 	if (showingPause) {
+		markPlaybackPaused()
 		void Orpheus.pause()
 	} else {
 		await Orpheus.play()
