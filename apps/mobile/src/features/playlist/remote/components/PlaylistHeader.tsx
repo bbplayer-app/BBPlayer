@@ -207,34 +207,20 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 						style={styles.collectionLink}
 					>
 						<View style={styles.collectionContentRow}>
-							<View style={styles.collectionLeadingRow}>
-								<View
-									style={[
-										styles.collectionIconContainer,
-										{ backgroundColor: colors.primaryContainer },
-									]}
+							<View style={styles.collectionTextContainer}>
+								<Text
+									variant='labelMedium'
+									style={{ color: colors.onSurfaceVariant }}
 								>
-									<Icon
-										source='playlist-music'
-										size={20}
-										color={colors.onPrimaryContainer}
-									/>
-								</View>
-								<View style={styles.collectionTextContainer}>
-									<Text
-										variant='labelMedium'
-										style={{ color: colors.onSurfaceVariant }}
-									>
-										所属合集
-									</Text>
-									<Text
-										variant='bodyMedium'
-										style={{ color: colors.onSurface }}
-										numberOfLines={1}
-									>
-										{collection.title}
-									</Text>
-								</View>
+									所属合集
+								</Text>
+								<Text
+									variant='bodyMedium'
+									style={{ color: colors.onSurface }}
+									numberOfLines={1}
+								>
+									{collection.title}
+								</Text>
 							</View>
 							<Icon
 								source='chevron-right'
@@ -346,19 +332,6 @@ const styles = StyleSheet.create({
 		flexDirection: 'row',
 		alignItems: 'center',
 		justifyContent: 'space-between',
-	},
-	collectionLeadingRow: {
-		flex: 1,
-		flexDirection: 'row',
-		alignItems: 'center',
-		gap: 10,
-	},
-	collectionIconContainer: {
-		width: 36,
-		height: 36,
-		borderRadius: 18,
-		alignItems: 'center',
-		justifyContent: 'center',
 	},
 	collectionTextContainer: {
 		flex: 1,
