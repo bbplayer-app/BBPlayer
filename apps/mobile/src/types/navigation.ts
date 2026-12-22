@@ -1,5 +1,6 @@
 import type { AlertModalProps } from '@/components/modals/AlertModal'
 import type { GarbSkinSearchResult } from '@/lib/api/bilibili/garb'
+import type { BatchSyncTarget } from '@/lib/facades/syncBilibiliPlaylist'
 import type { MatchResult } from '@/lib/services/externalPlaylistService'
 import type { Playlist, Track } from '@/types/core/media'
 import type { GenericTrack } from '@/types/external_playlist'
@@ -54,6 +55,7 @@ export interface ModalPropsMap {
 		shouldRedirectToLocalPlaylist?: boolean
 		expandMultiPage?: boolean
 	}
+	SyncAllFromBilibili: { targets: BatchSyncTarget[] }
 	CoverDownloadProgress: undefined
 	SkinDownloadProgress: { item: GarbSkinSearchResult }
 	EnableSharing: {
