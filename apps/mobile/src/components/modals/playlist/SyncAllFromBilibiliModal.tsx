@@ -15,7 +15,7 @@ import { isNetworkError } from '@/utils/network'
 
 const STOP_HINTS: Record<BatchSyncStopReason, string | null> = {
 	cancelled: null,
-	offline: '网络已断开，恢复后可以再试',
+	offline: '网络连接失败，恢复后可以再试',
 	rate_limited: 'Bilibili 暂时限制了请求，过一会儿再试',
 }
 

@@ -28,7 +28,7 @@ import {
 	type BatchSyncTarget,
 	runBatchSync,
 } from './batch'
-import { isRateLimitCode } from './failures'
+import { isRateLimitCode, isUnreachable } from './failures'
 import { runFavoriteSync } from './favorite'
 import type { PlaylistSyncProgress } from './types'
 
@@ -636,6 +636,8 @@ export class SyncBilibiliPlaylistFacade {
 			isRateLimited: (error) =>
 				error instanceof BilibiliApiError &&
 				isRateLimitCode(error.data.msgCode),
+			isUnreachable: (error) =>
+				error instanceof BilibiliApiError && isUnreachable(error),
 		})
 
 		for (const { target, error } of report.failed) {

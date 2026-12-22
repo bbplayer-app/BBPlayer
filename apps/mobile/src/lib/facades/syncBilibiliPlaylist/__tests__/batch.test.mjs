@@ -7,7 +7,7 @@ import {
 	selectBatchSyncTargets,
 	waitUnlessAborted,
 } from '../batch.ts'
-import { isRateLimitCode } from '../failures.ts'
+import { isRateLimitCode, isUnreachable } from '../failures.ts'
 
 const target = (id) => ({
 	id,
@@ -18,6 +18,14 @@ const target = (id) => ({
 
 const ok = (value) => ({ isErr: () => false, value })
 const err = (error) => ({ isErr: () => true, error })
+const unreachable = () => err(new Error('unreachable'))
+
+const failure = (type, msgCode, message) => ({
+	type,
+	data: { msgCode },
+	message,
+})
+
 const ids = (targets) => targets.map((item) => item.id)
 
 /** 记录同步和等待的先后顺序，outcomes 按歌单 id 指定结果，默认成功 */
@@ -45,6 +53,7 @@ function setup({ count = 3, outcomes = {}, onSync, onWait, offlineAt } = {}) {
 			return offlineAt !== undefined && offlineChecks >= offlineAt
 		},
 		isRateLimited: (error) => error.message === 'rate limited',
+		isUnreachable: (error) => error.message === 'unreachable',
 		wait: async (ms) => {
 			events.push(`wait ${ms}`)
 			onWait?.(controller)
@@ -220,6 +229,56 @@ test('中途断网，停在还没开始的歌单前', async () => {
 	assert.equal(report.stopReason, 'offline')
 })
 
+test('连续两个歌单连不上网络，停下，剩下的不算失败', async () => {
+	const { events, options } = setup({
+		count: 5,
+		outcomes: { 2: unreachable, 3: unreachable },
+	})
+
+	const report = await runBatchSync(options)
+
+	assert.equal(events.at(-1), 'sync 3')
+	assert.deepEqual(ids(report.succeeded), [1])
+	assert.deepEqual(
+		report.failed.map(({ target: item }) => item.id),
+		[2, 3],
+	)
+	assert.deepEqual(ids(report.skipped), [4, 5])
+	assert.equal(report.stopReason, 'offline')
+})
+
+test('连不上网络的歌单不连续，照常同步完', async () => {
+	const { options } = setup({
+		count: 6,
+		outcomes: {
+			1: unreachable,
+			// 中间成功过，重新计数
+			3: unreachable,
+			// 中间是别的错误，说明能连上，也重新计数
+			4: () => err(new Error('收藏夹不存在')),
+			5: unreachable,
+		},
+	})
+
+	const report = await runBatchSync(options)
+
+	assert.deepEqual(ids(report.succeeded), [2, 6])
+	assert.deepEqual(
+		report.failed.map(({ target: item }) => item.id),
+		[1, 3, 4, 5],
+	)
+	assert.equal(report.stopReason, null)
+})
+
+test('最后两个歌单连不上网络，没有剩下的，只算这两个失败', async () => {
+	const { options } = setup({ outcomes: { 2: unreachable, 3: unreachable } })
+	const report = await runBatchSync(options)
+
+	assert.equal(report.failed.length, 2)
+	assert.deepEqual(report.skipped, [])
+	assert.equal(report.stopReason, null)
+})
+
 test('没有歌单时直接完成', async () => {
 	const { events, options } = setup({ count: 0 })
 	const report = await runBatchSync(options)
@@ -250,6 +309,29 @@ test('风控和限流的状态码会停下，普通错误不会', () => {
 
 	for (const code of [0, 404, 500, -101, -403, -404]) {
 		assert.equal(isRateLimitCode(code), false, String(code))
+	}
+})
+
+test('没收到响应才算连不上网络，不看错误文字', () => {
+	const messages = [
+		'请求失败: Exception in CronetUrlRequest: net::ERR_NAME_NOT_RESOLVED',
+		'请求失败: Error Domain=NSURLErrorDomain Code=-1009 "The Internet connection appears to be offline."',
+	]
+
+	for (const message of messages) {
+		assert.equal(isUnreachable(failure('RequestFailed', 0, message)), true)
+	}
+
+	const others = [
+		failure('RequestFailed', 502, '请求 bilibili API 失败: 502'),
+		failure('ResponseFailed', -404, '啥都木有'),
+		failure('ResponseFailed', 0, 'JSON Parse error'),
+		failure('RequestAborted', 0, '请求被取消'),
+		failure(undefined, 0, '未知错误'),
+	]
+
+	for (const item of others) {
+		assert.equal(isUnreachable(item), false, item.message)
 	}
 })
 

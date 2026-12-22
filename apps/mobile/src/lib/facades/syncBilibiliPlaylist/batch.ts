@@ -7,6 +7,12 @@ import type { PlaylistSyncProgress } from './types'
 /** 相邻两个歌单之间的间隔 (ms)，和匹配外部歌单时的防封号延迟一致 */
 export const BATCH_SYNC_INTERVAL_MS = 1200
 
+/**
+ * 连续这么多个歌单都连不上网络时停下。
+ * 只有一个连不上时不停：切换网络时会断一下，后面的多半还能同步
+ */
+const UNREACHABLE_LIMIT = 2
+
 /** 来自 B 站、可以重新拉取内容的本地歌单 */
 export interface BatchSyncTarget {
 	id: number
@@ -44,6 +50,7 @@ interface BatchSyncOptions {
 	) => Promise<Result<number | undefined, Error>>
 	isOffline: () => Promise<boolean>
 	isRateLimited: (error: Error) => boolean
+	isUnreachable: (error: Error) => boolean
 	wait?: (ms: number, signal: AbortSignal) => Promise<void>
 }
 
@@ -112,6 +119,7 @@ async function getSyncError(
  *
  * - 单个歌单失败不影响后面的
  * - 取消、断网或触发风控时停下，没轮到的歌单放进 skipped
+ * - 系统显示有网但其实连不上时（比如 Wi-Fi 没有外网），连续两个歌单失败后按断网处理
  * - 单个歌单的同步不能中途取消，所以 signal 只在两个歌单之间生效
  */
 export async function runBatchSync({
@@ -120,10 +128,12 @@ export async function runBatchSync({
 	sync,
 	isOffline,
 	isRateLimited,
+	isUnreachable,
 	wait = waitUnlessAborted,
 }: BatchSyncOptions): Promise<BatchSyncReport> {
 	const succeeded: BatchSyncReport['succeeded'] = []
 	const failed: BatchSyncReport['failed'] = []
+	let unreachableInRow = 0
 
 	const stopBefore = (
 		index: number,
@@ -148,15 +158,21 @@ export async function runBatchSync({
 
 		if (!error) {
 			succeeded.push(target)
+			unreachableInRow = 0
 			continue
 		}
 
 		failed.push({ target, error })
+		unreachableInRow = isUnreachable(error) ? unreachableInRow + 1 : 0
 
 		const hasNext = index + 1 < targets.length
 
 		if (hasNext && isRateLimited(error)) {
 			return stopBefore(index + 1, 'rate_limited')
+		}
+
+		if (hasNext && unreachableInRow >= UNREACHABLE_LIMIT) {
+			return stopBefore(index + 1, 'offline')
 		}
 	}
 
