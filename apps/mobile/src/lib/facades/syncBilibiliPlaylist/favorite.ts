@@ -120,7 +120,8 @@ export async function fetchRemoteFavoriteSnapshot(
 
 	const [allContents, firstPage] = bilibiliResult.value
 
-	if (!firstPage.info) {
+	// 收藏夹不存在（比如已经在 B 站删掉）时，接口返回成功，但整个 data 是 null
+	if (!firstPage?.info) {
 		return err(
 			createFacadeError(
 				'SyncFavoriteFailed',
