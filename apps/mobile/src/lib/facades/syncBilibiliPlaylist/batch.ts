@@ -7,15 +7,6 @@ import type { PlaylistSyncProgress } from './types'
 /** 相邻两个歌单之间的间隔 (ms)，和匹配外部歌单时的防封号延迟一致 */
 export const BATCH_SYNC_INTERVAL_MS = 1200
 
-/** B 站风控或限流时返回的状态码，既可能是 HTTP 状态码，也可能是响应里的 code */
-const RATE_LIMIT_CODES: ReadonlySet<number> = new Set([
-	412, 429, -352, -412, -509, -799,
-])
-
-export function isRateLimitCode(code: number): boolean {
-	return RATE_LIMIT_CODES.has(code)
-}
-
 /** 来自 B 站、可以重新拉取内容的本地歌单 */
 export interface BatchSyncTarget {
 	id: number

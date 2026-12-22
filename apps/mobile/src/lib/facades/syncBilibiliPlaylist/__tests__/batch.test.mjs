@@ -3,11 +3,11 @@ import test from 'node:test'
 
 import {
 	BATCH_SYNC_INTERVAL_MS,
-	isRateLimitCode,
 	runBatchSync,
 	selectBatchSyncTargets,
 	waitUnlessAborted,
 } from '../batch.ts'
+import { isRateLimitCode } from '../failures.ts'
 
 const target = (id) => ({
 	id,

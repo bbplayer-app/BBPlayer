@@ -26,9 +26,9 @@ import {
 	type BatchSyncProgress,
 	type BatchSyncReport,
 	type BatchSyncTarget,
-	isRateLimitCode,
 	runBatchSync,
 } from './batch'
+import { isRateLimitCode } from './failures'
 import { runFavoriteSync } from './favorite'
 import type { PlaylistSyncProgress } from './types'
 
