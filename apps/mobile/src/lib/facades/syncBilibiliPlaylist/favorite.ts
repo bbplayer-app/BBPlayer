@@ -9,6 +9,7 @@ import type {
 } from '@/types/apis/bilibili'
 import type { BilibiliTrack } from '@/types/core/media'
 
+import { isRateLimitCode } from './failures'
 import { persistFavoriteSync } from './favoritePersist'
 import {
 	buildExpandedTracksMap,
@@ -33,7 +34,8 @@ const PAGE_LIST_CONCURRENCY = 6
 /**
  * 并发获取一批 bvid 的分 P 列表。
  * ResponseFailed（视频失效等业务性失败）的 bvid 折叠为单条跳过，记录在 skippedBvids；
- * 网络类失败（RequestFailed/RequestAborted）则整体失败
+ * 网络类失败（RequestFailed/RequestAborted）和被限流则整体失败：
+ * 限流时折叠的话，没展开的结果会存下来，而收藏夹内容不变时不会再重新展开
  */
 async function fetchPageLists(
 	getPageList: FavoriteRemoteApi['getPageList'],
@@ -61,7 +63,10 @@ async function fetchPageLists(
 			const res = await getPageList({ bvid })
 
 			if (res.isErr()) {
-				if (res.error.type === 'ResponseFailed') {
+				if (
+					res.error.type === 'ResponseFailed' &&
+					!isRateLimitCode(res.error.data.msgCode)
+				) {
 					logger.warning('bilibili.pages.collapsed', {
 						'bilibili.bvid': bvid,
 						'error.message': res.error.message,
@@ -120,7 +125,8 @@ export async function fetchRemoteFavoriteSnapshot(
 
 	const [allContents, firstPage] = bilibiliResult.value
 
-	if (!firstPage.info) {
+	// 收藏夹不存在（比如已经在 B 站删掉）时，接口返回成功，但整个 data 是 null
+	if (!firstPage?.info) {
 		return err(
 			createFacadeError(
 				'SyncFavoriteFailed',

@@ -1,3 +1,4 @@
+import { fetch as fetchNetInfo } from '@react-native-community/netinfo'
 import { err, errAsync, okAsync, Result, ResultAsync } from 'neverthrow'
 
 import type { bilibiliApi as BilibiliApiService } from '@/lib/api/bilibili/api'
@@ -10,7 +11,7 @@ import {
 	createSyncTaskAlreadyRunningError,
 } from '@/lib/errors/facade'
 import { createValidationError } from '@/lib/errors/service'
-import type { BilibiliApiError } from '@/lib/errors/thirdparty/bilibili'
+import { BilibiliApiError } from '@/lib/errors/thirdparty/bilibili'
 import type { ArtistService } from '@/lib/services/artistService'
 import type { PlaylistService } from '@/lib/services/playlistService'
 import type { TrackService } from '@/lib/services/trackService'
@@ -18,8 +19,16 @@ import { type TraceParent, traceOperationResult } from '@/lib/tracing'
 import type { BilibiliCollectionAllContents } from '@/types/apis/bilibili'
 import type { Playlist, Track } from '@/types/core/media'
 import log from '@/utils/log'
+import { isActuallyOffline, isNetworkError } from '@/utils/network'
 import toast from '@/utils/toast'
 
+import {
+	type BatchSyncProgress,
+	type BatchSyncReport,
+	type BatchSyncTarget,
+	runBatchSync,
+} from './batch'
+import { isRateLimitCode, isUnreachable } from './failures'
 import { runFavoriteSync } from './favorite'
 import type { PlaylistSyncProgress } from './types'
 
@@ -584,6 +593,79 @@ export class SyncBilibiliPlaylistFacade {
 				return okAsync(undefined)
 			}
 		}
+	}
+
+	/**
+	 * 按传入的顺序依次同步多个歌单，规则见 {@link runBatchSync}。
+	 * 单个歌单成功或失败都不弹提示，由调用方根据返回值统一展示。
+	 */
+	public async syncMany(
+		targets: readonly BatchSyncTarget[],
+		{
+			expandMultiPage,
+			signal,
+			onProgress,
+			parent,
+		}: {
+			expandMultiPage: boolean
+			signal: AbortSignal
+			onProgress?: (progress: BatchSyncProgress) => void
+			parent?: TraceParent
+		},
+	): Promise<BatchSyncReport> {
+		const batchLogger = log.extend('[Facade/SyncMany]')
+
+		const report = await runBatchSync({
+			targets,
+			signal,
+			sync: async (target, index) => {
+				const reportProgress = (detail: PlaylistSyncProgress | null) =>
+					onProgress?.({ target, index, total: targets.length, detail })
+
+				reportProgress(null)
+
+				return await this.sync(
+					target.remoteSyncId,
+					target.type,
+					reportProgress,
+					expandMultiPage,
+					parent,
+				)
+			},
+			isOffline: async () => isActuallyOffline(await fetchNetInfo()),
+			isRateLimited: (error) =>
+				error instanceof BilibiliApiError &&
+				isRateLimitCode(error.data.msgCode),
+			isUnreachable: (error) =>
+				error instanceof BilibiliApiError && isUnreachable(error),
+		})
+
+		for (const { target, error } of report.failed) {
+			const attributes = {
+				'playlist.id': target.id,
+				'playlist.type': target.type,
+			}
+
+			// 和单独同步时一致：断网、没有联网权限不算 bug
+			if (isNetworkError(error)) {
+				batchLogger.warning(
+					'playlist.batch_sync.item_network_error',
+					attributes,
+					error,
+				)
+			} else {
+				batchLogger.error('playlist.batch_sync.item_failed', attributes, error)
+			}
+		}
+
+		batchLogger.info('playlist.batch_sync.finished', {
+			'playlist.succeeded_count': report.succeeded.length,
+			'playlist.failed_count': report.failed.length,
+			'playlist.skipped_count': report.skipped.length,
+			'playlist.stop_reason': report.stopReason ?? 'none',
+		})
+
+		return report
 	}
 
 	public get dbInstance() {
