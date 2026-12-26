@@ -5,6 +5,7 @@ import {
 } from '@bbplayer/lyrics-view'
 import { parseAndMergeLyrics, type LyricLine } from '@bbplayer/splash'
 import MaskedView from '@react-native-masked-view/masked-view'
+import { useKeepAwake } from 'expo-keep-awake'
 import { LinearGradient } from 'expo-linear-gradient'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ScrollViewInstance } from 'react-native'
@@ -125,7 +126,14 @@ function buildNativeLines(
 	})
 }
 
+function KeepLyricsAwake() {
+	useKeepAwake(undefined, { suppressDeactivateWarnings: true })
+
+	return null
+}
+
 const Lyrics = memo(function Lyrics({
+	keepAwake,
 	currentIndex,
 	onPressBackground,
 	embedded = false,
@@ -134,6 +142,7 @@ const Lyrics = memo(function Lyrics({
 	onAutoHideAvailableChange,
 	immersiveTopExtent = 0,
 }: {
+	keepAwake: boolean
 	currentIndex: number
 	embedded?: boolean
 	onPressBackground?: () => void
@@ -502,6 +511,7 @@ const Lyrics = memo(function Lyrics({
 			testID='player-lyrics-view'
 			onLayout={({ nativeEvent }) => setPageHeight(nativeEvent.layout.height)}
 		>
+			{keepAwake && !lyrics.errorMessage && !!lyrics.lrc && <KeepLyricsAwake />}
 			<View style={styles.lyricsContent}>
 				{showNativeLyrics ? (
 					renderNativeLyrics()

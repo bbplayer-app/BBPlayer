@@ -191,17 +191,25 @@ export default function PlayerPage() {
 			: undefined
 
 	// 宽屏右栏常驻歌词/字幕，评论面板只是临时覆盖在上面。
-	const suppressDesktopLyrics =
-		isFocused && isForeground && (isTwoPane || index === 1)
+	const readerVisible = isFocused && isForeground && (isTwoPane || index === 1)
+	const commentsOpen = usePlayerCommentsPaneStore((state) => state.isOpen)
+
+	const keepLyricsScreenAwake = useAppStore(
+		(state) => state.settings.keepLyricsScreenAwake,
+	)
+
+	const keepAwake =
+		keepLyricsScreenAwake &&
+		isPlaying &&
+		readerVisible &&
+		!(isTwoPane && commentsOpen)
 
 	useEffect(() => {
 		if (Platform.OS !== 'android') return
-		void Orpheus.setDesktopLyricsSuppressed(suppressDesktopLyrics).catch(
-			(e) => {
-				logger.error('lyrics.overlay.hide_failed', {}, e)
-			},
-		)
-	}, [suppressDesktopLyrics])
+		void Orpheus.setDesktopLyricsSuppressed(readerVisible).catch((e) => {
+			logger.error('lyrics.overlay.hide_failed', {}, e)
+		})
+	}, [readerVisible])
 
 	useEffect(() => {
 		return () => {
@@ -569,6 +577,7 @@ export default function PlayerPage() {
 											/>
 										) : (
 											<Lyrics
+												keepAwake={keepAwake}
 												currentIndex={isTwoPane ? 1 : index}
 												embedded={isTwoPane}
 												onPressBackground={

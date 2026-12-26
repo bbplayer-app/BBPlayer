@@ -99,6 +99,10 @@ export default function LyricsSettingsPage() {
 		(state) => state.settings.autoHideLyricsControls,
 	)
 
+	const keepLyricsScreenAwake = useAppStore(
+		(state) => state.settings.keepLyricsScreenAwake,
+	)
+
 	const setSettings = useAppStore((state) => state.setSettings)
 
 	const isStatusBarLyricsProviderActive =
@@ -316,6 +320,20 @@ export default function LyricsSettingsPage() {
 							setSettings({
 								autoHideLyricsControls: !autoHideLyricsControls,
 							})
+						}
+					/>
+				</View>
+				<View style={styles.settingRow}>
+					<View style={{ flex: 1, marginRight: 16 }}>
+						<Text>歌词页保持常亮</Text>
+						<Text style={{ fontSize: 12, opacity: 0.55, marginTop: 4 }}>
+							播放音乐时，查看歌词会保持屏幕常亮
+						</Text>
+					</View>
+					<UniversalSwitch
+						value={keepLyricsScreenAwake}
+						onValueChange={() =>
+							setSettings({ keepLyricsScreenAwake: !keepLyricsScreenAwake })
 						}
 					/>
 				</View>
