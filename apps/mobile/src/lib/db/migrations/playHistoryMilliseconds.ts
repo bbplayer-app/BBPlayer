@@ -1,14 +1,11 @@
 import { expoDb } from '@/lib/db/db'
 import log from '@/utils/log'
 
-import { DataMigration } from './state'
+import { dataMigrations } from './state'
 
 const logger = log.extend('migratePlayHistoryToMs')
 
-const migration = new DataMigration(
-	'play_history_ms_v1',
-	'play_history_ms_migrated_v1',
-)
+const migration = dataMigrations.playHistoryMilliseconds
 
 /** 将秒级 play_history.start_time 统一为毫秒级。 */
 export function migratePlayHistoryToMs(): void {

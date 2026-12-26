@@ -3,10 +3,10 @@ import { generateKeyBetween } from 'fractional-indexing'
 import { expoDb } from '@/lib/db/db'
 import log from '@/utils/log'
 
-import { DataMigration } from './state'
+import { dataMigrations } from './state'
 
 const logger = log.extend('migrateSortKeysV2')
-const migration = new DataMigration('sort_key_v2', 'sort_key_migrated_v2') // gitleaks:allow
+const migration = dataMigrations.sortKeysV2
 
 export function migrateSortKeysV2(): void {
 	if (migration.isApplied()) return

@@ -3,6 +3,7 @@ import { useEffect, useReducer } from 'react'
 
 import type { AppDatabase } from '@/lib/db/db'
 import {
+	areMigrationsApplied,
 	clearObsoleteLegacyMigrationKeys,
 	migrateIndependentAccountReset,
 	migratePlayHistory,
@@ -66,13 +67,16 @@ export const useFastMigrations = (
 			startStartupPhase('app.startup.db_migrate')
 
 			try {
-				await migrate(db, migrations)
-				clearObsoleteLegacyMigrationKeys()
-				migrateSortKeysV2()
-				migrateSortKeysV3()
-				migratePlayHistory()
-				migrateIndependentAccountReset()
-				migratePlayHistoryToMs()
+				if (!areMigrationsApplied(migrations.migrations)) {
+					await migrate(db, migrations)
+					clearObsoleteLegacyMigrationKeys()
+					migrateSortKeysV2()
+					migrateSortKeysV3()
+					migratePlayHistory()
+					migrateIndependentAccountReset()
+					migratePlayHistoryToMs()
+				}
+
 				endStartupPhase('app.startup.db_migrate')
 				dispatch({ type: 'migrated', payload: true })
 			} catch (error) {

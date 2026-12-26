@@ -19,9 +19,9 @@ type LegacyDataMigrationKey = Exclude<
 >
 
 /** A JS data migration and its one-time legacy MMKV marker. */
-export class DataMigration {
+class DataMigration {
 	public constructor(
-		private readonly name: string,
+		readonly name: string,
 		private readonly legacyStorageKey: LegacyDataMigrationKey,
 	) {}
 
@@ -58,6 +58,50 @@ export class DataMigration {
 			`INSERT OR IGNORE INTO ${DATA_MIGRATIONS_TABLE} (name) VALUES (?)`,
 			[this.name],
 		)
+	}
+}
+
+export const dataMigrations = {
+	sortKeysV2: new DataMigration('sort_key_v2', 'sort_key_migrated_v2'), // gitleaks:allow
+	sortKeysV3: new DataMigration('sort_key_v3', 'sort_key_migrated_v3'), // gitleaks:allow
+	playHistory: new DataMigration('play_history_v1', 'play_history_migrated_v1'),
+	independentAccount: new DataMigration(
+		'independent_account_v1',
+		'independent_account_migrated_v1',
+	),
+	playHistoryMilliseconds: new DataMigration(
+		'play_history_ms_v1',
+		'play_history_ms_migrated_v1',
+	),
+}
+
+const dataNames = Object.values(dataMigrations).map(
+	(migration) => migration.name,
+)
+
+/** 按 Drizzle 的迁移名和本地数据迁移名核对，旧库缺表或缺列时交给完整迁移处理。 */
+export function areMigrationsApplied(
+	migrations: Record<string, string>,
+): boolean {
+	const sqlNames = Object.keys(migrations)
+
+	if (!sqlNames.length) return false
+
+	try {
+		const row = expoDb.getFirstSync<{ sqlCount: number; dataCount: number }>(
+			`SELECT
+				(SELECT COUNT(DISTINCT name) FROM __drizzle_migrations
+				 WHERE name IN (${sqlNames.map(() => '?').join(',')})) AS sqlCount,
+				(SELECT COUNT(*) FROM ${DATA_MIGRATIONS_TABLE}
+				 WHERE name IN (${dataNames.map(() => '?').join(',')})) AS dataCount`,
+			[...sqlNames, ...dataNames],
+		)
+
+		return (
+			row?.sqlCount === sqlNames.length && row.dataCount === dataNames.length
+		)
+	} catch {
+		return false
 	}
 }
 
