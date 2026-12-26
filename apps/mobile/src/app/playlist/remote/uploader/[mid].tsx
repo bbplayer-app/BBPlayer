@@ -15,6 +15,11 @@ import PlaylistDetailLayout from '@/components/layout/PlaylistDetailLayout'
 import { PlaylistError } from '@/features/playlist/remote/components/PlaylistError'
 import { PlaylistHeader } from '@/features/playlist/remote/components/PlaylistHeader'
 import { TrackList } from '@/features/playlist/remote/components/RemoteTrackList'
+import {
+	mapSpaceCollectionItems,
+	UploaderCollectionsSection,
+} from '@/features/playlist/remote/components/UploaderCollectionsSection'
+import { UploaderSortControls } from '@/features/playlist/remote/components/UploaderSortControls'
 import { usePlaylistMenu } from '@/features/playlist/remote/hooks/usePlaylistMenu'
 import { useRemotePlaylist } from '@/features/playlist/remote/hooks/useRemotePlaylist'
 import { useTrackSelection } from '@/features/playlist/remote/hooks/useTrackSelection'
@@ -23,6 +28,8 @@ import { useSetUserFollowing } from '@/hooks/mutations/bilibili/relations'
 import { useUserRelation } from '@/hooks/queries/bilibili/relations'
 import {
 	useInfiniteGetUserUploadedVideos,
+	useGetTopUserUploadedVideos,
+	useInfiniteUserSpaceCollections,
 	useOtherUserInfo,
 	usePersonalInformation,
 } from '@/hooks/queries/bilibili/user'
@@ -34,13 +41,19 @@ import { useDoubleTapScrollToTop } from '@/hooks/ui/useDoubleTapScrollToTop'
 import { usePlaylistBackgroundColor } from '@/hooks/ui/usePlaylistBackgroundColor'
 import { useDebouncedValue } from '@/hooks/utils/useDebouncedValue'
 import { bv2av } from '@/lib/api/bilibili/utils'
+import {
+	getPlaybackPauseIntentRevision,
+	getPlaybackQueueRevision,
+} from '@/lib/player/playbackSession'
 import type {
 	BilibiliUserInfo,
+	BilibiliUserUploadedVideosOrder,
 	BilibiliUserUploadedVideosResponse,
 } from '@/types/apis/bilibili'
 import type { BilibiliTrack, Track } from '@/types/core/media'
 import { resolveBilibiliImageUrl } from '@/utils/imageUrl'
 import { formatMMSSToSeconds } from '@/utils/time'
+import toast from '@/utils/toast'
 
 const SEARCHBAR_HEIGHT = 72
 
@@ -131,6 +144,13 @@ export default function UploaderPage() {
 
 	const [searchQuery, setSearchQuery] = useState('')
 	const [startSearch, setStartSearch] = useState(false)
+
+	const [sortOrder, setSortOrder] =
+		useState<BilibiliUserUploadedVideosOrder>('pubdate')
+
+	const [isPlayingTopTracks, setIsPlayingTopTracks] = useState(false)
+	const playingTopTracksRef = useRef(false)
+
 	const searchbarHeight = useSharedValue(0)
 	const debouncedQuery = useDebouncedValue(searchQuery, 200)
 	const openModal = useModalStore((state) => state.open)
@@ -150,16 +170,32 @@ export default function UploaderPage() {
 	const {
 		data: uploadedVideos,
 		isPending: isUploadedVideosPending,
+		isPlaceholderData: isUploadedVideosTransitioning,
 		isError: isUploadedVideosError,
 		fetchNextPage,
 		refetch,
 		hasNextPage,
-	} = useInfiniteGetUserUploadedVideos(Number(mid), debouncedQuery)
+	} = useInfiniteGetUserUploadedVideos(Number(mid), debouncedQuery, sortOrder)
+
+	const {
+		isFetching: isTopUploadedVideosFetching,
+		refetch: refetchTopUploadedVideos,
+	} = useGetTopUserUploadedVideos(Number(mid), sortOrder)
+
+	const {
+		data: spaceCollections,
+		isPending: isSpaceCollectionsPending,
+		isFetchingNextPage: isSpaceCollectionsFetchingNext,
+		hasNextPage: hasNextSpaceCollections,
+		fetchNextPage: fetchNextSpaceCollections,
+		refetch: refetchSpaceCollections,
+	} = useInfiniteUserSpaceCollections(Number(mid))
 
 	const {
 		data: uploaderUserInfo,
 		isPending: isUserInfoPending,
 		isError: isUserInfoError,
+		refetch: refetchUploaderUserInfo,
 	} = useOtherUserInfo(Number(mid))
 
 	const tracks = useMemo(() => {
@@ -185,7 +221,81 @@ export default function UploaderPage() {
 		secondaryButtonIconColor,
 	} = usePlaylistBackgroundColor(coverRef, theme.dark, colors.background)
 
-	const { playTrack } = useRemotePlaylist()
+	const { playTrack, playTracks } = useRemotePlaylist()
+	const isTopTracksBusy = isTopUploadedVideosFetching || isPlayingTopTracks
+
+	const collectionItems = useMemo(
+		() =>
+			mapSpaceCollectionItems(
+				spaceCollections?.pages.flatMap((page) => [
+					...page.items_lists.seasons_list,
+					...page.items_lists.series_list,
+				]) ?? [],
+			),
+		[spaceCollections],
+	)
+
+	const handlePlayTopTracks = async () => {
+		if (
+			playingTopTracksRef.current ||
+			isTopUploadedVideosFetching ||
+			!uploaderUserInfo
+		) {
+			return
+		}
+
+		playingTopTracksRef.current = true
+		setIsPlayingTopTracks(true)
+		const expectedQueueRevision = getPlaybackQueueRevision()
+		const expectedPauseIntentRevision = getPlaybackPauseIntentRevision()
+
+		try {
+			const result = await refetchTopUploadedVideos()
+
+			if (result.isError || !result.data) {
+				toast.error('获取热门作品失败')
+
+				return
+			}
+
+			const topTracks = result.data.list.vlist.map((item) =>
+				mapApiItemToTrack(item, uploaderUserInfo),
+			)
+
+			if (topTracks.length === 0) {
+				toast.info('这个 UP 主没有可播放的作品')
+
+				return
+			}
+
+			await playTracks(
+				topTracks,
+				true,
+				expectedQueueRevision,
+				expectedPauseIntentRevision,
+			)
+		} finally {
+			playingTopTracksRef.current = false
+			setIsPlayingTopTracks(false)
+		}
+	}
+
+	const handleSortOrderChange = (
+		nextOrder: BilibiliUserUploadedVideosOrder,
+	) => {
+		if (nextOrder === sortOrder) return
+
+		if (selectMode) exitSelectMode()
+
+		setSortOrder(nextOrder)
+	}
+
+	const playButtonText =
+		sortOrder === 'pubdate'
+			? '播放最新 50 首'
+			: sortOrder === 'click'
+				? '播放热门 50 首'
+				: '播放收藏最多 50 首'
 
 	const trackMenuItems = usePlaylistMenu(playTrack)
 
@@ -236,12 +346,17 @@ export default function UploaderPage() {
 		return <PlaylistPageSkeleton animate={isListReady} />
 	}
 
-	if (isUploadedVideosPending && !startSearch) {
+	if (!uploadedVideos && isUploadedVideosPending && !startSearch) {
 		return <PlaylistPageSkeleton animate={isListReady} />
 	}
 
-	if (isUploadedVideosError || isUserInfoError) {
-		return <PlaylistError text='加载失败' />
+	if (isUserInfoError || !uploaderUserInfo) {
+		return (
+			<PlaylistError
+				text='加载 UP 主信息失败'
+				onRetry={() => void refetchUploaderUserInfo()}
+			/>
+		)
 	}
 
 	return (
@@ -306,36 +421,59 @@ export default function UploaderPage() {
 
 			<PlaylistDetailLayout
 				header={
-					<PlaylistHeader
-						cover={coverRef ?? undefined}
-						title={uploaderUserInfo.name}
-						subtitles={`${uploadedVideos?.pages[0].page.count ?? 0}\u2009首歌曲`}
-						description={uploaderUserInfo.sign}
-						onClickMainButton={isSelf ? undefined : handleFollowing}
-						mainButtonIcon={isFollowing ? 'account-check' : 'account-plus'}
-						mainButtonText={
-							setFollowing.isPending
-								? '处理中'
-								: relation.isError
-									? '关注状态加载失败，重试'
-									: isBlocked
-										? '已拉黑'
-										: relation.isPending
-											? '加载关注状态'
-											: isFollowing
-												? '取消关注'
-												: '关注 UP 主'
-						}
-						mainButtonLoading={setFollowing.isPending || relation.isFetching}
-						disableMainButton={
-							setFollowing.isPending || relation.isFetching || isBlocked
-						}
-						id={Number(mid)}
-						primaryButtonColor={primaryButtonColor}
-						primaryButtonTextColor={primaryButtonTextColor}
-						secondaryButtonContainerColor={secondaryButtonContainerColor}
-						secondaryButtonIconColor={secondaryButtonIconColor}
-					/>
+					<View>
+						<PlaylistHeader
+							cover={coverRef ?? undefined}
+							title={uploaderUserInfo.name}
+							subtitles={
+								uploadedVideos
+									? `${uploadedVideos.pages[0].page.count}\u2009首歌曲`
+									: undefined
+							}
+							description={uploaderUserInfo.sign}
+							onClickMainButton={isSelf ? undefined : handleFollowing}
+							mainButtonIcon={isFollowing ? 'account-check' : 'account-plus'}
+							mainButtonText={
+								setFollowing.isPending
+									? '处理中'
+									: relation.isError
+										? '关注状态加载失败，重试'
+										: isBlocked
+											? '已拉黑'
+											: relation.isPending
+												? '加载关注状态'
+												: isFollowing
+													? '取消关注'
+													: '关注 UP 主'
+							}
+							mainButtonLoading={setFollowing.isPending || relation.isFetching}
+							disableMainButton={
+								setFollowing.isPending || relation.isFetching || isBlocked
+							}
+							secondaryButtonText={playButtonText}
+							secondaryButtonIcon='play-circle'
+							onClickSecondaryButton={() => void handlePlayTopTracks()}
+							disableSecondaryButton={isTopTracksBusy}
+							id={Number(mid)}
+							primaryButtonColor={primaryButtonColor}
+							primaryButtonTextColor={primaryButtonTextColor}
+							secondaryButtonContainerColor={secondaryButtonContainerColor}
+							secondaryButtonIconColor={secondaryButtonIconColor}
+						/>
+						<UploaderCollectionsSection
+							items={collectionItems}
+							total={spaceCollections?.pages[0]?.items_lists.page.total}
+							isLoading={isSpaceCollectionsPending}
+							hasNextPage={hasNextSpaceCollections}
+							isLoadingMore={isSpaceCollectionsFetchingNext}
+							onLoadMore={() => void fetchNextSpaceCollections()}
+						/>
+						<UploaderSortControls
+							value={sortOrder}
+							onChange={handleSortOrderChange}
+							isFetching={isUploadedVideosTransitioning || isTopTracksBusy}
+						/>
+					</View>
 				}
 			>
 				{(listHeader) => (
@@ -345,13 +483,18 @@ export default function UploaderPage() {
 						playTrack={playTrack}
 						trackMenuItems={trackMenuItems}
 						selection={selection}
+						isTransitioning={isUploadedVideosTransitioning}
 						ListHeaderComponent={listHeader}
 						refreshControl={
 							<RefreshControl
 								refreshing={refreshing}
 								onRefresh={async () => {
 									setRefreshing(true)
-									await Promise.all([refetch(), relation.refetch()])
+									await Promise.all([
+										refetch(),
+										relation.refetch(),
+										refetchSpaceCollections(),
+									])
 									setRefreshing(false)
 								}}
 								colors={[colors.primary]}
@@ -360,6 +503,17 @@ export default function UploaderPage() {
 						}
 						onEndReached={hasNextPage ? () => fetchNextPage() : undefined}
 						hasNextPage={hasNextPage}
+						{...(isUploadedVideosError && tracks.length === 0
+							? {
+									ListEmptyComponent: (
+										<PlaylistError
+											text='加载投稿失败'
+											onRetry={() => void refetch()}
+											style={styles.inlineError}
+										/>
+									),
+								}
+							: {})}
 					/>
 				)}
 			</PlaylistDetailLayout>
@@ -383,5 +537,9 @@ const styles = StyleSheet.create({
 	},
 	searchbarContainer: {
 		overflow: 'hidden',
+	},
+	inlineError: {
+		minHeight: 260,
+		backgroundColor: 'transparent',
 	},
 })

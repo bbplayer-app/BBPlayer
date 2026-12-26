@@ -9,12 +9,17 @@ import { queryClient } from '@/lib/config/queryClient'
 import type { PlayerError } from '@/lib/errors/player'
 import { createPlayerError } from '@/lib/errors/player'
 import type { BilibiliApiError } from '@/lib/errors/thirdparty/bilibili'
-import { enqueueTracks, startPlayback } from '@/lib/player/playbackSession'
+import {
+	enqueueTracks,
+	getPlaybackPauseIntentRevision,
+	startPlayback,
+} from '@/lib/player/playbackSession'
 import { trackService } from '@/lib/services/trackService'
 import type { Track } from '@/types/core/media'
 
 import { toastAndLogError } from './error-handling'
 import log, { flatErrorMessage } from './log'
+import toast from './toast'
 
 const logger = log.extend('Utils.Player')
 
@@ -163,6 +168,8 @@ async function addToQueue({
 	startFromKey,
 	playNext,
 	playlistId,
+	expectedQueueRevision,
+	expectedPauseIntentRevision,
 }: {
 	tracks: Track[]
 	playNow: boolean
@@ -170,6 +177,8 @@ async function addToQueue({
 	startFromKey?: string
 	playNext: boolean
 	playlistId?: number
+	expectedQueueRevision?: number
+	expectedPauseIntentRevision?: number
 }): Promise<boolean> {
 	try {
 		const orpheusTracks: OrpheusTrack[] = []
@@ -180,16 +189,34 @@ async function addToQueue({
 			if (result.isOk()) orpheusTracks.push(result.value)
 		}
 
-		const submit = clearQueue ? startPlayback : enqueueTracks
-		await submit({
+		const options = {
 			tracks: orpheusTracks,
 			playNow,
 			startFromKey,
 			playNext,
 			playlistId,
-		})
+		}
 
-		return true
+		const submitted = await (clearQueue
+			? startPlayback(
+					options,
+					expectedQueueRevision,
+					expectedPauseIntentRevision,
+				)
+			: enqueueTracks(options))
+
+		if (!submitted) {
+			if (
+				expectedPauseIntentRevision !== undefined &&
+				expectedPauseIntentRevision !== getPlaybackPauseIntentRevision()
+			) {
+				toast.info('播放已暂停，本次批量播放已取消')
+			} else {
+				toast.info('播放队列已发生变化，本次播放已取消')
+			}
+		}
+
+		return submitted
 	} catch (error) {
 		toastAndLogError('添加到播放队列失败', error, 'Utils.Player')
 

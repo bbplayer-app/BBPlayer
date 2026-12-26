@@ -360,6 +360,14 @@ export default function MultipagePage() {
 						mainButtonIcon={'sync'}
 						resumeCard={resumeCard}
 						onClickResume={handleResume}
+						collection={
+							videoData.ugc_season
+								? {
+										id: videoData.ugc_season.id,
+										title: videoData.ugc_season.title,
+									}
+								: undefined
+						}
 						secondaryButtonText='打开原视频'
 						secondaryButtonIcon='open-in-new'
 						onClickSecondaryButton={() =>

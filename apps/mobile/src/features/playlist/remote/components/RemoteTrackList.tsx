@@ -53,6 +53,10 @@ interface TrackListProps extends Omit<
 	 */
 	hasNextPage?: boolean
 	/**
+	 * 列表数据正在切换，暂时阻止用户操作现有曲目
+	 */
+	isTransitioning?: boolean
+	/**
 	 * 自定义渲染列表项的函数（可选）
 	 */
 	renderCustomItem?: (
@@ -70,6 +74,7 @@ export interface ExtraData {
 	selection: SelectionState
 	showItemCover?: boolean
 	currentTrackIdRef: RefObject<string | undefined>
+	isTransitioning: boolean
 }
 
 const renderItemDefault = ({
@@ -85,6 +90,7 @@ const renderItemDefault = ({
 		selection,
 		showItemCover,
 		currentTrackIdRef,
+		isTransitioning,
 	} = extraData
 
 	return (
@@ -95,7 +101,7 @@ const renderItemDefault = ({
 				playTrack(item)
 			}}
 			menuItems={trackMenuItems(item)}
-			disabled={!item.bilibiliMetadata.videoIsValid}
+			disabled={!item.bilibiliMetadata.videoIsValid || isTransitioning}
 			showCoverImage={showItemCover ?? true}
 			data={{
 				cover: item.coverUrl ?? undefined,
@@ -131,6 +137,7 @@ export function TrackList({
 	renderCustomItem,
 	listRef,
 	ListFooterComponent,
+	isTransitioning = false,
 	...legendListProps
 }: TrackListProps) {
 	const { colors } = useTheme()
@@ -153,14 +160,15 @@ export function TrackList({
 			showItemCover,
 			currentTrackIdRef,
 			trackMenuItems,
+			isTransitioning,
 		}),
-		[selection, playTrack, showItemCover, trackMenuItems],
+		[selection, playTrack, showItemCover, trackMenuItems, isTransitioning],
 	)
 
 	const renderItem = renderCustomItem ?? renderItemDefault
 
 	return (
-		<>
+		<View style={styles.container}>
 			<LegendList
 				ref={listRef}
 				data={tracks}
@@ -198,11 +206,15 @@ export function TrackList({
 				}
 				{...legendListProps}
 			/>
-		</>
+		</View>
 	)
 }
 
 const styles = StyleSheet.create({
+	container: {
+		flex: 1,
+		minHeight: 0,
+	},
 	footerLoadingContainer: {
 		flexDirection: 'row',
 		alignItems: 'center',

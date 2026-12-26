@@ -16,6 +16,64 @@ import { playlistService } from '@/lib/services/playlistService'
 import { traceOperation, traceSpan, type TraceParent } from '@/lib/tracing'
 import type { PlayerMode } from '@/types/core/playback'
 
+let queueRevision = 0
+let playbackPauseIntentRevision = 0
+let queueMutationTail: Promise<void> = Promise.resolve()
+let playbackPauseListenerInitialized = false
+
+function bumpQueueRevision() {
+	queueRevision += 1
+
+	return queueRevision
+}
+
+/**
+ * 返回当前播放队列版本。延迟提交的队列替换可以用它确认期间是否发生了更新的队列操作。
+ */
+export function getPlaybackQueueRevision() {
+	return queueRevision
+}
+
+/** 用户明确暂停播放后递增，使尚未起播的延迟批量请求失效。 */
+export function markPlaybackPaused() {
+	playbackPauseIntentRevision += 1
+}
+
+/** 返回当前暂停意图版本，供延迟起播请求确认用户期间是否暂停过。 */
+export function getPlaybackPauseIntentRevision() {
+	return playbackPauseIntentRevision
+}
+
+/** 订阅原生播放器收到的用户暂停操作，例如锁屏和通知栏控制。 */
+export function initializePlaybackSession() {
+	if (playbackPauseListenerInitialized) return
+	playbackPauseListenerInitialized = true
+
+	Orpheus.addListener('onUserPaused', () => {
+		markPlaybackPaused()
+	})
+}
+
+/** 队列确实被修改后调用，使使用旧版本号提交的延迟替换失效。 */
+export function markPlaybackQueueChanged() {
+	bumpQueueRevision()
+}
+
+/** 让直接编辑原生队列的操作与播放队列提交按顺序执行。 */
+export function withPlaybackQueueLock<T>(task: () => Promise<T>) {
+	return runQueueMutation(task)
+}
+
+function runQueueMutation<T>(task: () => Promise<T>): Promise<T> {
+	const result = queueMutationTail.then(task)
+	queueMutationTail = result.then(
+		() => undefined,
+		() => undefined,
+	)
+
+	return result
+}
+
 async function resolveInitialMode(
 	playlistId: number | undefined,
 	parent: TraceParent,
@@ -46,6 +104,18 @@ interface QueueOptions {
 	playNext?: boolean
 }
 
+function isSubmissionCurrent(
+	expectedQueueRevision?: number,
+	expectedPauseIntentRevision?: number,
+) {
+	return (
+		(expectedQueueRevision === undefined ||
+			expectedQueueRevision === queueRevision) &&
+		(expectedPauseIntentRevision === undefined ||
+			expectedPauseIntentRevision === playbackPauseIntentRevision)
+	)
+}
+
 /**
  * 推断这次提交后会开始播放的 track，无法确定（或不会触发播放）时返回 undefined。
  *
@@ -72,25 +142,45 @@ function resolveStartingTrackId(
  * 提交到原生播放队列，记录一个 playback.submit span，只覆盖 JS 这一侧（校验、查歌单、调用原生）。
  * 等待出声的时间由原生的 playback.wait_for_audio 记录（不论起播由谁触发都会经过原生），两者是独立的 trace。
  */
-async function submitTracks(options: QueueOptions, replace: boolean) {
-	await traceOperation(
-		{
-			name: 'playback.submit',
-			op: 'playback',
-			attributes: {
-				'playback.track_count': options.tracks.length,
-				'playback.replace': replace,
-				'playback.play_next': options.playNext ?? false,
+function submitTracks(
+	options: QueueOptions,
+	replace: boolean,
+	operationRevision?: number,
+	expectedPauseIntentRevision?: number,
+) {
+	return runQueueMutation(() => {
+		if (!isSubmissionCurrent(operationRevision, expectedPauseIntentRevision)) {
+			return Promise.resolve(false)
+		}
+
+		return traceOperation(
+			{
+				name: 'playback.submit',
+				op: 'playback',
+				attributes: {
+					'playback.track_count': options.tracks.length,
+					'playback.replace': replace,
+					'playback.play_next': options.playNext ?? false,
+				},
 			},
-		},
-		(span) => submitTracksImpl(options, replace, span),
-	)
+			(span) =>
+				submitTracksImpl(
+					options,
+					replace,
+					span,
+					operationRevision,
+					expectedPauseIntentRevision,
+				),
+		)
+	})
 }
 
 async function submitTracksImpl(
 	options: QueueOptions,
 	replace: boolean,
 	span: TraceParent,
+	operationRevision?: number,
+	expectedPauseIntentRevision?: number,
 ) {
 	if (!options.tracks.length) throw new Error('没有可播放的内容')
 
@@ -134,30 +224,70 @@ async function submitTracksImpl(
 		span?.setAttribute('playback.starting_track_id', startingTrackId)
 	}
 
+	if (!isSubmissionCurrent(operationRevision, expectedPauseIntentRevision)) {
+		span?.setAttribute('playback.stale', true)
+
+		return false
+	}
+
 	applyResumeStrategy(context.mode)
 
+	let queueChanged = false
+
 	if (options.playNext) {
-		await traceSpan(span, { name: 'Orpheus.playNext', op: 'function' }, () =>
-			Orpheus.playNext(options.tracks[0]),
+		queueChanged = await traceSpan(
+			span,
+			{ name: 'Orpheus.playNext', op: 'function' },
+			() => Orpheus.playNext(options.tracks[0]),
 		)
+
+		if (queueChanged) bumpQueueRevision()
 	} else {
 		await traceSpan(span, { name: 'Orpheus.addToEnd', op: 'function' }, () =>
 			Orpheus.addToEnd(options.tracks, options.startFromKey, replace),
 		)
+		bumpQueueRevision()
+		queueChanged = true
 	}
 
 	setPlaybackContext(context)
+
+	if (
+		expectedPauseIntentRevision !== undefined &&
+		expectedPauseIntentRevision !== playbackPauseIntentRevision
+	) {
+		if (queueChanged) {
+			await traceSpan(span, { name: 'Orpheus.pause', op: 'function' }, () =>
+				Orpheus.pause(),
+			)
+		}
+
+		span?.setAttribute('playback.stale', true)
+
+		return false
+	}
 
 	if (willPlay) {
 		await traceSpan(span, { name: 'Orpheus.play', op: 'function' }, () =>
 			Orpheus.play(),
 		)
 	}
+
+	return true
 }
 
 /** Replace the queue and begin a new continuous playback experience. */
-export function startPlayback(options: QueueOptions) {
-	return submitTracks(options, true)
+export async function startPlayback(
+	options: QueueOptions,
+	expectedRevision?: number,
+	expectedPauseIntentRevision?: number,
+) {
+	return submitTracks(
+		options,
+		true,
+		expectedRevision,
+		expectedPauseIntentRevision,
+	)
 }
 
 /** Appending preserves the current session; an empty queue starts a new one. */
@@ -175,10 +305,13 @@ export async function switchPlayerMode(mode: PlayerMode) {
 
 export async function clearPlaybackQueue() {
 	assertPlaybackContextAvailable()
-	await Orpheus.pause()
-	await Orpheus.cancelSleepTimer()
-	await Orpheus.clear()
-	setPlaybackContext(null)
-	queryClient.setQueryData<Track[]>(orpheusQueryKeys.playerQueue(), [])
-	await usePlayerStore.getState().sync()
+	await runQueueMutation(async () => {
+		await Orpheus.pause()
+		await Orpheus.cancelSleepTimer()
+		await Orpheus.clear()
+		bumpQueueRevision()
+		setPlaybackContext(null)
+		queryClient.setQueryData<Track[]>(orpheusQueryKeys.playerQueue(), [])
+		await usePlayerStore.getState().sync()
+	})
 }

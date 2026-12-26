@@ -128,6 +128,7 @@ class ExpoOrpheusModule : Module() {
     private var lastMediaId: String? = null
 
     private var audioQualityListener: OrpheusMusicService.AudioQualityEventListener? = null
+    private var userPauseListener: OrpheusMusicService.UserPauseEventListener? = null
     private var transitionListener: ((String, Map<String, Any?>) -> Unit)? = null
 
     val json = Json { ignoreUnknownKeys = true }
@@ -325,6 +326,7 @@ class ExpoOrpheusModule : Module() {
             "onSpectrumVisualizerEnabledChanged",
             "onRequestClearLyrics",
             "onQueueChanged",
+            "onUserPaused",
             "onAudioQualityChanged",
             "onEqualizerChanged",
             "onControllerConnectFailed",
@@ -406,6 +408,17 @@ class ExpoOrpheusModule : Module() {
                     audioQualityListener = qualityListener
                     service.addAudioQualityEventListener(qualityListener)
 
+                    userPauseListener?.let { previous ->
+                        service.removeUserPauseEventListener(previous)
+                    }
+                    val pauseListener = object : OrpheusMusicService.UserPauseEventListener {
+                        override fun onUserPaused() {
+                            sendEvent("onUserPaused", emptyMap<String, Any>())
+                        }
+                    }
+                    userPauseListener = pauseListener
+                    service.addUserPauseEventListener(pauseListener)
+
                     transitionListener?.let { service.removeTransitionEventListener(it) }
                     val onTransition: (String, Map<String, Any?>) -> Unit = { name, body ->
                         runCatching { sendEvent(name, body) }
@@ -456,6 +469,10 @@ class ExpoOrpheusModule : Module() {
                     OrpheusMusicService.instance?.removeAudioQualityEventListener(listener)
                 }
                 audioQualityListener = null
+                userPauseListener?.let { listener ->
+                    OrpheusMusicService.instance?.removeUserPauseEventListener(listener)
+                }
+                userPauseListener = null
                 transitionListener?.let { OrpheusMusicService.instance?.removeTransitionEventListener(it) }
                 transitionListener = null
                 PlaybackCacheMetrics.flush()
@@ -1048,8 +1065,11 @@ class ExpoOrpheusModule : Module() {
 
                 if (existingIndex != -1) {
                     if (existingIndex == currentPlayer.currentMediaItemIndex) {
-                        return@withServiceAndPlayerOnMainThread
+                        return@withServiceAndPlayerOnMainThread false
                     }
+                }
+
+                val queueChanged: Boolean = if (existingIndex != -1) {
                     if (shuffleEnabled) {
                         // Remove the existing instance then re-add right after the current item.
                         // Using remove+add (rather than moveMediaItem) keeps the physical insertion
@@ -1060,10 +1080,16 @@ class ExpoOrpheusModule : Module() {
                             (currentPlayer.currentMediaItemIndex + 1).coerceAtMost(currentPlayer.mediaItemCount)
                         currentPlayer.addMediaItem(insertPhysical, mediaItem)
                         service.shuffleManager.repositionAsNext(insertPhysical)
+                        true
                     } else {
                         val targetIndex = currentPlayer.currentMediaItemIndex + 1
                         val safeTargetIndex = targetIndex.coerceAtMost(currentPlayer.mediaItemCount)
-                        currentPlayer.moveMediaItem(existingIndex, safeTargetIndex)
+                        if (existingIndex == safeTargetIndex) {
+                            false
+                        } else {
+                            currentPlayer.moveMediaItem(existingIndex, safeTargetIndex)
+                            true
+                        }
                     }
                 } else {
                     val targetIndex = currentPlayer.currentMediaItemIndex + 1
@@ -1072,11 +1098,14 @@ class ExpoOrpheusModule : Module() {
                     if (shuffleEnabled) {
                         service.shuffleManager.repositionAsNext(safeTargetIndex)
                     }
+                    true
                 }
 
                 if (currentPlayer.playbackState == Player.STATE_IDLE) {
                     currentPlayer.prepare()
                 }
+
+                queueChanged
             }
         }
 

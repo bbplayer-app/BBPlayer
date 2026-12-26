@@ -97,6 +97,7 @@ class OrpheusPlayerManager: NSObject {
     var onIsPlayingChanged: ((Bool) -> Void)?
     var onPlayerError: ((String) -> Void)?
     var onQueueChanged: (() -> Void)?
+    var onUserPaused: (() -> Void)?
     var onPlaybackSpeedChanged: ((Float) -> Void)?
     var onAudioQualityChanged: ((AudioQualityInfo) -> Void)?
 
@@ -459,10 +460,13 @@ class OrpheusPlayerManager: NSObject {
         endTransitionTask()
     }
     
-    func addToNext(track: Track) {
-        queueManager.insertNext(track: track)
+    func addToNext(track: Track) -> Bool {
+        let changed = queueManager.insertNext(track: track)
+        guard changed else { return false }
+
         saveState()
         onQueueChanged?()
+        return true
     }
     
     func addToEnd(tracks: [Track], startFromId: String?, clearQueue: Bool) {
@@ -541,6 +545,11 @@ class OrpheusPlayerManager: NSObject {
         if pendingLookup != nil {
             notifyPlaybackState()
         }
+    }
+
+    func pauseByUser() {
+        pause()
+        onUserPaused?()
     }
     
     func playNext() {
@@ -1270,7 +1279,7 @@ class OrpheusPlayerManager: NSObject {
         commandCenter.togglePlayPauseCommand.addTarget { [weak self] event in
             guard let self = self else { return .commandFailed }
             if self.isPlaying() {
-                self.pause()
+                self.pauseByUser()
             } else {
                 self.play()
             }
@@ -1283,7 +1292,7 @@ class OrpheusPlayerManager: NSObject {
         }
         
         commandCenter.pauseCommand.addTarget { [weak self] event in
-            self?.pause()
+            self?.pauseByUser()
             return .success
         }
         

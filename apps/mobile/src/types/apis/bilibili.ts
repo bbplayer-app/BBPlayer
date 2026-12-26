@@ -92,6 +92,29 @@ interface BilibiliVideoDetails {
 	}
 	cid: number
 	pages: BilibiliVideoDetailsPage[]
+	ugc_season?: BilibiliUgcSeason | null
+}
+
+interface BilibiliUgcSeason {
+	id: number
+	title: string
+	intro?: string
+	sections: {
+		season_id: number
+		id: number
+		title: string
+		episodes: {
+			arc: {
+				aid: number
+				bvid: string
+				title: string
+			}
+			page?: {
+				cid: number
+				part: string
+			}
+		}[]
+	}[]
 }
 
 /**
@@ -392,6 +415,51 @@ interface BilibiliUserUploadedVideosResponse {
 			length: string // MM:SS
 			author: string // 不一定是所查询的 up 主本人，因为存在合作视频
 		}[]
+	}
+}
+
+type BilibiliUserUploadedVideosOrder = 'pubdate' | 'click' | 'stow'
+
+interface BilibiliSpaceCollectionArchive {
+	aid: number
+	bvid: string
+	ctime: number
+	duration: number
+	pic: string
+	pubdate: number
+	state: number
+	title: string
+	stat?: {
+		view: number
+	}
+}
+
+interface BilibiliSpaceCollectionMeta {
+	cover: string
+	description: string
+	mid: number
+	name: string
+	season_id?: number
+	series_id?: number
+	title?: string
+	total: number
+}
+
+interface BilibiliSpaceCollectionItem {
+	archives: BilibiliSpaceCollectionArchive[]
+	meta: BilibiliSpaceCollectionMeta
+	recent_aids: number[]
+}
+
+interface BilibiliSpaceCollectionsResponse {
+	items_lists: {
+		page: {
+			page_num: number
+			page_size: number
+			total: number
+		}
+		seasons_list: BilibiliSpaceCollectionItem[]
+		series_list: BilibiliSpaceCollectionItem[]
 	}
 }
 
@@ -726,7 +794,13 @@ export type {
 	BilibiliToViewVideoList,
 	BilibiliUserInfo,
 	BilibiliUserUploadedVideosResponse,
+	BilibiliUserUploadedVideosOrder,
 	BilibiliVideoDetails,
+	BilibiliUgcSeason,
+	BilibiliSpaceCollectionArchive,
+	BilibiliSpaceCollectionMeta,
+	BilibiliSpaceCollectionItem,
+	BilibiliSpaceCollectionsResponse,
 	BilibiliWebPlayerInfo,
 }
 

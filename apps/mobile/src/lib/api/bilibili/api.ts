@@ -43,6 +43,8 @@ import {
 	type BilibiliFollowingProfile,
 	type BilibiliFollowingGroup,
 	type BilibiliUserUploadedVideosResponse,
+	type BilibiliUserUploadedVideosOrder,
+	type BilibiliSpaceCollectionsResponse,
 	type BilibiliVideoDetails,
 } from '@/types/apis/bilibili'
 import type { BilibiliTrack } from '@/types/core/media'
@@ -1075,23 +1077,58 @@ export class BilibiliApi {
 		mid,
 		pn,
 		keyword,
+		order = 'pubdate',
+		pageSize = 30,
 		signal,
 	}: {
 		mid: number
 		pn: number
 		keyword?: string
+		order?: BilibiliUserUploadedVideosOrder
+		pageSize?: number
 		signal?: AbortSignal
 	}): ResultAsync<BilibiliUserUploadedVideosResponse, BilibiliApiError> {
 		const params = getWbiEncodedParams({
 			mid: mid.toString(),
 			pn: pn.toString(),
 			keyword: keyword ?? '',
-			ps: '30',
+			order,
+			ps: pageSize.toString(),
 		})
 
 		return params.andThen((encodedParams) => {
 			return this.client.get<BilibiliUserUploadedVideosResponse>({
 				endpoint: '/x/space/wbi/arc/search',
+				params: encodedParams,
+				signal,
+			})
+		})
+	}
+
+	/**
+	 * 获取 UP 主空间中的公开视频合集和系列目录。
+	 */
+	getUserSpaceCollections({
+		mid,
+		pageNumber,
+		pageSize = 20,
+		signal,
+	}: {
+		mid: number
+		pageNumber: number
+		pageSize?: number
+		signal?: AbortSignal
+	}): ResultAsync<BilibiliSpaceCollectionsResponse, BilibiliApiError> {
+		const params = getWbiEncodedParams({
+			mid: mid.toString(),
+			page_num: pageNumber.toString(),
+			page_size: pageSize.toString(),
+			web_location: '333.999',
+		})
+
+		return params.andThen((encodedParams) => {
+			return this.client.get<BilibiliSpaceCollectionsResponse>({
+				endpoint: '/x/polymer/web-space/seasons_series_list',
 				params: encodedParams,
 				signal,
 			})
