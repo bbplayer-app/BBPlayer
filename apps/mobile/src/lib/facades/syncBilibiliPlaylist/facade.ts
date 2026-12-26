@@ -3,7 +3,7 @@ import { err, errAsync, okAsync, Result, ResultAsync } from 'neverthrow'
 import type { bilibiliApi as BilibiliApiService } from '@/lib/api/bilibili/api'
 import { av2bv, bv2av } from '@/lib/api/bilibili/utils'
 import type { AppDatabase } from '@/lib/db/db'
-import type { DatabaseError, ServiceError } from '@/lib/errors'
+import { type DatabaseError, ServiceError } from '@/lib/errors'
 import type { FacadeError } from '@/lib/errors/facade'
 import {
 	createFacadeError,
@@ -87,6 +87,43 @@ export class SyncBilibiliPlaylistFacade {
 	 * @param track Track 对象
 	 */
 	public addTrackToLocal(track: Track) {
+		// 共享歌单可能只提供歌手名。优先复用本地关联，缺失时只补 UP 主信息。
+		if (track.source === 'bilibili' && !track.artist?.remoteId?.trim()) {
+			return this.trackService
+				.getTrackByBilibiliMetadata(track.bilibiliMetadata)
+				.orElse((error) => {
+					if (error instanceof ServiceError && error.type === 'TrackNotFound') {
+						return okAsync(null)
+					}
+
+					return errAsync(error)
+				})
+				.andThen((existing) => {
+					if (existing?.artist) return okAsync(existing)
+
+					return this.bilibiliApi
+						.getVideoDetails({ bvid: track.bilibiliMetadata.bvid })
+						.andThen(({ owner }) => {
+							if (!owner?.mid || !owner.name) {
+								return errAsync(createValidationError('视频缺少 UP 主信息'))
+							}
+
+							return this.artistService.findOrCreateArtist({
+								source: 'bilibili',
+								remoteId: String(owner.mid),
+								name: owner.name,
+								avatarUrl: owner.face,
+							})
+						})
+						.andThen((artist) =>
+							this.trackService.findOrCreateTrack({
+								...track,
+								artistId: artist.id,
+							}),
+						)
+				})
+		}
+
 		if (!track.artist) return errAsync(createValidationError('artist 不存在'))
 
 		return this.artistService
