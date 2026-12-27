@@ -1,6 +1,7 @@
 import { LegendList } from '@legendapp/list/react-native'
+import { Canvas, matchFont } from '@shopify/react-native-skia'
 import { useRouter } from 'expo-router'
-import { NumberFlow } from 'number-flow-react-native'
+import { SkiaNumberFlow } from 'number-flow-react-native/skia'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Appbar, Surface, Text, useTheme } from 'react-native-paper'
@@ -21,14 +22,14 @@ interface HistoryItemData {
 	playCount: number
 }
 
+const DURATION_FORMAT: Intl.NumberFormatOptions = {
+	useGrouping: false,
+	minimumIntegerDigits: 2,
+}
+
 function PlaybackDurationFlow({ seconds }: { seconds: number }) {
 	const { colors, fonts } = useTheme()
 	const [displaySeconds, setDisplaySeconds] = useState(0)
-
-	const durationTextStyle = {
-		...fonts.headlineMedium,
-		color: colors.primary,
-	}
 
 	useEffect(() => {
 		// 先显示零值，再启动首次数字滚动。
@@ -40,6 +41,51 @@ function PlaybackDurationFlow({ seconds }: { seconds: number }) {
 	const hours = Math.floor(displaySeconds / 3600)
 	const minutes = Math.floor((displaySeconds % 3600) / 60)
 	const remainingSeconds = displaySeconds % 60
+	const targetHours = Math.floor(seconds / 3600)
+
+	const font = useMemo(
+		() =>
+			matchFont({
+				fontFamily: fonts.headlineMedium.fontFamily ?? 'System',
+				fontSize: fonts.headlineMedium.fontSize ?? 28,
+				fontWeight: '400',
+			}),
+		[fonts.headlineMedium.fontFamily, fonts.headlineMedium.fontSize],
+	)
+
+	const layout = useMemo(() => {
+		const metrics = font.getMetrics()
+		const digitWidths = font.getGlyphWidths(font.getGlyphIDs('0123456789'))
+		const minDigitWidth = Math.min(...digitWidths)
+		const maxDigitWidth = Math.max(...digitWidths)
+		// 与 SkiaNumberFlow 在 tabularNums 下的等宽数字计算保持一致。
+		const digitWidth = minDigitWidth + (maxDigitWidth - minDigitWidth) * 0.75
+		const colonWidth = font.getGlyphWidths(font.getGlyphIDs(':'))[0] ?? 0
+
+		const hoursWidth =
+			Math.max(2, String(targetHours).length) * digitWidth + colonWidth
+
+		const minutesWidth = 2 * digitWidth + colonWidth
+		const secondsWidth = 2 * digitWidth
+
+		const totalWidth = hoursWidth + minutesWidth + secondsWidth
+
+		const lineHeight =
+			fonts.headlineMedium.lineHeight ??
+			Math.ceil(metrics.descent - metrics.ascent)
+
+		const baseline =
+			(lineHeight - (metrics.descent - metrics.ascent)) / 2 - metrics.ascent
+
+		return {
+			hoursX: 0,
+			minutesX: hoursWidth,
+			secondsX: hoursWidth + minutesWidth,
+			totalWidth,
+			lineHeight,
+			baseline,
+		}
+	}, [font, targetHours, fonts.headlineMedium.lineHeight])
 
 	return (
 		<View
@@ -47,23 +93,42 @@ function PlaybackDurationFlow({ seconds }: { seconds: number }) {
 			accessible
 			accessibilityLabel={`${hours}小时${minutes}分${remainingSeconds}秒`}
 		>
-			<NumberFlow
-				value={hours}
-				suffix=':'
-				format={{ useGrouping: false, minimumIntegerDigits: 2 }}
-				style={durationTextStyle}
-			/>
-			<NumberFlow
-				value={minutes}
-				suffix=':'
-				format={{ useGrouping: false, minimumIntegerDigits: 2 }}
-				style={durationTextStyle}
-			/>
-			<NumberFlow
-				value={remainingSeconds}
-				format={{ useGrouping: false, minimumIntegerDigits: 2 }}
-				style={durationTextStyle}
-			/>
+			<Canvas
+				style={{
+					width: layout.totalWidth,
+					height: layout.lineHeight,
+				}}
+			>
+				<SkiaNumberFlow
+					value={hours}
+					suffix=':'
+					format={DURATION_FORMAT}
+					font={font}
+					color={colors.primary}
+					x={layout.hoursX}
+					y={layout.baseline}
+					tabularNums
+				/>
+				<SkiaNumberFlow
+					value={minutes}
+					suffix=':'
+					format={DURATION_FORMAT}
+					font={font}
+					color={colors.primary}
+					x={layout.minutesX}
+					y={layout.baseline}
+					tabularNums
+				/>
+				<SkiaNumberFlow
+					value={remainingSeconds}
+					format={DURATION_FORMAT}
+					font={font}
+					color={colors.primary}
+					x={layout.secondsX}
+					y={layout.baseline}
+					tabularNums
+				/>
+			</Canvas>
 		</View>
 	)
 }
