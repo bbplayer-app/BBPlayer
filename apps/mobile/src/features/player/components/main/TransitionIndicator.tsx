@@ -31,6 +31,7 @@ import {
 	productBodyHeight,
 	TransitionPanel,
 } from '@/features/player/components/main/TransitionPanel'
+import { prefetchTransitionTrack } from '@/features/player/hooks/useTransitionTrack'
 import {
 	formatCountdown,
 	transitionDetail,
@@ -266,7 +267,13 @@ export const TransitionIndicator = memo(function TransitionIndicator({
 		const timer = setTimeout(() => setDoneExpired(true), DONE_LINGER_MS)
 
 		return () => clearTimeout(timer)
-	}, [info])
+	}, [info.phase])
+
+	useEffect(() => {
+		if (!info.toId) return
+
+		prefetchTransitionTrack(info.toId)
+	}, [info.toId])
 
 	useEffect(() => {
 		if (!open || info.phase === 'idle') return

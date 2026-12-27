@@ -16,6 +16,7 @@ import {
 	TransitionMixWave,
 } from '@/features/player/components/main/TransitionCharts'
 import type { TransitionDeckColors } from '@/features/player/components/main/transitionDeckTheme'
+import { useTransitionTrack } from '@/features/player/hooks/useTransitionTrack'
 import {
 	bassSwapBeat,
 	beatSkipLabel,
@@ -24,15 +25,11 @@ import {
 	formatCountdown,
 	formatMediaTime,
 	halvedLabel,
-	outgoingWallMs,
 	transitionOverlapMs,
 	TRANSITION_MODE_LABELS,
 	transitionTimes,
 } from '@/features/player/utils/transition'
 import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
-import { usePlayerQueue } from '@/hooks/queries/orpheus'
-
-const EMPTY_QUEUE: OrpheusTrack[] = []
 
 /** 产品态里图表之外那些固定块的高度：一行曲目、控制条和间距 */
 const PRODUCT_FIXED_HEIGHT = 96
@@ -95,31 +92,6 @@ function formatTrackDuration(seconds: number | undefined) {
 	const total = Math.round(seconds)
 
 	return `${Math.floor(total / 60)}:${(total % 60).toString().padStart(2, '0')}`
-}
-
-/**
- * 把当前播放位置换算到过渡图上。
- *
- * 切歌前读的是上一首的媒体时间，切歌后主播放器已经换到下一首；两边要分别走
- * 各自的时间映射，否则指针会跑到图外消失。
- */
-function chartPlayheadMs(
-	info: TransitionInfo,
-	plan: TransitionPlan,
-	positionMs: number,
-	currentTrackId: string | undefined,
-) {
-	if (currentTrackId && info.toId && currentTrackId === info.toId) {
-		return transitionTimes(plan).inOffset + (positionMs - plan.inStartMs)
-	}
-
-	if (currentTrackId && info.fromId && currentTrackId !== info.fromId) {
-		return null
-	}
-
-	const offset = positionMs - plan.cutMs
-
-	return offset <= 0 ? offset : outgoingWallMs(plan, offset)
 }
 
 function planStats(info: TransitionInfo, plan: TransitionPlan) {
@@ -274,26 +246,65 @@ function LegendDot({ color, label }: { color: string; label: string }) {
 	)
 }
 
+function trackMetaText(bpm: number | null, durationSeconds?: number) {
+	const duration = formatTrackDuration(durationSeconds)
+
+	return [bpm !== null ? `${bpm} BPM` : null, duration]
+		.filter(Boolean)
+		.join(' · ')
+}
+
+function StaticTrackMeta({
+	bpm,
+	durationSeconds,
+	color,
+}: {
+	bpm: number | null
+	durationSeconds?: number
+	color: string
+}) {
+	const meta = trackMetaText(bpm, durationSeconds)
+
+	if (!meta) return null
+
+	return <Text style={[styles.trackDuration, { color }]}>{meta}</Text>
+}
+
+/** 切歌后播放器实测时长比队列元数据可靠；单独订阅进度，别让整行跟着每 200ms 重渲染 */
+function LiveTrackMeta({
+	bpm,
+	fallbackDuration,
+	color,
+}: {
+	bpm: number | null
+	fallbackDuration?: number
+	color: string
+}) {
+	const { duration } = useProgress()
+
+	return (
+		<StaticTrackMeta
+			bpm={bpm}
+			durationSeconds={duration > 0 ? duration : fallbackDuration}
+			color={color}
+		/>
+	)
+}
+
 /** 只留下下一首这一行：当前这首在播放页上本来就看得到 */
 function NextTrackRow({
 	track,
+	toId,
 	bpm,
-	durationSeconds,
 	deck,
 }: {
 	track: OrpheusTrack | undefined
+	toId?: string | null
 	bpm: number | null
-	/** 播放器实测时长（秒），切歌后面板里的“下一首”就是当前曲目 */
-	durationSeconds?: number
 	deck: TransitionDeckColors
 }) {
-	const duration = formatTrackDuration(
-		durationSeconds && durationSeconds > 0 ? durationSeconds : track?.duration,
-	)
-
-	const meta = [bpm !== null ? `${bpm} BPM` : null, duration]
-		.filter(Boolean)
-		.join(' · ')
+	const currentTrackId = useCurrentTrackId()
+	const live = !!toId && currentTrackId === toId
 
 	return (
 		<View style={styles.trackRow}>
@@ -336,10 +347,18 @@ function NextTrackRow({
 					{track?.artist ?? '未知作者'}
 				</Text>
 			</View>
-			{meta.length > 0 && (
-				<Text style={[styles.trackDuration, { color: deck.muted }]}>
-					{meta}
-				</Text>
+			{live ? (
+				<LiveTrackMeta
+					bpm={bpm}
+					fallbackDuration={track?.duration}
+					color={deck.muted}
+				/>
+			) : (
+				<StaticTrackMeta
+					bpm={bpm}
+					durationSeconds={track?.duration}
+					color={deck.muted}
+				/>
 			)}
 		</View>
 	)
@@ -375,24 +394,18 @@ function DeckControl({
 function ProductView({
 	info,
 	plan,
-	playheadMs,
 	width,
 	height,
-	toTrackDuration,
 	deck,
 }: {
 	info: TransitionInfo
 	plan: TransitionPlan
-	playheadMs: number | null
 	width: number
 	/** 内容区高度，图表按剩下的空间挑档位 */
 	height: number
-	/** 实测时长（秒），没有时回退到队列元数据 */
-	toTrackDuration?: number
 	deck: TransitionDeckColors
 }) {
-	const { data: queue = EMPTY_QUEUE } = usePlayerQueue()
-	const toTrack = queue.find((track) => track.id === info.toId)
+	const toTrack = useTransitionTrack(info.toId)
 
 	const overlap = transitionOverlapMs(plan)
 	const swapBeat = bassSwapBeat(plan, info.tailBeats)
@@ -405,7 +418,6 @@ function ProductView({
 			<TransitionMixWave
 				info={info}
 				plan={plan}
-				playheadMs={playheadMs}
 				width={width}
 				deck={deck}
 				density={density}
@@ -413,8 +425,8 @@ function ProductView({
 			<View style={styles.deckFooter}>
 				<NextTrackRow
 					track={toTrack}
+					toId={info.toId}
 					bpm={roundedBpm(info.headBeats)}
-					durationSeconds={toTrackDuration}
 					deck={deck}
 				/>
 				{skip && (
@@ -468,13 +480,11 @@ function ProductView({
 function DebugView({
 	info,
 	plan,
-	playheadMs,
 	width,
 	deck,
 }: {
 	info: TransitionInfo
 	plan: TransitionPlan
-	playheadMs: number | null
 	width: number
 	deck: TransitionDeckColors
 }) {
@@ -486,7 +496,6 @@ function DebugView({
 				<TransitionEnvelopeChart
 					info={info}
 					plan={plan}
-					playheadMs={playheadMs}
 					width={width}
 					deck={deck}
 				/>
@@ -548,20 +557,7 @@ export function TransitionPanel({
 	debug: boolean
 	deck: TransitionDeckColors
 }) {
-	const { position, duration } = useProgress()
-	const currentTrackId = useCurrentTrackId()
 	const plan = info.plan
-
-	const playheadMs =
-		plan && info.phase !== 'skipped'
-			? chartPlayheadMs(info, plan, position * 1000, currentTrackId)
-			: null
-
-	// 混音开始后播放器已经切到下一首，实时时长比队列里的元数据可靠
-	const toTrackDuration =
-		currentTrackId && info.toId && currentTrackId === info.toId
-			? duration
-			: undefined
 
 	if (!plan) {
 		return (
@@ -582,7 +578,6 @@ export function TransitionPanel({
 				<DebugView
 					info={info}
 					plan={plan}
-					playheadMs={playheadMs}
 					width={width}
 					deck={deck}
 				/>
@@ -594,10 +589,8 @@ export function TransitionPanel({
 		<ProductView
 			info={info}
 			plan={plan}
-			playheadMs={playheadMs}
 			width={width}
 			height={height}
-			toTrackDuration={toTrackDuration}
 			deck={deck}
 		/>
 	)

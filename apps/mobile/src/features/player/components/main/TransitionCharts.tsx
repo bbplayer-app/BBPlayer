@@ -4,8 +4,9 @@ import type {
 	TransitionInfo,
 	TransitionPlan,
 } from '@bbplayer/orpheus'
+import { useProgress } from '@bbplayer/orpheus'
 import { Canvas, Line, Path, Skia, vec } from '@shopify/react-native-skia'
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { AppState, View } from 'react-native'
 import { Text } from 'react-native-paper'
 
@@ -14,6 +15,7 @@ import {
 	outgoingWallMs,
 	transitionTimes,
 } from '@/features/player/utils/transition'
+import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
 
 /**
  * 应用每回到前台一次就加一。
@@ -155,6 +157,125 @@ function mixRange(plan: TransitionPlan): [number, number] {
 	const lastSound = lastSoundMs(plan)
 
 	return [-Math.min(5000, Math.max(3200, lastSound * 0.6)), lastSound + 2600]
+}
+
+/**
+ * 把当前播放位置换算到过渡图上。
+ *
+ * 切歌前读的是上一首的媒体时间，切歌后主播放器已经换到下一首；两边要分别走
+ * 各自的时间映射，否则指针会跑到图外消失。
+ */
+function chartPlayheadMs(
+	info: TransitionInfo,
+	plan: TransitionPlan,
+	positionMs: number,
+	currentTrackId: string | undefined,
+) {
+	if (currentTrackId && info.toId && currentTrackId === info.toId) {
+		return transitionTimes(plan).inOffset + (positionMs - plan.inStartMs)
+	}
+
+	if (currentTrackId && info.fromId && currentTrackId !== info.fromId) {
+		return null
+	}
+
+	const offset = positionMs - plan.cutMs
+
+	return offset <= 0 ? offset : outgoingWallMs(plan, offset)
+}
+
+/** 播放头单独订阅进度，避免整个图表（Skia 路径）每 200ms 重渲染 */
+function MixWavePlayhead({
+	info,
+	plan,
+	width,
+	height,
+	range,
+	plotLeft,
+	plotWidth,
+}: {
+	info: TransitionInfo
+	plan: TransitionPlan
+	width: number
+	height: number
+	range: [number, number]
+	plotLeft: number
+	plotWidth: number
+}) {
+	const { position } = useProgress()
+	const currentTrackId = useCurrentTrackId()
+
+	const playheadMs =
+		info.phase === 'skipped'
+			? null
+			: chartPlayheadMs(info, plan, position * 1000, currentTrackId)
+
+	const playheadX =
+		playheadMs === null
+			? null
+			: plotLeft + ((playheadMs - range[0]) / (range[1] - range[0])) * plotWidth
+
+	if (playheadX === null || playheadX < 0 || playheadX > width) {
+		return null
+	}
+
+	return (
+		<View
+			pointerEvents='none'
+			style={{
+				position: 'absolute',
+				left: playheadX - 0.75,
+				top: MIX_TOP,
+				width: 1.5,
+				height: height - MIX_TOP,
+				backgroundColor: 'rgba(255, 255, 255, 0.55)',
+			}}
+		/>
+	)
+}
+
+function EnvelopePlayhead({
+	info,
+	plan,
+	width,
+	height,
+	range,
+	color,
+}: {
+	info: TransitionInfo
+	plan: TransitionPlan
+	width: number
+	height: number
+	range: [number, number]
+	color: string
+}) {
+	const { position } = useProgress()
+	const currentTrackId = useCurrentTrackId()
+
+	const playheadMs =
+		info.phase === 'skipped'
+			? null
+			: chartPlayheadMs(info, plan, position * 1000, currentTrackId)
+
+	if (playheadMs === null || playheadMs < range[0] || playheadMs > range[1]) {
+		return null
+	}
+
+	const playheadX = ((playheadMs - range[0]) / (range[1] - range[0])) * width
+
+	return (
+		<View
+			pointerEvents='none'
+			style={{
+				position: 'absolute',
+				left: playheadX - 0.75,
+				top: 0,
+				width: 1.5,
+				height,
+				backgroundColor: color,
+			}}
+		/>
+	)
 }
 
 /** 上一首的媒体时间换算到图上时间（0 是切点，之后按实际听到的时长） */
@@ -417,18 +538,15 @@ function mixCurvePath(
  * 播放页的混音波形：上下两条响度轨道、两条交叉增益曲线、切点和换低音标记，
  * 中间的圆钮跟随播放进度，和 Spotify 的 DJ 混音台一致。
  */
-export function TransitionMixWave({
+function TransitionMixWaveImpl({
 	info,
 	plan,
-	playheadMs,
 	width,
 	deck,
 	density = 'full',
 }: {
 	info: TransitionInfo
 	plan: TransitionPlan
-	/** 图上时间，不在图上时为 null */
-	playheadMs: number | null
 	width: number
 	deck: TransitionDeckColors
 	/** 卡片矮时换更简洁的一档，而不是把图表裁掉 */
@@ -449,7 +567,9 @@ export function TransitionMixWave({
 		const laneSpan = laneBottomCenter - laneTopCenter
 		const outBands = bandLevels(plan, 'out')
 		const inBands = bandLevels(plan, 'in')
-		const stripY = (g: number) => stripHeight - 1.5 - g * (stripHeight - 3)
+
+		const stripY = (g: number) =>
+			stripTop + stripHeight - 1.5 - g * (stripHeight - 3)
 
 		const times = transitionTimes(plan)
 
@@ -521,12 +641,8 @@ export function TransitionMixWave({
 		plotWidth,
 		range,
 		stripHeight,
+		stripTop,
 	])
-
-	const playheadX = playheadMs !== null ? drawing.toX(playheadMs) : null
-
-	const playheadVisible =
-		playheadX !== null && playheadX >= 0 && playheadX <= width
 
 	return (
 		<View style={{ width, height }}>
@@ -555,6 +671,19 @@ export function TransitionMixWave({
 						}}
 					/>
 				</>
+			)}
+			{isolated && (
+				<View
+					style={{
+						position: 'absolute',
+						left: plotLeft,
+						right: 0,
+						top: stripTop,
+						height: stripHeight,
+						borderRadius: 6,
+						backgroundColor: deck.lane,
+					}}
+				/>
 			)}
 			<Canvas
 				key={`wave-${epoch}`}
@@ -629,61 +758,19 @@ export function TransitionMixWave({
 						style='stroke'
 					/>
 				)}
-			</Canvas>
-			{isolated && (
-				<>
-					<View
-						style={{
-							position: 'absolute',
-							left: plotLeft,
-							right: 0,
-							top: stripTop,
-							height: stripHeight,
-							borderRadius: 6,
-							backgroundColor: deck.lane,
-						}}
-					/>
-					<View
-						pointerEvents='none'
-						style={{
-							position: 'absolute',
-							left: 0,
-							width: BAND_GUTTER - 8,
-							top: stripTop,
-							height: stripHeight,
-							justifyContent: 'center',
-						}}
-					>
-						<Text
-							numberOfLines={1}
-							style={{
-								fontSize: 10,
-								color: deck.muted,
-								textAlign: 'right',
-							}}
-						>
-							低音
-						</Text>
-					</View>
-					<Canvas
-						key={`bass-${epoch}`}
-						style={{
-							position: 'absolute',
-							left: plotLeft,
-							top: stripTop,
-							width: plotWidth,
-							height: stripHeight,
-						}}
-					>
-						{drawing.bassSwapX !== null && drawing.bassSwapX >= plotLeft && (
-							<Line
-								p1={vec(drawing.bassSwapX - plotLeft, 0)}
-								p2={vec(drawing.bassSwapX - plotLeft, stripHeight)}
-								color='#FFFFFF'
-								opacity={0.16}
-								strokeWidth={1}
-							/>
-						)}
+				{isolated &&
+					drawing.bassSwapX !== null &&
+					drawing.bassSwapX >= plotLeft && (
+						<Line
+							p1={vec(drawing.bassSwapX - plotLeft, stripTop)}
+							p2={vec(drawing.bassSwapX - plotLeft, stripTop + stripHeight)}
+							color='#FFFFFF'
+							opacity={0.16}
+							strokeWidth={1}
+						/>
+					)}
+				{isolated && (
+					<>
 						<Path
 							path={drawing.lowOut}
 							color={deck.outgoing}
@@ -700,25 +787,47 @@ export function TransitionMixWave({
 							strokeJoin='round'
 							style='stroke'
 						/>
-					</Canvas>
-				</>
-			)}
-			{playheadVisible && (
+					</>
+				)}
+			</Canvas>
+			{isolated && (
 				<View
 					pointerEvents='none'
 					style={{
 						position: 'absolute',
-						left: playheadX - 0.75,
-						top: MIX_TOP,
-						width: 1.5,
-						height: height - MIX_TOP,
-						backgroundColor: 'rgba(255, 255, 255, 0.55)',
+						left: 0,
+						width: BAND_GUTTER - 8,
+						top: stripTop,
+						height: stripHeight,
+						justifyContent: 'center',
 					}}
-				/>
+				>
+					<Text
+						numberOfLines={1}
+						style={{
+							fontSize: 10,
+							color: deck.muted,
+							textAlign: 'right',
+						}}
+					>
+						低音
+					</Text>
+				</View>
 			)}
+			<MixWavePlayhead
+				info={info}
+				plan={plan}
+				width={width}
+				height={height}
+				range={range}
+				plotLeft={plotLeft}
+				plotWidth={plotWidth}
+			/>
 		</View>
 	)
 }
+
+export const TransitionMixWave = memo(TransitionMixWaveImpl)
 
 interface EnvelopeLane {
 	toChart: (mediaMs: number) => number
@@ -729,25 +838,27 @@ interface EnvelopeLane {
 
 function outgoingLane(
 	plan: TransitionPlan,
-	info: TransitionInfo,
+	envelope: TransitionEnvelope | null | undefined,
+	beats: TransitionBeats | null | undefined,
 ): EnvelopeLane {
 	return {
 		toChart: (ms) => outgoingChartTime(plan, ms),
 		gain: (t) => outgoingAudibleGain(plan, t),
-		envelope: info.tail,
-		beats: info.tailBeats,
+		envelope,
+		beats,
 	}
 }
 
 function incomingLane(
 	plan: TransitionPlan,
-	info: TransitionInfo,
+	envelope: TransitionEnvelope | null | undefined,
+	beats: TransitionBeats | null | undefined,
 ): EnvelopeLane {
 	return {
 		toChart: (ms) => incomingChartTime(plan, ms),
 		gain: (t) => incomingGain(plan, t),
-		envelope: info.head,
-		beats: info.headBeats,
+		envelope,
+		beats,
 	}
 }
 
@@ -828,17 +939,14 @@ function beatTicks(lane: EnvelopeLane, range: [number, number]) {
  * 调试图：淡色是原始响度，实色是乘上音量曲线后的响度；
  * 竖线是拍点和小节线，菱形是换低音的位置。
  */
-export function TransitionEnvelopeChart({
+function TransitionEnvelopeChartImpl({
 	info,
 	plan,
-	playheadMs,
 	width,
 	deck,
 }: {
 	info: TransitionInfo
 	plan: TransitionPlan
-	/** 图上时间，不在图上时为 null */
-	playheadMs: number | null
 	width: number
 	deck: TransitionDeckColors
 }) {
@@ -849,32 +957,32 @@ export function TransitionEnvelopeChart({
 	const drawing = useMemo(() => {
 		const x = (t: number) => ((t - range[0]) / (range[1] - range[0])) * width
 
-		const lanes = [outgoingLane(plan, info), incomingLane(plan, info)].map(
-			(lane, index) => {
-				const top = index * (ENVELOPE_LANE_HEIGHT + ENVELOPE_LANE_GAP)
+		const lanes = [
+			outgoingLane(plan, info.tail, info.tailBeats),
+			incomingLane(plan, info.head, info.headBeats),
+		].map((lane, index) => {
+			const top = index * (ENVELOPE_LANE_HEIGHT + ENVELOPE_LANE_GAP)
 
-				const y = (db: number) =>
-					top +
-					ENVELOPE_LANE_HEIGHT *
-						(Math.max(FLOOR_DB, Math.min(0, db)) / FLOOR_DB)
+			const y = (db: number) =>
+				top +
+				ENVELOPE_LANE_HEIGHT * (Math.max(FLOOR_DB, Math.min(0, db)) / FLOOR_DB)
 
-				return {
-					name: index === 0 ? 'out' : 'in',
-					top,
-					...envelopePaths(lane, x, y, range),
-					ticks: beatTicks(lane, range).map((tick) => ({
-						...tick,
-						x: x(tick.t),
-					})),
-				}
-			},
-		)
+			return {
+				name: index === 0 ? 'out' : 'in',
+				top,
+				...envelopePaths(lane, x, y, range),
+				ticks: beatTicks(lane, range).map((tick) => ({
+					...tick,
+					x: x(tick.t),
+				})),
+			}
+		})
 
 		const { bassSwap: swapAt } = transitionTimes(plan)
 		const bassSwap = swapAt !== null ? x(swapAt) : null
 
-		return { x, lanes, bassSwap }
-	}, [width, plan, info, range])
+		return { lanes, bassSwap }
+	}, [width, plan, info.tail, info.head, info.tailBeats, info.headBeats, range])
 
 	return (
 		<View style={{ width, height }}>
@@ -946,17 +1054,17 @@ export function TransitionEnvelopeChart({
 						opacity={0.7}
 					/>
 				)}
-				{playheadMs !== null &&
-					playheadMs >= range[0] &&
-					playheadMs <= range[1] && (
-						<Line
-							p1={vec(drawing.x(playheadMs), 0)}
-							p2={vec(drawing.x(playheadMs), height)}
-							color={deck.text}
-							strokeWidth={1.5}
-						/>
-					)}
 			</Canvas>
+			<EnvelopePlayhead
+				info={info}
+				plan={plan}
+				width={width}
+				height={height}
+				range={range}
+				color={deck.text}
+			/>
 		</View>
 	)
 }
+
+export const TransitionEnvelopeChart = memo(TransitionEnvelopeChartImpl)
