@@ -31,6 +31,8 @@ export const playlistKeys = {
 		[...playlistKeys.playlistContents(playlistId), 'all'] as const,
 	playlistMetadata: (playlistId: number) =>
 		[...playlistKeys.all, 'playlistMetadata', playlistId] as const,
+	dynamicPlaylistSourceIds: (playlistId: number) =>
+		[...playlistKeys.all, 'dynamicPlaylistSourceIds', playlistId] as const,
 	playlistsContainingTrack: (id: number | string | undefined) =>
 		[...playlistKeys.all, 'playlistsContainingTrack', id] as const,
 	containsTrack: (playlistId: number, uniqueKey: string | undefined) =>
@@ -66,6 +68,20 @@ export const usePlaylistLists = () => {
 		queryKey: playlistKeys.playlistLists(),
 		queryFn: ({ span }) =>
 			returnOrThrowAsync(playlistService.withTrace(span).getAllPlaylists()),
+	})
+}
+
+export const useDynamicPlaylistSourceIds = (playlistId?: number) => {
+	return useTracedQuery({
+		span: { name: 'playlist.dynamic_source_ids' },
+		queryKey: playlistKeys.dynamicPlaylistSourceIds(playlistId ?? -1),
+		queryFn: ({ span }) =>
+			returnOrThrowAsync(
+				playlistService
+					.withTrace(span)
+					.getDynamicPlaylistSourceIds(playlistId ?? -1),
+			),
+		enabled: playlistId !== undefined,
 	})
 }
 

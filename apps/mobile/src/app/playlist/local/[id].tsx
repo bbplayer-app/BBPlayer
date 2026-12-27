@@ -91,6 +91,11 @@ const EDIT_ICON = Icon.select({
 	android: import('@expo/material-symbols/edit.xml'),
 })
 
+const ADD_ICON = Icon.select({
+	ios: 'plus',
+	android: import('@expo/material-symbols/add.xml'),
+})
+
 const SYNC_ICON = Icon.select({
 	ios: 'arrow.triangle.2.circlepath',
 	android: import('@expo/material-symbols/sync.xml'),
@@ -691,6 +696,16 @@ function LocalPlaylistContent({
 					openModal('EditPlaylistMetadata', { playlist: playlistMetadata })
 				},
 			})
+
+			if (playlistMetadata.type === 'dynamic') {
+				menu.add({
+					title: '添加源歌单',
+					image: ADD_ICON,
+					onPress: () => {
+						openModal('MergePlaylists', { playlistId: playlistMetadata.id })
+					},
+				})
+			}
 		}
 
 		if (
