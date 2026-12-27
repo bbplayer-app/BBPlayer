@@ -7,7 +7,11 @@ import {
 	selectBatchSyncTargets,
 	waitUnlessAborted,
 } from '../batch.ts'
-import { isRateLimitCode, isUnreachable } from '../failures.ts'
+import {
+	isRateLimitCode,
+	isUnreachable,
+	selectPageListError,
+} from '../failures.ts'
 
 const target = (id) => ({
 	id,
@@ -227,6 +231,35 @@ test('中途断网，停在还没开始的歌单前', async () => {
 	assert.deepEqual(ids(report.succeeded), [1, 2])
 	assert.deepEqual(ids(report.skipped), [3])
 	assert.equal(report.stopReason, 'offline')
+})
+
+test('网络状态查询失败时保留成功和失败记录，跳过剩余歌单', async () => {
+	const error = new Error('收藏夹不存在')
+	const { options } = setup({ count: 4, outcomes: { 2: () => err(error) } })
+	let checks = 0
+
+	const report = await runBatchSync({
+		...options,
+		isOffline: async () => {
+			if (++checks === 3) throw new Error('NetInfo 查询失败')
+
+			return false
+		},
+	})
+
+	assert.deepEqual(ids(report.succeeded), [1])
+	assert.deepEqual(report.failed, [{ target: target(2), error }])
+	assert.deepEqual(ids(report.skipped), [3, 4])
+	assert.equal(report.stopReason, 'offline')
+})
+
+test('并发查询分 P 时，限流和网络错误按任意顺序返回都保留限流错误', () => {
+	const limited = failure('ResponseFailed', -412, '限流')
+	const network = failure('RequestFailed', 0, '网络连接失败')
+
+	assert.equal(selectPageListError(null, network), network)
+	assert.equal(selectPageListError(limited, network), limited)
+	assert.equal(selectPageListError(network, limited), limited)
 })
 
 test('连续两个歌单连不上网络，停下，剩下的不算失败', async () => {

@@ -148,7 +148,14 @@ export async function runBatchSync({
 	for (const [index, target] of targets.entries()) {
 		if (index > 0) await wait(BATCH_SYNC_INTERVAL_MS, signal)
 
-		const offline = await isOffline()
+		let offline: boolean
+
+		try {
+			offline = await isOffline()
+		} catch {
+			// 网络状态查询失败时保留已有结果，暂停后续同步。
+			offline = true
+		}
 
 		if (signal.aborted) return stopBefore(index, 'cancelled')
 

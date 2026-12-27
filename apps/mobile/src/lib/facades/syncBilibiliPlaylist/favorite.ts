@@ -9,7 +9,7 @@ import type {
 } from '@/types/apis/bilibili'
 import type { BilibiliTrack } from '@/types/core/media'
 
-import { isRateLimitCode } from './failures'
+import { isRateLimitCode, selectPageListError } from './failures'
 import { persistFavoriteSync } from './favoritePersist'
 import {
 	buildExpandedTracksMap,
@@ -53,10 +53,10 @@ async function fetchPageLists(
 	const results = new Map<string, BilibiliMultipageVideo[]>()
 	const skippedBvids: string[] = []
 	let index = 0
-	let firstError: BilibiliApiError | null = null
+	let pageListError: BilibiliApiError | null = null
 
 	const worker = async () => {
-		while (index < bvids.length && !firstError) {
+		while (index < bvids.length && !pageListError) {
 			const bvid = bvids[index]
 			index += 1
 			// oxlint-disable-next-line no-await-in-loop
@@ -75,7 +75,7 @@ async function fetchPageLists(
 					continue
 				}
 
-				firstError = res.error
+				pageListError = selectPageListError(pageListError, res.error)
 				logger.error('bilibili.pages.fetch_failed', {
 					'bilibili.bvid': bvid,
 					'bilibili.type': res.error.type,
@@ -95,8 +95,8 @@ async function fetchPageLists(
 		),
 	)
 
-	if (firstError) {
-		return err(firstError)
+	if (pageListError) {
+		return err(pageListError)
 	}
 
 	return ok({ pageLists: results, skippedBvids })
