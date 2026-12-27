@@ -7,7 +7,7 @@ import {
 	Skia,
 } from '@shopify/react-native-skia'
 import Color from 'color'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { StyleProp, ViewStyle } from 'react-native'
 import {
 	AccessibilityInfo,
@@ -70,6 +70,13 @@ const FLOW_WRAP_MS = 180_000
  * 配色过渡由各自的共享值驱动，不受影响。
  */
 const FLOW_UPDATE_INTERVAL_MS = 45
+
+/**
+ * 流体背景是低频、大面积平滑渐变，不需要按物理像素全分辨率渲染。
+ * 逻辑尺寸缩小一半后由原生视图放大铺满，着色器像素量降为四分之一，
+ * 同时保留原来的配色过渡时长与流动速度。
+ */
+const RENDER_SCALE = 2
 
 /**
  * 用系统时钟取相位，而不是每个实例从 0 开始。
@@ -338,23 +345,105 @@ interface RotatingGradientProps {
 	period: number
 }
 
-function useTransitionColors(first: string, second: string, duration: number) {
-	const startColor = useSharedValue(first)
-	const endColor = useSharedValue(second)
+/**
+ * 配色过渡以约 30fps 把插值颜色同步给 Skia，而不是跟着 60fps 动画每帧重绘。
+ * 过渡时长和缓动不变，只是把全屏着色器的重绘次数减半。
+ */
+const TRANSITION_UPDATE_INTERVAL_MS = 33
+
+function useTransitionColors(colors: FluidBackgroundColors, duration: number) {
+	const [firstA, secondA, firstB, secondB] = colors
+	const startA = useSharedValue(firstA)
+	const endA = useSharedValue(secondA)
+	const startB = useSharedValue(firstB)
+	const endB = useSharedValue(secondB)
+	const displayedA = useSharedValue([firstA, secondA])
+	const displayedB = useSharedValue([firstB, secondB])
+	const pendingMs = useSharedValue(0)
+	const transitioning = useSharedValue(0)
+
+	useFrameCallback(({ timeSincePreviousFrame }) => {
+		if (!transitioning.value) return
+
+		const pending = pendingMs.value + (timeSincePreviousFrame ?? 0)
+
+		if (pending < TRANSITION_UPDATE_INTERVAL_MS) {
+			pendingMs.set(pending)
+
+			return
+		}
+
+		pendingMs.set(0)
+
+		const nextA0 = startA.value
+		const nextA1 = endA.value
+		const nextB0 = startB.value
+		const nextB1 = endB.value
+
+		if (displayedA.value[0] !== nextA0 || displayedA.value[1] !== nextA1) {
+			displayedA.set([nextA0, nextA1])
+		}
+
+		if (displayedB.value[0] !== nextB0 || displayedB.value[1] !== nextB1) {
+			displayedB.set([nextB0, nextB1])
+		}
+	}, true)
 
 	useEffect(() => {
+		if (duration <= 0) {
+			transitioning.set(0)
+			startA.set(firstA)
+			endA.set(secondA)
+			startB.set(firstB)
+			endB.set(secondB)
+			displayedA.set([firstA, secondA])
+			displayedB.set([firstB, secondB])
+
+			return
+		}
+
 		const config = { duration, easing: Easing.inOut(Easing.quad) }
+		transitioning.set(1)
+		pendingMs.set(0)
 		// withTiming 从当前显示颜色继续，快速切歌时也不会跳回上首歌的起点。
-		startColor.set(withTiming(first, config))
-		endColor.set(withTiming(second, config))
+		startA.set(withTiming(firstA, config))
+		endA.set(withTiming(secondA, config))
+		startB.set(withTiming(firstB, config))
+		endB.set(
+			withTiming(secondB, config, (finished) => {
+				if (!finished) return
+
+				// 采样可能错过动画终点，结束时补一帧保证落在目标配色上。
+				displayedA.set([startA.value, endA.value])
+				displayedB.set([startB.value, endB.value])
+				transitioning.set(0)
+			}),
+		)
 
 		return () => {
-			cancelAnimation(startColor)
-			cancelAnimation(endColor)
+			transitioning.set(0)
+			cancelAnimation(startA)
+			cancelAnimation(endA)
+			cancelAnimation(startB)
+			cancelAnimation(endB)
 		}
-	}, [first, second, duration, startColor, endColor])
+	}, [
+		firstA,
+		secondA,
+		firstB,
+		secondB,
+		duration,
+		startA,
+		endA,
+		startB,
+		endB,
+		displayedA,
+		displayedB,
+		pendingMs,
+		transitioning,
+	])
 
-	return useDerivedValue(() => [startColor.value, endColor.value])
+	return [displayedA, displayedB] as const
 }
 
 function RotatingGradient({
@@ -430,6 +519,37 @@ export function FluidBackground({
 
 	const hasSize = size.width > 0 && size.height > 0
 
+	const renderWidth = hasSize
+		? Math.max(1, Math.round(size.width / RENDER_SCALE))
+		: 0
+
+	const renderHeight = hasSize
+		? Math.max(1, Math.round(size.height / RENDER_SCALE))
+		: 0
+
+	const renderScaleX = hasSize ? size.width / renderWidth : 1
+	const renderScaleY = hasSize ? size.height / renderHeight : 1
+
+	const canvasStyle = useMemo(
+		() => ({
+			position: 'absolute' as const,
+			left: (size.width - renderWidth) / 2,
+			top: (size.height - renderHeight) / 2,
+			width: renderWidth,
+			height: renderHeight,
+			// 以画布中心为原点放大，让缩小后的画布正好铺满父容器。
+			transform: [{ scaleX: renderScaleX }, { scaleY: renderScaleY }],
+		}),
+		[
+			size.width,
+			size.height,
+			renderWidth,
+			renderHeight,
+			renderScaleX,
+			renderScaleY,
+		],
+	)
+
 	const duration =
 		paused ||
 		!isAppActive ||
@@ -438,17 +558,7 @@ export function FluidBackground({
 			? 0
 			: Math.max(0, transitionDuration)
 
-	const colorsA = useTransitionColors(
-		resolvedColors[0],
-		resolvedColors[1],
-		duration,
-	)
-
-	const colorsB = useTransitionColors(
-		resolvedColors[2],
-		resolvedColors[3],
-		duration,
-	)
+	const [colorsA, colorsB] = useTransitionColors(resolvedColors, duration)
 
 	useEffect(() => {
 		let motionChanged = false
@@ -537,27 +647,32 @@ export function FluidBackground({
 			}}
 		>
 			{hasSize && (
-				<Canvas style={StyleSheet.absoluteFill}>
+				<Canvas style={canvasStyle}>
 					<Fill>
 						{FLUID_SHADER ? (
 							<Shader
 								source={FLUID_SHADER}
-								uniforms={{ pixelRatio: PixelRatio.get() }}
+								uniforms={{
+									pixelRatio: PixelRatio.get() * renderScaleX,
+								}}
 							>
 								<RotatingGradient
-									{...size}
+									width={renderWidth}
+									height={renderHeight}
 									elapsed={elapsed}
 									period={FLOW_PERIOD_A_MS}
 									colors={colorsA}
 								/>
 								<RotatingGradient
-									{...size}
+									width={renderWidth}
+									height={renderHeight}
 									elapsed={elapsed}
 									period={FLOW_PERIOD_B_MS}
 									colors={colorsB}
 								/>
 								<RotatingGradient
-									{...size}
+									width={renderWidth}
+									height={renderHeight}
 									elapsed={elapsed}
 									period={FLOW_PERIOD_MASK_MS}
 									colors={['#FFFFFFFF', '#FFFFFF00']}
@@ -565,7 +680,8 @@ export function FluidBackground({
 							</Shader>
 						) : (
 							<RotatingGradient
-								{...size}
+								width={renderWidth}
+								height={renderHeight}
 								elapsed={elapsed}
 								period={FLOW_PERIOD_A_MS}
 								colors={colorsA}
