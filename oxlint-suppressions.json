@@ -137,9 +137,6 @@
   "apps/mobile/src/app/playlist/local/[id].tsx": {
     "anti-slop/no-runtime-typeof": {
       "count": 3
-    },
-    "anti-slop/require-safety-comment-for-type-assertion": {
-      "count": 2
     }
   },
   "apps/mobile/src/app/playlist/recently/index.tsx": {
