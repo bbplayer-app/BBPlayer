@@ -2,7 +2,7 @@ import type { ExtractedPalette } from '@bbplayer/image-theme-colors'
 import { Show, useValue } from '@legendapp/state/react'
 import type { ImageRef } from 'expo-image'
 import { useRouter } from 'expo-router'
-import { memo, useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 import Animated, {
@@ -18,9 +18,10 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { PlayerControls } from '@/features/player/components/controls/PlayerControls'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
 import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStore'
+import { usePlayerStore } from '@/hooks/stores/usePlayerStore'
 import { isCompactSize, MAX_WIDTH } from '@/hooks/ui/useResponsiveLayout'
 import * as Haptics from '@/utils/haptics'
 import { storage } from '@/utils/mmkv'
@@ -96,11 +97,11 @@ const PlayerMainTab = memo(function PlayerMainTab({
 	const router = useRouter()
 	const insets = useSafeAreaInsets()
 	const { colors } = useTheme()
-	const currentTrack = useCurrentTrack()
+	const hasTrack = useHasCurrentTrack()
 	const mode = useValue(playbackContextStore$.context.mode)
 
 	const subtitlesHint = usePodcastSubtitlesHint(
-		mode === 'podcast' && !embedded && !!currentTrack,
+		mode === 'podcast' && !embedded && hasTrack,
 	)
 
 	const [size, setSize] = useState({ width: 0, height: 0 })
@@ -111,7 +112,34 @@ const PlayerMainTab = memo(function PlayerMainTab({
 		height: size.height - insets.bottom,
 	})
 
-	if (!currentTrack) return null
+	const handleArtistPress = useCallback(() => {
+		const artistId = usePlayerStore.getState().internalTrack?.artist?.remoteId
+
+		if (artistId) {
+			router.navigate({
+				pathname: '/playlist/remote/uploader/[mid]',
+				params: { mid: artistId },
+			})
+		}
+	}, [router])
+
+	const handlePressCover = useMemo(
+		() =>
+			embedded
+				? undefined
+				: () => {
+						void Haptics.performHaptics(Haptics.AndroidHaptics.Context_Click)
+						jumpTo('lyrics')
+					},
+		[embedded, jumpTo],
+	)
+
+	const handleOpenQueue = useCallback(() => {
+		onPresent()
+		void usePlayerQueueSheetStore.getState().open()
+	}, [onPresent])
+
+	if (!hasTrack) return null
 
 	return (
 		<Show if={playbackContextStore$.ready}>
@@ -120,24 +148,8 @@ const PlayerMainTab = memo(function PlayerMainTab({
 				onLayout={({ nativeEvent }) => setSize(nativeEvent.layout)}
 			>
 				<TrackInfo
-					onArtistPress={() =>
-						currentTrack.artist?.remoteId
-							? router.navigate({
-									pathname: '/playlist/remote/uploader/[mid]',
-									params: { mid: currentTrack.artist?.remoteId },
-								})
-							: void 0
-					}
-					onPressCover={
-						embedded
-							? undefined
-							: () => {
-									void Haptics.performHaptics(
-										Haptics.AndroidHaptics.Context_Click,
-									)
-									jumpTo('lyrics')
-								}
-					}
+					onArtistPress={handleArtistPress}
+					onPressCover={handlePressCover}
 					coverRef={imageRef}
 				/>
 
@@ -173,10 +185,7 @@ const PlayerMainTab = memo(function PlayerMainTab({
 					<PlayerControls
 						commentsPane={embedded}
 						compact={compact}
-						onOpenQueue={() => {
-							onPresent()
-							void usePlayerQueueSheetStore.getState().open()
-						}}
+						onOpenQueue={handleOpenQueue}
 					/>
 				</View>
 			</Animated.View>

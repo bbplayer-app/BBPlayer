@@ -131,7 +131,7 @@
       "count": 2
     },
     "typescript/no-unsafe-class-instance-assignment": {
-      "count": 1
+      "count": 2
     }
   },
   "apps/mobile/src/app/playlist/local/[id].tsx": {

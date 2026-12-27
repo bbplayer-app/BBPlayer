@@ -19,7 +19,7 @@ import Button from '@/components/common/Button'
 import { SectionErrorBoundary } from '@/components/error-boundary'
 import { alert } from '@/components/modals/AlertModal'
 import { SyncFailuresSheet } from '@/features/playlist/local/components/SyncFailuresSheet'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import { importDatabaseFile } from '@/lib/backup/import'
 import db from '@/lib/db/db'
@@ -136,7 +136,7 @@ export default function TestPage() {
 	const { isUpdatePending } = Updates.useUpdates()
 	const insets = useSafeAreaInsets()
 	const { colors } = useTheme()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const [updateChannel, setUpdateChannel] = useState('')
 
 	const [updateChannelModalVisible, setUpdateChannelModalVisible] =

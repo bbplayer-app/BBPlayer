@@ -10,7 +10,7 @@ import Button from '@/components/common/Button'
 import { FollowingGroupsSkeleton } from '@/features/following/components/FollowingGroupsSkeleton'
 import { FollowingListItem } from '@/features/following/components/FollowingListItem'
 import { FollowingListSkeleton } from '@/features/following/components/FollowingListSkeleton'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import {
 	useBilibiliRelationAccount,
 	useFollowingGroups,
@@ -27,7 +27,7 @@ export default function FollowingPage() {
 	const router = useRouter()
 	const { colors } = useTheme()
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const hasCookie = useAppStore((state) => state.hasBilibiliCookie())
 	const [refreshing, setRefreshing] = useState(false)
 	const [searchQuery, setSearchQuery] = useState('')

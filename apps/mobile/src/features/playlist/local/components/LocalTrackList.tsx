@@ -25,7 +25,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import ActivityIndicator from '@/components/common/ActivityIndicator'
 import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import type { PlaylistStore } from '@/features/playlist/local/stores/playlistStore'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import usePreventRemove from '@/hooks/router/usePreventRemove'
 import { useDeferredSheetAction } from '@/hooks/ui/useDeferredSheetAction'
 import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
@@ -321,7 +321,7 @@ export function LocalTrackList({
 	ListFooterComponent,
 	...legendListProps
 }: LocalTrackListProps) {
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const insets = useSafeAreaInsets()
 	const theme = useTheme()
 

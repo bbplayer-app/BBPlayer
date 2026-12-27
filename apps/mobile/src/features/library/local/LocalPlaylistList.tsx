@@ -9,7 +9,7 @@ import IconButton from '@/components/common/IconButton'
 import { DataFetchingError } from '@/features/library/shared/DataFetchingError'
 import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
 import { LocalPlaylistListSkeleton } from '@/features/library/skeletons/LibraryTabSkeleton'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import {
 	usePlaylistLists,
 	useSearchPlaylists,
@@ -57,7 +57,7 @@ const renderPlaylistItem = ({
 const LocalPlaylistListComponent = memo(() => {
 	const { colors } = useTheme()
 	const { columns } = useLibraryGrid()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const [refreshing, setRefreshing] = useState(false)
 	const [searchQuery, setSearchQuery] = useState('')
 	const deferredSearchQuery = useDeferredValue(searchQuery)

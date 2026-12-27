@@ -28,7 +28,7 @@ import SearchHistory from '@/features/search/SearchHistory'
 import SearchSuggestions from '@/features/search/SearchSuggestions'
 import { useSearchHistory } from '@/features/search/useSearchHistory'
 import { YearInReviewBanner } from '@/features/yearInReview/YearInReviewBanner'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import useSkinForegroundColor from '@/hooks/theme/useSkinForegroundColor'
 import { MAX_WIDTH } from '@/hooks/ui/useResponsiveLayout'
 import { useAppIncomingShare } from '@/hooks/useAppIncomingShare'
@@ -43,7 +43,7 @@ function SearchPageContent() {
 	const { colors } = useTheme()
 	const insets = useSafeAreaInsets()
 	const router = useRouter()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const headerForegroundColor = useSkinForegroundColor()
 	const [searchQuery, setSearchQuery] = useState('')
 	const deferredSearchQuery = useDeferredValue(searchQuery)

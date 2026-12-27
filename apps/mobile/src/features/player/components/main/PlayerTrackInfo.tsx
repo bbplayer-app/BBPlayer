@@ -3,7 +3,7 @@ import { Computed } from '@legendapp/state/react'
 import type { ImageRef } from 'expo-image'
 import { Image } from 'expo-image'
 import { LinearGradient } from 'expo-linear-gradient'
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import {
 	Pressable,
 	StyleSheet,
@@ -29,7 +29,7 @@ import {
 } from '@/theme/dimensions'
 import { getGradientColors } from '@/utils/color'
 
-export function TrackInfo({
+export const TrackInfo = memo(function TrackInfo({
 	onArtistPress,
 	onPressCover,
 	coverRef,
@@ -273,7 +273,9 @@ export function TrackInfo({
 			</View>
 		</View>
 	)
-}
+})
+
+TrackInfo.displayName = 'TrackInfo'
 
 const styles = StyleSheet.create({
 	container: {

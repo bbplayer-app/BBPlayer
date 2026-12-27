@@ -42,7 +42,7 @@ import {
 	skipReasonLabel,
 	TRANSITION_MODE_LABELS,
 } from '@/features/player/utils/transition'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { MAX_WIDTH } from '@/hooks/ui/useResponsiveLayout'
 import { AUTOMIX_FEEDBACK_ENABLED_KEY } from '@/lib/player/transitionFeedback'
 import { mmkv } from '@/utils/mmkv-instance'
@@ -1193,7 +1193,7 @@ export default function TransitionDebugScreen() {
 	const theme = useTheme()
 	const router = useRouter()
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const [tab, setTab] = useState<Tab>('records')
 	const [records, setRecords] = useState<TransitionHistoryRecord[]>([])
 

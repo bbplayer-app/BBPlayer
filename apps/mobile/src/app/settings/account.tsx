@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import Button from '@/components/common/Button'
 import SettingsSectionTitle from '@/components/common/SettingsSectionTitle'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { playlistKeys } from '@/hooks/queries/db/playlist'
 import useAppStore from '@/hooks/stores/useAppStore'
 import useSkinStore from '@/hooks/stores/useSkinStore'
@@ -29,7 +29,7 @@ export default function AccountSettingsPage() {
 	const { returnTo } = useLocalSearchParams<{ returnTo?: string }>()
 	const colors = useTheme().colors
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const account = useAppStore((state) => state.bbplayerAccount)
 	const token = useAppStore((state) => state.bbplayerToken)
 	const setToken = useAppStore((state) => state.setBbplayerToken)

@@ -9,7 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { HistoryListItem } from '@/features/history/HistoryListItem'
 import { TrackListItemSkeletonGroup } from '@/features/playlist/skeletons/PlaylistSkeleton'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import {
 	usePlayCountHistoryPaginated,
 	useTotalPlaybackDuration,
@@ -151,7 +151,7 @@ export default function OverallHistoryPage() {
 	const { colors } = useTheme()
 	const router = useRouter()
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 
 	const {
 		data: historyData,

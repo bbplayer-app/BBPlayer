@@ -7,7 +7,7 @@ import {
 	Skia,
 } from '@shopify/react-native-skia'
 import Color from 'color'
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import type { StyleProp, ViewStyle } from 'react-native'
 import {
 	AccessibilityInfo,
@@ -483,7 +483,7 @@ function RotatingGradient({
  * <FluidBackground palette={palette} paused={!isVisible} />
  * <FluidBackground colors={['#FF0000', '#FFFF00', '#FF00FF', '#00FF00']} />
  */
-export function FluidBackground({
+export const FluidBackground = memo(function FluidBackground({
 	palette,
 	colors,
 	fallbackColor = '#202124',
@@ -692,4 +692,6 @@ export function FluidBackground({
 			)}
 		</View>
 	)
-}
+})
+
+FluidBackground.displayName = 'FluidBackground'

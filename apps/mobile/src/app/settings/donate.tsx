@@ -4,7 +4,7 @@ import { Appbar, List, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { useSettingsSplit } from '@/components/layout/SettingsNavigation'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 
 export default function DonateSettingsPage() {
@@ -13,7 +13,7 @@ export default function DonateSettingsPage() {
 	const colors = useTheme().colors
 	const insets = useSafeAreaInsets()
 	const openModal = useModalStore((state) => state.open)
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 
 	return (
 		<View style={[styles.container, { backgroundColor: colors.background }]}>

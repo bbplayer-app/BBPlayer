@@ -8,11 +8,12 @@ import playerProgressEmitter from '@/lib/player/progressListener'
  * 订阅音频时长。播放位置更新不会改变返回值，因此不会把高频 position
  * 事件扩散成 React render。
  */
-export function useTrackDuration(background = false) {
+export function useTrackDuration(background = false, enabled = true) {
 	const [duration, setDuration] = useState(0)
 	const durationRef = useRef(duration)
 
 	useEffect(() => {
+		if (!enabled) return
 		let disposed = false
 		let progressSub: (() => void) | undefined
 
@@ -56,7 +57,7 @@ export function useTrackDuration(background = false) {
 			unsubscribe()
 			appSub.remove()
 		}
-	}, [background, durationRef])
+	}, [background, durationRef, enabled])
 
 	return duration
 }

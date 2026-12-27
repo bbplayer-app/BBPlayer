@@ -3,9 +3,9 @@ import ImageThemeColors from '@bbplayer/image-theme-colors'
 import { Orpheus, useIsPlaying } from '@bbplayer/orpheus'
 import { Computed, useObserveEffect } from '@legendapp/state/react'
 import { Canvas, LinearGradient, Rect, vec } from '@shopify/react-native-skia'
-import { useImage } from 'expo-image'
+import { Image, useImage } from 'expo-image'
 import { router, useIsFocused } from 'expo-router'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
 	AppState,
 	Platform,
@@ -91,7 +91,13 @@ function usePageScrollHandler(
 
 const logger = log.extend('App.Player')
 
+const NOOP = () => {}
+const GRADIENT_START = vec(0, 0)
+
 const PALETTE_CACHE_LIMIT = 8
+
+/** 调色板预取只取 CDN 缩略图，避免后台解码整张封面 */
+const PALETTE_PREFETCH_SIZE = 128
 const paletteCache = new Map<string, ExtractedPalette>()
 
 function readCachedPalette(key: string) {
@@ -119,6 +125,43 @@ function writeCachedPalette(key: string, palette: ExtractedPalette) {
 	if (paletteCache.size > PALETTE_CACHE_LIMIT && !oldest.done) {
 		paletteCache.delete(oldest.value)
 	}
+}
+
+const palettePrefetches = new Map<string, Promise<void>>()
+
+function prefetchTrackPalette(coverUrl: string | null | undefined) {
+	if (!coverUrl) return
+
+	// 缓存键与播放页展示封面的 URL 保持一致，实际加载则走缩略图。
+	const cacheKey = resolveBilibiliImageUrl(coverUrl)
+
+	if (!cacheKey || readCachedPalette(cacheKey)) return
+
+	const pending = palettePrefetches.get(cacheKey)
+
+	if (pending) return pending
+
+	const task = (async () => {
+		try {
+			const thumbnailUrl = resolveBilibiliImageUrl(
+				coverUrl,
+				PALETTE_PREFETCH_SIZE,
+			)
+
+			const imageRef = await Image.loadAsync(thumbnailUrl ?? coverUrl)
+			const result = await ImageThemeColors.extractThemeColorAsync(imageRef)
+
+			if (result) writeCachedPalette(cacheKey, result)
+		} catch (e) {
+			logger.warning('player.theme.prefetch_failed', {}, e)
+		} finally {
+			palettePrefetches.delete(cacheKey)
+		}
+	})()
+
+	palettePrefetches.set(cacheKey, task)
+
+	return task
 }
 
 const unmountChaptersSheet = () =>
@@ -164,18 +207,20 @@ export default function PlayerPage() {
 	const isFocused = useIsFocused()
 	const isPlaying = useIsPlaying()
 
-	const [palette, setPalette] = useState<ExtractedPalette | null>(null)
+	const [coverState, setCoverState] = useState<{
+		url: string | null
+		palette: ExtractedPalette | null
+	}>({ url: null, palette: null })
+
+	const palette = coverState.palette
 
 	// 当前 ImageRef 对应的封面 URL。expo-image 在新图解码完成前会继续返回上一张图，
 	// 只有 ref 真正替换后才能认为新 URL 的封面已就绪。
-	const [loadedCoverUrl, setLoadedCoverUrl] = useState<string | null>(null)
+	const currentTrackCoverRef = useRef(currentTrackCover)
 
 	useEffect(() => {
-		setLoadedCoverUrl(coverRef ? (currentTrackCover ?? null) : null)
-		// currentTrackCover 是有意省略的：它变化时 ImageRef 仍指向上一张封面，
-		// 若此时记录成新 URL，就会把上一首的提色结果缓存到新封面上。
-		// oxlint-disable-next-line react-hooks/exhaustive-deps
-	}, [coverRef])
+		currentTrackCoverRef.current = currentTrackCover
+	}, [currentTrackCover])
 
 	const [isForeground, setIsForeground] = useState(
 		AppState.currentState === 'active',
@@ -220,13 +265,13 @@ export default function PlayerPage() {
 		}
 	}, [])
 
-	const dismissPlayer = () => {
+	const dismissPlayer = useCallback(() => {
 		setIsPreventingBack(false)
 
 		if (router.canGoBack()) {
 			router.back()
 		}
-	}
+	}, [])
 
 	useObserveEffect(() => {
 		if (
@@ -253,7 +298,7 @@ export default function PlayerPage() {
 		}
 	}, [isPreventingBack])
 
-	const handleDismiss = () => {
+	const handleDismiss = useCallback(() => {
 		if (!isTwoPane && index === 1) {
 			pagerRef.current?.setPage(0)
 
@@ -261,7 +306,7 @@ export default function PlayerPage() {
 		}
 
 		dismissPlayer()
-	}
+	}, [dismissPlayer, index, isTwoPane])
 
 	useEffect(() => {
 		const subscription = AppState.addEventListener('change', (nextAppState) => {
@@ -321,34 +366,92 @@ export default function PlayerPage() {
 		opacity: chromeVisibility.value,
 	}))
 
-	const jumpTo = (key: string) => {
-		if (isTwoPane) return
-		const targetIndex = key === 'lyrics' ? 1 : 0
-		pagerRef.current?.setPage(targetIndex)
-	}
+	const jumpTo = useCallback(
+		(key: string) => {
+			if (isTwoPane) return
+			const targetIndex = key === 'lyrics' ? 1 : 0
+			pagerRef.current?.setPage(targetIndex)
+		},
+		[isTwoPane],
+	)
+
+	const jumpToMain = useCallback(() => {
+		jumpTo('main')
+	}, [jumpTo])
+
+	const handleMorePress = useCallback(() => {
+		setMenuVisible(true)
+	}, [])
 
 	useEffect(() => {
-		if (!loadedCoverUrl || pureWhiteBackground) return
+		if (!trackKey || !isFocused || !isForeground || pureWhiteBackground) return
 
-		const cached = readCachedPalette(loadedCoverUrl)
+		let cancelled = false
 
-		if (cached) {
-			setPalette(cached)
+		void Orpheus.getAdjacentTracks()
+			.then(({ next }) => {
+				if (cancelled || !next) return
+
+				const nextCover = resolveTrackCover(next.id, next.artwork)
+
+				void prefetchTrackPalette(nextCover)
+			})
+			.catch((e) => {
+				if (cancelled) return
+				logger.warning('player.theme.prefetch_adjacent_failed', {}, e)
+			})
+
+		return () => {
+			cancelled = true
+		}
+	}, [trackKey, isFocused, isForeground, pureWhiteBackground])
+
+	useEffect(() => {
+		if (!coverRef) {
+			setCoverState((prev) =>
+				prev.url === null ? prev : { ...prev, url: null },
+			)
 
 			return
 		}
 
-		if (!coverRef || !isForeground) return
+		const nextUrl = currentTrackCoverRef.current ?? null
+
+		if (!nextUrl) return
+
+		const cached = readCachedPalette(nextUrl)
+
+		if (cached) {
+			setCoverState((prev) =>
+				prev.url === nextUrl && prev.palette === cached
+					? prev
+					: { url: nextUrl, palette: cached },
+			)
+
+			return
+		}
+
+		if (!isForeground || pureWhiteBackground) {
+			setCoverState((prev) =>
+				prev.url === nextUrl ? prev : { ...prev, url: nextUrl },
+			)
+
+			return
+		}
 
 		let cancelled = false
+		setCoverState((prev) =>
+			prev.url === nextUrl ? prev : { ...prev, url: nextUrl },
+		)
+
 		// 加载新封面时保留当前配色；新结果到达后由对应背景做过渡。
 		ImageThemeColors.extractThemeColorAsync(coverRef)
 			.then((result) => {
 				if (cancelled) return
 
-				setPalette(result ?? null)
+				setCoverState((prev) => ({ ...prev, palette: result ?? null }))
 
-				if (result) writeCachedPalette(loadedCoverUrl, result)
+				if (result) writeCachedPalette(nextUrl, result)
 			})
 			.catch((e) => {
 				if (cancelled) return
@@ -359,7 +462,10 @@ export default function PlayerPage() {
 		return () => {
 			cancelled = true
 		}
-	}, [coverRef, loadedCoverUrl, isForeground, pureWhiteBackground])
+		// currentTrackCoverRef 是有意省略的：它变化时 ImageRef 仍指向上一张封面，
+		// 若此时读取就会把上一首的提色结果缓存到新封面上。
+		// oxlint-disable-next-line react-hooks/exhaustive-deps
+	}, [coverRef, isForeground, pureWhiteBackground])
 
 	const gradientMainColor = useSharedValue(colors.background)
 
@@ -447,7 +553,8 @@ export default function PlayerPage() {
 			? Math.max(insets.top, StatusBar.currentHeight ?? 0)
 			: insets.top
 
-	const scrimEndVec = vec(0, height * 0.5)
+	const gradientEndVec = useMemo(() => vec(0, height), [height])
+	const scrimEndVec = useMemo(() => vec(0, height * 0.5), [height])
 
 	const pageScrollHandler = usePageScrollHandler({
 		onPageScroll: (e) => {
@@ -492,8 +599,8 @@ export default function PlayerPage() {
 								height={height}
 							>
 								<LinearGradient
-									start={vec(0, 0)}
-									end={vec(0, height)}
+									start={GRADIENT_START}
+									end={gradientEndVec}
 									colors={gradientColors}
 								/>
 							</Rect>
@@ -505,7 +612,7 @@ export default function PlayerPage() {
 							height={height}
 						>
 							<LinearGradient
-								start={vec(0, 0)}
+								start={GRADIENT_START}
 								end={scrimEndVec}
 								colors={scrimColors}
 							/>
@@ -541,7 +648,7 @@ export default function PlayerPage() {
 						>
 							<Computed>
 								<PlayerHeader
-									onMorePress={() => setMenuVisible(true)}
+									onMorePress={handleMorePress}
 									onBack={handleDismiss}
 									index={index}
 									scrollX={scrollX}
@@ -558,7 +665,7 @@ export default function PlayerPage() {
 										embedded={isTwoPane}
 										jumpTo={jumpTo}
 										imageRef={coverRef}
-										onPresent={() => {}}
+										onPresent={NOOP}
 										palette={palette}
 									/>
 								)
@@ -580,9 +687,7 @@ export default function PlayerPage() {
 												keepAwake={keepAwake}
 												currentIndex={isTwoPane ? 1 : index}
 												embedded={isTwoPane}
-												onPressBackground={
-													isTwoPane ? undefined : () => jumpTo('main')
-												}
+												onPressBackground={isTwoPane ? undefined : jumpToMain}
 												controlsHidden={immersive}
 												controlsVisibility={chromeVisibility}
 												onAutoHideAvailableChange={setLyricsCanAutoHide}

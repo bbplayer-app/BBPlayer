@@ -7,7 +7,7 @@ import { DataFetchingError } from '@/features/library/shared/DataFetchingError'
 import TabDisable from '@/features/library/shared/TabDisabled'
 import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
 import { MultiPageVideosListSkeleton } from '@/features/library/skeletons/LibraryTabSkeleton'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import {
 	useGetFavoritePlaylists,
 	useInfiniteFavoriteList,
@@ -27,7 +27,7 @@ const renderPlaylistItem = ({
 const MultiPageVideosListComponent = memo(() => {
 	const { colors } = useTheme()
 	const { columns } = useLibraryGrid()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const [refreshing, setRefreshing] = useState(false)
 	const enable = useAppStore((state) => state.hasBilibiliCookie())
 

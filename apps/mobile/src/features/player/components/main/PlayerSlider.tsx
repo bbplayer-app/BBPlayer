@@ -1,7 +1,7 @@
 import { useIsPlaying } from '@bbplayer/orpheus'
 import Color from 'color'
 import { WavySlider } from 'expo-wavy-slider'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { Platform, StyleSheet, View } from 'react-native'
 import AnimateableText from 'react-native-animateable-text'
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler'
@@ -113,7 +113,7 @@ interface PlayerSliderProps {
 	showChapterTitle?: boolean
 }
 
-export function PlayerSlider({
+export const PlayerSlider = memo(function PlayerSlider({
 	onInteraction,
 	showChapterTitle = true,
 }: PlayerSliderProps = {}) {
@@ -510,7 +510,9 @@ export function PlayerSlider({
 			</View>
 		</View>
 	)
-}
+})
+
+PlayerSlider.displayName = 'PlayerSlider'
 
 const styles = StyleSheet.create({
 	podcastSlider: { width: '100%', height: 25 },

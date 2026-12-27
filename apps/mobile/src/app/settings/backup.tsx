@@ -26,7 +26,7 @@ import {
 	useCloudRestoreMutation,
 	useTestWebDavConnectionMutation,
 } from '@/hooks/mutations/backup'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import {
 	normalizeWebDavBackupConfig,
 	useWebDavBackups,
@@ -79,7 +79,7 @@ export default function BackupSettingsPage() {
 	const split = useSettingsSplit()
 	const colors = useTheme().colors
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const [initialConfig] = useState(getStoredWebDavConfig)
 	const didInitialRefresh = useRef(false)
 
