@@ -75,6 +75,10 @@ const PlaylistSyncProgressModal = lazy(
 	() => import('./modals/playlist/PlaylistSyncProgressModal'),
 )
 
+const SyncAllFromBilibiliModal = lazy(
+	() => import('./modals/playlist/SyncAllFromBilibiliModal'),
+)
+
 const SyncOptionsModal = lazy(
 	() => import('./modals/playlist/SyncOptionsModal'),
 )
@@ -134,6 +138,7 @@ export const modalRegistry: { [K in ModalKey]: ModalComponent<K> } = {
 	SyncLocalToBilibili: SyncLocalToBilibiliModal,
 	SyncOptions: SyncOptionsModal,
 	PlaylistSyncProgress: PlaylistSyncProgressModal,
+	SyncAllFromBilibili: SyncAllFromBilibiliModal,
 	ManualMatchExternalSync: ManualMatchExternalSyncModal,
 	CoverDownloadProgress: CoverDownloadProgressModal,
 	SkinDownloadProgress: SkinDownloadProgressModal,
