@@ -10,7 +10,7 @@ export function isRateLimitCode(code: number): boolean {
 }
 
 /** 在途请求仍可能失败，限流错误优先，否则保留第一个错误。 */
-export function selectPageListError(
+export function selectSyncError(
 	current: BilibiliApiError | null,
 	incoming: BilibiliApiError,
 ): BilibiliApiError {

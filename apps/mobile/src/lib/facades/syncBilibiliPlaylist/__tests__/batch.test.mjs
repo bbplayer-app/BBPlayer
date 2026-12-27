@@ -7,11 +7,7 @@ import {
 	selectBatchSyncTargets,
 	waitUnlessAborted,
 } from '../batch.ts'
-import {
-	isRateLimitCode,
-	isUnreachable,
-	selectPageListError,
-} from '../failures.ts'
+import { isRateLimitCode, isUnreachable, selectSyncError } from '../failures.ts'
 
 const target = (id) => ({
 	id,
@@ -253,13 +249,13 @@ test('网络状态查询失败时保留成功和失败记录，跳过剩余歌�
 	assert.equal(report.stopReason, 'offline')
 })
 
-test('并发查询分 P 时，限流和网络错误按任意顺序返回都保留限流错误', () => {
+test('并发请求时，限流和网络错误按任意顺序返回都保留限流错误', () => {
 	const limited = failure('ResponseFailed', -412, '限流')
 	const network = failure('RequestFailed', 0, '网络连接失败')
 
-	assert.equal(selectPageListError(null, network), network)
-	assert.equal(selectPageListError(limited, network), limited)
-	assert.equal(selectPageListError(network, limited), limited)
+	assert.equal(selectSyncError(null, network), network)
+	assert.equal(selectSyncError(limited, network), limited)
+	assert.equal(selectSyncError(network, limited), limited)
 })
 
 test('连续两个歌单连不上网络，停下，剩下的不算失败', async () => {

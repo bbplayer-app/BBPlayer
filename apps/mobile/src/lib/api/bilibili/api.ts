@@ -920,6 +920,15 @@ export class BilibiliApi {
 				)
 
 				const user = await this.getOtherUserInfo({ mid: meta.mid, signal })
+
+				// 未登录时用户信息可能返回 -352，仍可用占位名。HTTP 限流时停止请求。
+				if (
+					user.isErr() &&
+					(user.error.data.msgCode === 412 || user.error.data.msgCode === 429)
+				) {
+					throw user.error
+				}
+
 				const medias: BilibiliCollectionAllContents['medias'] = []
 				const pageSize = 100
 

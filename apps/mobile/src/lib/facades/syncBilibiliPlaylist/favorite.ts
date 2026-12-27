@@ -9,7 +9,7 @@ import type {
 } from '@/types/apis/bilibili'
 import type { BilibiliTrack } from '@/types/core/media'
 
-import { isRateLimitCode, selectPageListError } from './failures'
+import { isRateLimitCode, selectSyncError } from './failures'
 import { persistFavoriteSync } from './favoritePersist'
 import {
 	buildExpandedTracksMap,
@@ -75,7 +75,7 @@ async function fetchPageLists(
 					continue
 				}
 
-				pageListError = selectPageListError(pageListError, res.error)
+				pageListError = selectSyncError(pageListError, res.error)
 				logger.error('bilibili.pages.fetch_failed', {
 					'bilibili.bvid': bvid,
 					'bilibili.type': res.error.type,
@@ -114,13 +114,13 @@ export async function fetchRemoteFavoriteSnapshot(
 		stage: 'fetching_metadata',
 	})
 
-	const bilibiliResult = await ResultAsync.combine([
+	const bilibiliResult = await ResultAsync.combineWithAllErrors([
 		deps.api.getFavoriteListAllContents({ favoriteId }),
 		deps.api.getFavoriteListContents({ favoriteId, pn: 1 }),
 	])
 
 	if (bilibiliResult.isErr()) {
-		return err(bilibiliResult.error)
+		return err(bilibiliResult.error.reduce(selectSyncError))
 	}
 
 	const [allContents, firstPage] = bilibiliResult.value
