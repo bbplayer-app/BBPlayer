@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSharedValue, withTiming } from 'react-native-reanimated'
 
+import { usePlayerFunctionalMenuStore } from '@/hooks/stores/usePlayerFunctionalMenuStore'
+
 // 无操作多久后进入沉浸模式
 const AUTO_HIDE_DELAY = 5000
 const FADE_DURATION = 300
@@ -19,7 +21,7 @@ export function useAutoHideControls(enabled: boolean) {
 		timerRef.current = null
 		setHidden(false)
 
-		if (!enabled) return
+		if (!enabled || usePlayerFunctionalMenuStore.getState().isVisible) return
 
 		timerRef.current = setTimeout(() => {
 			timerRef.current = null
@@ -34,6 +36,13 @@ export function useAutoHideControls(enabled: boolean) {
 			if (timerRef.current !== null) clearTimeout(timerRef.current)
 			timerRef.current = null
 		}
+	}, [wake])
+
+	// 菜单打开时暂停自动隐藏，关闭后重新计时；不订阅状态，避免带动播放页重渲染
+	useEffect(() => {
+		return usePlayerFunctionalMenuStore.subscribe((state, prevState) => {
+			if (state.isVisible !== prevState.isVisible) wake()
+		})
 	}, [wake])
 
 	// 控件可见度，0 为完全隐藏，1 为完全显示，供各处做淡入淡出

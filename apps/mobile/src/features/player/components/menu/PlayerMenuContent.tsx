@@ -1,14 +1,16 @@
 import { DownloadState, Orpheus } from '@bbplayer/orpheus'
 import { useRouter } from 'expo-router'
-import { useCallback, type ReactNode } from 'react'
+import { memo, useCallback, type ReactNode } from 'react'
 import { Platform, View, type StyleProp, type ViewStyle } from 'react-native'
 import SquircleView from 'react-native-fast-squircle'
 import { Icon, List, Text, TouchableRipple, useTheme } from 'react-native-paper'
 
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
+import useCurrentTrackSource from '@/hooks/player/useCurrentTrackSource'
 import { useBatchDownloadStatus } from '@/hooks/queries/orpheus'
 import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
 import { useModalStore } from '@/hooks/stores/useModalStore'
+import { usePlayerStore } from '@/hooks/stores/usePlayerStore'
 import { switchPlayerMode } from '@/lib/player/playbackSession'
 import { toastAndLogError } from '@/utils/error-handling'
 import { getInternalPlayUri } from '@/utils/player'
@@ -18,7 +20,7 @@ export interface PlayerMenuContentProps {
 	onAction: (action: () => void) => void
 }
 
-export function HighFreqRow({
+export const HighFreqRow = memo(function HighFreqRow({
 	children,
 	style,
 }: {
@@ -39,9 +41,9 @@ export function HighFreqRow({
 			{children}
 		</View>
 	)
-}
+})
 
-export function HighFreqButton({
+export const HighFreqButton = memo(function HighFreqButton({
 	icon,
 	label,
 	onPress,
@@ -92,17 +94,20 @@ export function HighFreqButton({
 			</TouchableRipple>
 		</SquircleView>
 	)
-}
+})
 
-export function PlayerDownloadButton({ onAction }: PlayerMenuContentProps) {
-	const currentTrack = useCurrentTrack()
-	const trackId = currentTrack?.uniqueKey
+export const PlayerDownloadButton = memo(function PlayerDownloadButton({
+	onAction,
+}: PlayerMenuContentProps) {
+	const trackId = useCurrentTrackId()
 
 	const { data: downloadStatus } = useBatchDownloadStatus(
 		trackId ? [trackId] : [],
 	)
 
 	const downloadHandler = useCallback(async () => {
+		const currentTrack = usePlayerStore.getState().internalTrack
+
 		if (!currentTrack) {
 			toast.error('为什么 currentTrack 不存在？')
 
@@ -137,7 +142,7 @@ export function PlayerDownloadButton({ onAction }: PlayerMenuContentProps) {
 				'Features.Player.PlayerFunctionalMenu',
 			)
 		}
-	}, [currentTrack])
+	}, [])
 
 	return (
 		<HighFreqButton
@@ -151,123 +156,180 @@ export function PlayerDownloadButton({ onAction }: PlayerMenuContentProps) {
 			onPress={() => onAction(downloadHandler)}
 		/>
 	)
-}
+})
 
-export function SharedTrackActions({
+const AddToBilibiliFavoriteItem = memo(function AddToBilibiliFavoriteItem({
 	onAction: handleAction,
 }: PlayerMenuContentProps) {
-	const currentTrack = useCurrentTrack()
-	const router = useRouter()
-	const openModal = useModalStore((state) => state.open)
-	const uploaderMid = Number(currentTrack?.artist?.remoteId ?? undefined)
+	const source = useCurrentTrackSource()
+
+	if (source !== 'bilibili') return null
 
 	return (
-		<>
-			{currentTrack?.source === 'bilibili' && (
-				<List.Item
-					testID='player-menu-add-to-bilibili-fav'
-					title='添加到 bilibili 收藏夹'
-					left={(props) => (
-						<List.Icon
-							{...props}
-							icon='playlist-plus'
-						/>
-					)}
-					onPress={() =>
-						handleAction(() => {
-							if (!currentTrack) return
-							openModal('AddVideoToBilibiliFavorite', {
-								bvid: currentTrack.bilibiliMetadata.bvid,
-							})
-						})
-					}
+		<List.Item
+			testID='player-menu-add-to-bilibili-fav'
+			title='添加到 bilibili 收藏夹'
+			left={(props) => (
+				<List.Icon
+					{...props}
+					icon='playlist-plus'
 				/>
 			)}
-			<List.Item
-				testID='player-menu-add-to-local-playlist'
-				title='添加到本地歌单'
-				left={(props) => (
-					<List.Icon
-						{...props}
-						icon='playlist-plus'
-					/>
-				)}
-				onPress={() =>
-					handleAction(() => {
-						if (!currentTrack) return
-						openModal('UpdateTrackLocalPlaylists', { track: currentTrack })
-					})
-				}
-			/>
-			<List.Item
-				testID='player-menu-edit-metadata'
-				title='编辑信息'
-				left={(props) => (
-					<List.Icon
-						{...props}
-						icon='pencil'
-					/>
-				)}
-				onPress={() =>
-					handleAction(() => {
-						if (!currentTrack) return
-						openModal('EditTrackMetadata', { track: currentTrack })
-					})
-				}
-			/>
-			<List.Item
-				testID='player-menu-view-artist'
-				title='查看作者'
-				left={(props) => (
-					<List.Icon
-						{...props}
-						icon='account-music'
-					/>
-				)}
-				onPress={() =>
-					handleAction(() => {
-						if (!uploaderMid) {
-							toast.error('获取视频详细信息失败')
-						} else {
-							router.navigate({
-								pathname: '/playlist/remote/uploader/[mid]',
-								params: { mid: String(uploaderMid) },
-							})
-						}
-					})
-				}
-			/>
-			{currentTrack?.source === 'bilibili' && (
-				<List.Item
-					testID='player-menu-view-video'
-					title='查看视频详情'
-					left={(props) => (
-						<List.Icon
-							{...props}
-							icon='open-in-new'
-						/>
-					)}
-					onPress={() =>
-						handleAction(() => {
-							if (!currentTrack) return
-							router.navigate({
-								pathname: '/playlist/remote/multipage/[bvid]',
-								params: { bvid: currentTrack.bilibiliMetadata.bvid },
-							})
-						})
-					}
-				/>
-			)}
-		</>
-	)
-}
+			onPress={() =>
+				handleAction(() => {
+					const currentTrack = usePlayerStore.getState().internalTrack
 
-export function ShareSongAction({
+					if (currentTrack?.source !== 'bilibili') return
+					useModalStore.getState().open('AddVideoToBilibiliFavorite', {
+						bvid: currentTrack.bilibiliMetadata.bvid,
+					})
+				})
+			}
+		/>
+	)
+})
+
+const AddToLocalPlaylistItem = memo(function AddToLocalPlaylistItem({
 	onAction: handleAction,
 }: PlayerMenuContentProps) {
-	const currentTrack = useCurrentTrack()
-	const openModal = useModalStore((state) => state.open)
+	return (
+		<List.Item
+			testID='player-menu-add-to-local-playlist'
+			title='添加到本地歌单'
+			left={(props) => (
+				<List.Icon
+					{...props}
+					icon='playlist-plus'
+				/>
+			)}
+			onPress={() =>
+				handleAction(() => {
+					const currentTrack = usePlayerStore.getState().internalTrack
 
+					if (!currentTrack) return
+					useModalStore.getState().open('UpdateTrackLocalPlaylists', {
+						track: currentTrack,
+					})
+				})
+			}
+		/>
+	)
+})
+
+const EditMetadataItem = memo(function EditMetadataItem({
+	onAction: handleAction,
+}: PlayerMenuContentProps) {
+	return (
+		<List.Item
+			testID='player-menu-edit-metadata'
+			title='编辑信息'
+			left={(props) => (
+				<List.Icon
+					{...props}
+					icon='pencil'
+				/>
+			)}
+			onPress={() =>
+				handleAction(() => {
+					const currentTrack = usePlayerStore.getState().internalTrack
+
+					if (!currentTrack) return
+					useModalStore.getState().open('EditTrackMetadata', {
+						track: currentTrack,
+					})
+				})
+			}
+		/>
+	)
+})
+
+const ViewArtistItem = memo(function ViewArtistItem({
+	onAction: handleAction,
+}: PlayerMenuContentProps) {
+	const router = useRouter()
+
+	return (
+		<List.Item
+			testID='player-menu-view-artist'
+			title='查看作者'
+			left={(props) => (
+				<List.Icon
+					{...props}
+					icon='account-music'
+				/>
+			)}
+			onPress={() =>
+				handleAction(() => {
+					const currentTrack = usePlayerStore.getState().internalTrack
+
+					const uploaderMid = Number(
+						currentTrack?.artist?.remoteId ?? undefined,
+					)
+
+					if (!uploaderMid) {
+						toast.error('获取视频详细信息失败')
+					} else {
+						router.navigate({
+							pathname: '/playlist/remote/uploader/[mid]',
+							params: { mid: String(uploaderMid) },
+						})
+					}
+				})
+			}
+		/>
+	)
+})
+
+const ViewVideoItem = memo(function ViewVideoItem({
+	onAction: handleAction,
+}: PlayerMenuContentProps) {
+	const source = useCurrentTrackSource()
+	const router = useRouter()
+
+	if (source !== 'bilibili') return null
+
+	return (
+		<List.Item
+			testID='player-menu-view-video'
+			title='查看视频详情'
+			left={(props) => (
+				<List.Icon
+					{...props}
+					icon='open-in-new'
+				/>
+			)}
+			onPress={() =>
+				handleAction(() => {
+					const currentTrack = usePlayerStore.getState().internalTrack
+
+					if (currentTrack?.source !== 'bilibili') return
+					router.navigate({
+						pathname: '/playlist/remote/multipage/[bvid]',
+						params: { bvid: currentTrack.bilibiliMetadata.bvid },
+					})
+				})
+			}
+		/>
+	)
+})
+
+export const SharedTrackActions = memo(function SharedTrackActions({
+	onAction,
+}: PlayerMenuContentProps) {
+	return (
+		<>
+			<AddToBilibiliFavoriteItem onAction={onAction} />
+			<AddToLocalPlaylistItem onAction={onAction} />
+			<EditMetadataItem onAction={onAction} />
+			<ViewArtistItem onAction={onAction} />
+			<ViewVideoItem onAction={onAction} />
+		</>
+	)
+})
+
+export const ShareSongAction = memo(function ShareSongAction({
+	onAction: handleAction,
+}: PlayerMenuContentProps) {
 	return (
 		<List.Item
 			testID='player-menu-share'
@@ -280,16 +342,18 @@ export function ShareSongAction({
 			)}
 			onPress={() =>
 				handleAction(() => {
-					if (!currentTrack) return
-					openModal('SongShare', undefined)
+					if (!usePlayerStore.getState().internalTrack) return
+					useModalStore.getState().open('SongShare', undefined)
 				})
 			}
 		/>
 	)
-}
+})
 
 /** 播放状态的数据只有 Android 原生会给，iOS 上不显示入口 */
-export function PlaybackStatusAction({ onAction }: PlayerMenuContentProps) {
+export const PlaybackStatusAction = memo(function PlaybackStatusAction({
+	onAction,
+}: PlayerMenuContentProps) {
 	const router = useRouter()
 
 	if (Platform.OS !== 'android') return null
@@ -308,9 +372,11 @@ export function PlaybackStatusAction({ onAction }: PlayerMenuContentProps) {
 			onPress={() => onAction(() => router.navigate('/playback-status'))}
 		/>
 	)
-}
+})
 
-export function PlayerModeSwitch({ onAction }: PlayerMenuContentProps) {
+export const PlayerModeSwitch = memo(function PlayerModeSwitch({
+	onAction,
+}: PlayerMenuContentProps) {
 	return (
 		<List.Item
 			testID='player-menu-switch-mode'
@@ -347,4 +413,4 @@ export function PlayerModeSwitch({ onAction }: PlayerMenuContentProps) {
 			}}
 		/>
 	)
-}
+})

@@ -5,7 +5,15 @@ import { Computed, useObserveEffect } from '@legendapp/state/react'
 import { Canvas, LinearGradient, Rect, vec } from '@shopify/react-native-skia'
 import { Image, useImage } from 'expo-image'
 import { router, useIsFocused } from 'expo-router'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+	memo,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from 'react'
 import {
 	AppState,
 	Platform,
@@ -53,6 +61,7 @@ import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { usePlayerChaptersSheetStore } from '@/hooks/stores/usePlayerChaptersSheetStore'
 import { usePlayerCommentsPaneStore } from '@/hooks/stores/usePlayerCommentsPaneStore'
+import { usePlayerFunctionalMenuStore } from '@/hooks/stores/usePlayerFunctionalMenuStore'
 import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStore'
 import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
 import { ProjectScope } from '@/types/core/scope'
@@ -93,6 +102,30 @@ const logger = log.extend('App.Player')
 
 const NOOP = () => {}
 const GRADIENT_START = vec(0, 0)
+
+// 只有这个容器订阅菜单可见性：菜单开关只重渲染容器自身，children 引用不变，播放器内容不会跟着重渲染。
+const PlayerContentContainer = memo(function PlayerContentContainer({
+	children,
+}: {
+	children: ReactNode
+}) {
+	const menuVisible = usePlayerFunctionalMenuStore((state) => state.isVisible)
+
+	return (
+		<View
+			// pointerEvents 为 auto 时这个 View 只参与布局，会被 Fabric 拍平；切到 none 后又要建出原生 View，
+			// 子树随之重新挂到新父 View 上，频谱的 Skia 画布和原生歌词视图会因此重建（闪一下、重新定位）。
+			// 固定不拍平，打开/关闭菜单只改属性，不动层级
+			collapsable={false}
+			style={[
+				styles.innerContainer,
+				{ pointerEvents: menuVisible ? 'none' : 'auto' },
+			]}
+		>
+			{children}
+		</View>
+	)
+})
 
 const PALETTE_CACHE_LIMIT = 8
 
@@ -335,8 +368,6 @@ export default function PlayerPage() {
 		}
 	}, [isTwoPane, scrollX])
 
-	const [menuVisible, setMenuVisible] = useState(false)
-
 	const autoHideLyricsControls = useAppStore(
 		(state) => state.settings.autoHideLyricsControls,
 	)
@@ -354,8 +385,7 @@ export default function PlayerPage() {
 			!isTwoPane &&
 			index === 1 &&
 			isFocused &&
-			isForeground &&
-			!menuVisible,
+			isForeground,
 	)
 
 	// 标题栏自然高度（取整，避免亚像素抖动反复触发渲染），沉浸时收起占位让歌词铺满
@@ -380,7 +410,13 @@ export default function PlayerPage() {
 	}, [jumpTo])
 
 	const handleMorePress = useCallback(() => {
-		setMenuVisible(true)
+		usePlayerFunctionalMenuStore.getState().setVisible(true)
+	}, [])
+
+	useEffect(() => {
+		return () => {
+			usePlayerFunctionalMenuStore.getState().setVisible(false)
+		}
 	}, [])
 
 	useEffect(() => {
@@ -511,8 +547,8 @@ export default function PlayerPage() {
 
 	// 这里拦截的是安卓的返回键。iOS 侧滑时 UIKit 已经先把页面移走，拦截的话页面会被加回来再关闭一次。
 	usePreventRemove(isPreventingBack && Platform.OS === 'android', () => {
-		if (menuVisible) {
-			setMenuVisible(false)
+		if (usePlayerFunctionalMenuStore.getState().isVisible) {
+			usePlayerFunctionalMenuStore.getState().setVisible(false)
 
 			return
 		}
@@ -623,16 +659,7 @@ export default function PlayerPage() {
 				<View
 					style={[styles.container, { paddingTop: immersive ? 0 : topInset }]}
 				>
-					<View
-						// pointerEvents 为 auto 时这个 View 只参与布局，会被 Fabric 拍平；切到 none 后又要建出原生 View，
-						// 子树随之重新挂到新父 View 上，频谱的 Skia 画布和原生歌词视图会因此重建（闪一下、重新定位）。
-						// 固定不拍平，打开/关闭菜单只改属性，不动层级
-						collapsable={false}
-						style={[
-							styles.innerContainer,
-							{ pointerEvents: menuVisible ? 'none' : 'auto' },
-						]}
-					>
+					<PlayerContentContainer>
 						{/* 沉浸时淡出，并用负 margin 收起占位（不改高度，标题栏本身的布局不受影响） */}
 						<Animated.View
 							style={[
@@ -739,7 +766,7 @@ export default function PlayerPage() {
 								)
 							}}
 						</Computed>
-					</View>
+					</PlayerContentContainer>
 
 					{chaptersSheetMounted && (
 						<SilentErrorBoundary
@@ -752,10 +779,7 @@ export default function PlayerPage() {
 							<PlayerChaptersSheet />
 						</SilentErrorBoundary>
 					)}
-					<PlayerFunctionalMenu
-						menuVisible={menuVisible}
-						setMenuVisible={setMenuVisible}
-					/>
+					<PlayerFunctionalMenu />
 				</View>
 			</View>
 		</View>
