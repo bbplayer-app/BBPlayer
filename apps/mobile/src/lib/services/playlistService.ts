@@ -1197,6 +1197,31 @@ export class PlaylistService {
 	}
 
 	/**
+	 * 获取动态合并歌单的源歌单 ID 列表（按追加顺序）。
+	 */
+	public getDynamicPlaylistSourceIds(
+		playlistId: number,
+	): ResultAsync<number[], DatabaseError> {
+		return ResultAsync.fromPromise(
+			traceSpan(
+				this.traceParent,
+				dbSpan(
+					'SELECT',
+					'dynamic_playlist_sources',
+					'dynamic_playlist_sources',
+				),
+				() =>
+					this.db.query.dynamicPlaylistSources.findMany({
+						where: { playlistId },
+						orderBy: { position: 'asc' },
+						columns: { sourcePlaylistId: true },
+					}),
+			),
+			(e) => new DatabaseError('查询动态合并歌单来源失败', { cause: e }),
+		).andThen((rows) => okAsync(rows.map((row) => row.sourcePlaylistId)))
+	}
+
+	/**
 	 * 通过 uniqueKey 获取包含指定歌曲的所有本地播放列表
 	 * @param uniqueKey:  track uniqueKey
 	 */

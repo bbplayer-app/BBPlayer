@@ -231,23 +231,32 @@ export class PlaylistFacade {
 				const targetPlaylist = await playlistSvc.getPlaylistById(playlistId)
 
 				if (targetPlaylist.isErr()) throw targetPlaylist.error
+
 				if (!targetPlaylist.value) {
 					throw createValidationError(`未找到播放列表：${playlistId}`)
 				}
+
 				if (targetPlaylist.value.type !== 'dynamic') {
 					throw createValidationError('只有动态合并歌单可以添加源歌单')
 				}
 
-				const uniqueSourceIds = Array.from(new Set(sourcePlaylistIds))
-					.filter((sourcePlaylistId) => sourcePlaylistId !== playlistId)
+				const uniqueSourceIds = Array.from(new Set(sourcePlaylistIds)).filter(
+					(sourcePlaylistId) => sourcePlaylistId !== playlistId,
+				)
+
+				if (uniqueSourceIds.length === 0) {
+					throw createValidationError('请选择要添加的源歌单')
+				}
 
 				for (const sourcePlaylistId of uniqueSourceIds) {
 					const playlist = await playlistSvc.getPlaylistById(sourcePlaylistId)
 
 					if (playlist.isErr()) throw playlist.error
+
 					if (!playlist.value) {
 						throw createValidationError(`未找到播放列表：${sourcePlaylistId}`)
 					}
+
 					if (playlist.value.type === 'dynamic') {
 						throw createValidationError('动态合并歌单不能作为源歌单')
 					}
@@ -264,6 +273,7 @@ export class PlaylistFacade {
 				const existingSourceIds = new Set(
 					existingSources.map((source) => source.sourcePlaylistId),
 				)
+
 				const newSourceIds = uniqueSourceIds.filter(
 					(sourcePlaylistId) => !existingSourceIds.has(sourcePlaylistId),
 				)

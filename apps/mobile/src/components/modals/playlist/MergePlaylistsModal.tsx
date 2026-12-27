@@ -10,7 +10,10 @@ import {
 	useAddDynamicPlaylistSources,
 	useMergePlaylists,
 } from '@/hooks/mutations/db/playlist'
-import { usePlaylistLists } from '@/hooks/queries/db/playlist'
+import {
+	useDynamicPlaylistSourceIds,
+	usePlaylistLists,
+} from '@/hooks/queries/db/playlist'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import type { Playlist } from '@/types/core/media'
 import type { ListRenderItemInfoWithExtraData } from '@/types/legendlist'
@@ -83,19 +86,36 @@ export default function MergePlaylistsModal({
 
 	const { data: playlists, isPending, isError } = usePlaylistLists()
 
+	const {
+		data: existingSourceIds,
+		isPending: isSourcesPending,
+		isError: isSourcesError,
+	} = useDynamicPlaylistSourceIds(playlistId)
+
 	const { mutateAsync: mergePlaylists, isPending: isMerging } =
 		useMergePlaylists()
+
 	const { mutateAsync: addSources, isPending: isAdding } =
 		useAddDynamicPlaylistSources()
+
 	const isSubmitting = isMerging || isAdding
+	const isLoading = isPending || (isEditMode && isSourcesPending)
+	const hasError = isError || (isEditMode && isSourcesError)
+
+	const existingSourceIdSet = useMemo(
+		() => new Set(existingSourceIds ?? []),
+		[existingSourceIds],
+	)
 
 	const availablePlaylists = useMemo(
 		() =>
 			playlists?.filter(
 				(playlist) =>
-					playlist.type !== 'dynamic' && playlist.id !== playlistId,
+					playlist.type !== 'dynamic' &&
+					playlist.id !== playlistId &&
+					!existingSourceIdSet.has(playlist.id),
 			) ?? [],
-		[playlists, playlistId],
+		[playlists, playlistId, existingSourceIdSet],
 	)
 
 	const toggleSelection = useCallback((id: number) => {
@@ -114,6 +134,7 @@ export default function MergePlaylistsModal({
 
 	const handleConfirm = async () => {
 		if (selectedIds.size < minimumSelection) return
+
 		if (!isEditMode && !newTitle.trim()) return
 
 		try {
@@ -128,6 +149,7 @@ export default function MergePlaylistsModal({
 					title: newTitle.trim(),
 				})
 			}
+
 			close('MergePlaylists')
 		} catch {
 			// error handled in mutation
@@ -141,21 +163,21 @@ export default function MergePlaylistsModal({
 
 	return (
 		<>
-			<Dialog.Title>
-				{isEditMode ? '添加源歌单' : '动态合并歌单'}
-			</Dialog.Title>
+			<Dialog.Title>{isEditMode ? '添加源歌单' : '动态合并歌单'}</Dialog.Title>
 			<Dialog.Content style={styles.content}>
-				{isPending ? (
+				{isLoading ? (
 					<View style={styles.center}>
 						<ActivityIndicator size='large' />
 					</View>
-				) : isError ? (
+				) : hasError ? (
 					<View style={styles.center}>
 						<Text style={{ opacity: 0.7 }}>加载本地歌单失败</Text>
 					</View>
 				) : availablePlaylists.length === 0 ? (
 					<View style={styles.center}>
-						<Text style={{ opacity: 0.7 }}>没有本地歌单</Text>
+						<Text style={{ opacity: 0.7 }}>
+							{isEditMode ? '没有可添加的本地歌单' : '没有本地歌单'}
+						</Text>
 					</View>
 				) : (
 					<View style={{ flex: 1 }}>

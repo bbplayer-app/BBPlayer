@@ -460,6 +460,9 @@ export const useAddDynamicPlaylistSources = () => {
 				queryClient.invalidateQueries({
 					queryKey: playlistKeys.playlistMetadata(playlistId),
 				}),
+				queryClient.invalidateQueries({
+					queryKey: playlistKeys.dynamicPlaylistSourceIds(playlistId),
+				}),
 			])
 		},
 		onError: (error) =>
