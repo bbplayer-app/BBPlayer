@@ -3,10 +3,10 @@ import { generateKeyBetween } from 'fractional-indexing'
 import { expoDb } from '@/lib/db/db'
 import log from '@/utils/log'
 
-import { DataMigration } from './state'
+import { dataMigrations } from './state'
 
 const logger = log.extend('migrateSortKeysV3')
-const migration = new DataMigration('sort_key_v3', 'sort_key_migrated_v3') // gitleaks:allow
+const migration = dataMigrations.sortKeysV3
 
 /** 将非 local 播放列表的 sort_key 翻转。 */
 export function migrateSortKeysV3(): void {

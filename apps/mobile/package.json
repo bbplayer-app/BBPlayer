@@ -56,6 +56,7 @@
 		"expo-haptics": "~58.0.7",
 		"expo-image": "~58.0.18",
 		"expo-image-picker": "~58.0.10",
+		"expo-keep-awake": "~58.0.3",
 		"expo-linear-gradient": "~58.0.3",
 		"expo-linking": "~58.0.16",
 		"expo-media-library": "~58.0.13",

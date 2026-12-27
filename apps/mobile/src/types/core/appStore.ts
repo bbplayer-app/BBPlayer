@@ -13,6 +13,7 @@ interface Settings {
 	enableVerbatimLyrics: boolean
 	enableAppleStyleLyrics: boolean // 实验性，仅 Android
 	autoHideLyricsControls: boolean // 沉浸式歌词：歌词页一段时间无操作后隐藏控件、标题栏和状态栏
+	keepLyricsScreenAwake: boolean
 	enableDataCollection: boolean
 	downloadMaxParallelTasks: number
 	enableMinimalistMode: boolean

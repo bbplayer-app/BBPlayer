@@ -1,5 +1,5 @@
 import type { SQL } from 'drizzle-orm'
-import { and, count, desc, eq, lt, or, sql, sum } from 'drizzle-orm'
+import { and, count, desc, eq, isNull, lt, or, sql, sum } from 'drizzle-orm'
 import { Result, ResultAsync, err, errAsync, okAsync } from 'neverthrow'
 
 import defaultDb, { type DatabaseConnection } from '@/lib/db/db'
@@ -441,7 +441,7 @@ export class TrackService {
 
 		const uniqueKey = uniqueKeyResult.value
 
-		return this.findTrackByUniqueKey(uniqueKey).orElse((error) => {
+		const result = this.findTrackByUniqueKey(uniqueKey).orElse((error) => {
 			if (!(error instanceof ServiceError && error.type === 'TrackNotFound')) {
 				return errAsync(error)
 			}
@@ -453,6 +453,30 @@ export class TrackService {
 					? this.findTrackByUniqueKey(uniqueKey)
 					: errAsync(createError),
 			)
+		})
+
+		const { artistId } = payload
+
+		if (payload.source !== 'bilibili' || artistId == null) return result
+
+		return result.andThen((track) => {
+			if (track.artist) return okAsync(track)
+
+			// 旧共享歌单可能缺少歌手。仅补空关联，避免覆盖并发写入的歌手。
+			return ResultAsync.fromPromise(
+				traceSpan(this.traceParent, dbSpan('UPDATE', 'tracks', 'track'), () =>
+					this.db
+						.update(schema.tracks)
+						.set({ artistId })
+						.where(
+							and(
+								eq(schema.tracks.id, track.id),
+								isNull(schema.tracks.artistId),
+							),
+						),
+				),
+				(cause) => new DatabaseError('补全歌曲歌手失败', { cause }),
+			).andThen(() => this.getTrackById(track.id))
 		})
 	}
 

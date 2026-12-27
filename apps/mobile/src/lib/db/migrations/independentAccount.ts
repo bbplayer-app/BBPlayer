@@ -2,14 +2,11 @@ import { expoDb } from '@/lib/db/db'
 import log from '@/utils/log'
 import { storage } from '@/utils/mmkv'
 
-import { DataMigration } from './state'
+import { dataMigrations } from './state'
 
 const logger = log.extend('migrateIndependentAccountReset')
 
-const migration = new DataMigration(
-	'independent_account_v1',
-	'independent_account_migrated_v1',
-)
+const migration = dataMigrations.independentAccount
 
 /** 将旧共享歌单账号状态清空，迁移到独立账号体系。 */
 export function migrateIndependentAccountReset(): void {
