@@ -47,7 +47,7 @@ class VocalModel private constructor(private val interpreter: Interpreter) : Voc
             val bytes = context.assets.open(ASSET).use { it.readBytes() }
             val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
             buffer.put(bytes).rewind()
-            return VocalModel(Interpreter(buffer, Interpreter.Options().setNumThreads(threads)))
+            return VocalModel(Interpreter(buffer, liteRtOptions(threads)))
         }
     }
 }

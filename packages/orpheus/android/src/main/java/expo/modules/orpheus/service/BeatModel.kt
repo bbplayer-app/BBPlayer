@@ -59,8 +59,7 @@ class BeatModel private constructor(private val interpreter: Interpreter) : Beat
             val bytes = context.assets.open(ASSET).use { it.readBytes() }
             val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
             buffer.put(bytes).rewind()
-            val options = Interpreter.Options().setNumThreads(threads)
-            return BeatModel(Interpreter(buffer, options))
+            return BeatModel(Interpreter(buffer, liteRtOptions(threads)))
         }
     }
 }
