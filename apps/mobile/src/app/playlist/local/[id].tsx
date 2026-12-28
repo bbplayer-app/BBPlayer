@@ -19,12 +19,6 @@ import ActivityIndicator from '@/components/common/ActivityIndicator'
 import { MenuView } from '@/components/common/FunctionalMenu'
 import PlaylistDetailLayout from '@/components/layout/PlaylistDetailLayout'
 import { alert } from '@/components/modals/AlertModal'
-import {
-	appBarHeight,
-	CollapsingPlaylistHeader,
-	usePlaylistCollapse,
-	type PlaylistCollapse,
-} from '@/features/playlist/local/components/CollapsingPlaylistHeader'
 import { PlaylistHeader } from '@/features/playlist/local/components/LocalPlaylistHeader'
 import { TrackListItem } from '@/features/playlist/local/components/LocalPlaylistItem'
 import { LocalTrackList } from '@/features/playlist/local/components/LocalTrackList'
@@ -54,6 +48,12 @@ import {
 	type PlaylistStore,
 } from '@/features/playlist/local/stores/playlistStore'
 import { useMultiPageResume } from '@/features/playlist/resume/useMultiPageResume'
+import {
+	appBarHeight,
+	CollapsingPlaylistHeader,
+	usePlaylistCollapse,
+	type PlaylistCollapse,
+} from '@/features/playlist/shared/CollapsingPlaylistHeader'
 import {
 	PlaylistPageSkeleton,
 	TrackListItemSkeletonGroup,

@@ -6,6 +6,7 @@ import { Button, Text, useTheme } from 'react-native-paper'
 import { DataFetchingError } from '@/features/library/shared/DataFetchingError'
 import TabDisable from '@/features/library/shared/TabDisabled'
 import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
+import { usePlaylistReturnTarget } from '@/features/library/shared/usePlaylistReturnTarget'
 import { MultiPageVideosListSkeleton } from '@/features/library/skeletons/LibraryTabSkeleton'
 import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import {
@@ -18,16 +19,22 @@ import type { BilibiliFavoriteListContent } from '@/types/apis/bilibili'
 
 import MultiPageVideosItem from './MultiPageVideosItem'
 
-const renderPlaylistItem = ({
-	item,
-}: {
-	item: BilibiliFavoriteListContent
-}) => <MultiPageVideosItem item={item} />
-
 const MultiPageVideosListComponent = memo(() => {
 	const { colors } = useTheme()
 	const { columns } = useLibraryGrid()
 	const haveTrack = useHasCurrentTrack()
+	const { listRef, rememberPlaylist } = usePlaylistReturnTarget(haveTrack)
+
+	const renderPlaylistItem = useCallback(
+		({ item }: { item: BilibiliFavoriteListContent }) => (
+			<MultiPageVideosItem
+				item={item}
+				onOpen={rememberPlaylist}
+			/>
+		),
+		[rememberPlaylist],
+	)
+
 	const [refreshing, setRefreshing] = useState(false)
 	const enable = useAppStore((state) => state.hasBilibiliCookie())
 
@@ -133,6 +140,7 @@ const MultiPageVideosListComponent = memo(() => {
 				</Text>
 			</View>
 			<LegendList
+				ref={listRef}
 				numColumns={columns}
 				contentContainerStyle={{ paddingBottom: haveTrack ? 90 : 10 }}
 				showsVerticalScrollIndicator={false}

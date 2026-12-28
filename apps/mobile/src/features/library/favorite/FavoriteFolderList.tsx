@@ -8,6 +8,7 @@ import { Searchbar as SearchBar } from 'react-native-paper'
 import { DataFetchingError } from '@/features/library/shared/DataFetchingError'
 import TabDisable from '@/features/library/shared/TabDisabled'
 import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
+import { usePlaylistReturnTarget } from '@/features/library/shared/usePlaylistReturnTarget'
 import { FavoriteFolderListSkeleton } from '@/features/library/skeletons/LibraryTabSkeleton'
 import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { useGetFavoritePlaylists } from '@/hooks/queries/bilibili/favorite'
@@ -17,15 +18,23 @@ import type { BilibiliPlaylist } from '@/types/apis/bilibili'
 
 import FavoriteFolderListItem from './FavoriteFolderListItem'
 
-const renderPlaylistItem = ({ item }: { item: BilibiliPlaylist }) => (
-	<FavoriteFolderListItem item={item} />
-)
-
 const FavoriteFolderListComponent = memo(() => {
 	const router = useRouter()
 	const { colors } = useTheme()
 	const { columns } = useLibraryGrid()
 	const haveTrack = useHasCurrentTrack()
+	const { listRef, rememberPlaylist } = usePlaylistReturnTarget(haveTrack)
+
+	const renderPlaylistItem = useCallback(
+		({ item }: { item: BilibiliPlaylist }) => (
+			<FavoriteFolderListItem
+				item={item}
+				onOpen={rememberPlaylist}
+			/>
+		),
+		[rememberPlaylist],
+	)
+
 	const [refreshing, setRefreshing] = useState(false)
 	const [query, setQuery] = useState('')
 	const enable = useAppStore((state) => state.hasBilibiliCookie())
@@ -101,6 +110,7 @@ const FavoriteFolderListComponent = memo(() => {
 				}}
 			/>
 			<LegendList
+				ref={listRef}
 				numColumns={columns}
 				contentContainerStyle={{ paddingBottom: haveTrack ? 90 : 10 }}
 				showsVerticalScrollIndicator={false}

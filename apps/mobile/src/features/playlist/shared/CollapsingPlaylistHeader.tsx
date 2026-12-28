@@ -19,13 +19,20 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { scheduleOnRN } from 'react-native-worklets'
 
-import type { PlaylistDetail } from '@/features/playlist/local/hooks/usePlaylistDetail'
 import {
 	artworkSize,
 	PlaylistCover,
 	PlaylistTitle,
-} from '@/features/playlist/local/PlaylistTransition'
+} from '@/features/playlist/shared/PlaylistTransition'
 import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
+
+export interface PlaylistArtwork {
+	id: number | string
+	title: string
+	coverUrl?: string | ImageRef | null
+	detailCover?: ImageRef | null
+	placeholderSource?: boolean
+}
 
 const collapsedSize = 36
 export const appBarHeight = 64
@@ -107,8 +114,8 @@ export function CollapsingPlaylistHeader({
 	selecting,
 }: {
 	collapse: PlaylistCollapse
-	playlist: PlaylistDetail
-	coverRef: ImageRef | null
+	playlist: PlaylistArtwork
+	coverRef?: ImageRef | null
 	selecting: boolean
 }) {
 	const {
@@ -205,6 +212,8 @@ export function CollapsingPlaylistHeader({
 					id={playlist.id}
 					title={playlist.title}
 					cover={coverRef ?? playlist.coverUrl}
+					detailCover={playlist.detailCover}
+					placeholderSource={playlist.placeholderSource}
 				/>
 			</Animated.View>
 			<Animated.View
@@ -215,6 +224,7 @@ export function CollapsingPlaylistHeader({
 				>
 					<PlaylistTitle
 						variant='titleLarge'
+						libraryLineLimit={playlist.placeholderSource ? 1 : undefined}
 						id={playlist.id}
 						numberOfLines={showFullTitle ? undefined : 2}
 						motion={{ expanded, folded, width: foldedWidth }}

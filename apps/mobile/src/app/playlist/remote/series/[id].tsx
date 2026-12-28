@@ -1,18 +1,16 @@
 import { useImage } from 'expo-image'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { RefreshControl, StyleSheet, View } from 'react-native'
+import { RefreshControl } from 'react-native'
 import { Appbar, Button, useTheme } from 'react-native-paper'
 
-import PlaylistDetailLayout from '@/components/layout/PlaylistDetailLayout'
 import { PlaylistError } from '@/features/playlist/remote/components/PlaylistError'
-import { PlaylistHeader } from '@/features/playlist/remote/components/PlaylistHeader'
+import { RemotePlaylistScreen } from '@/features/playlist/remote/components/RemotePlaylistScreen'
 import { TrackList } from '@/features/playlist/remote/components/RemoteTrackList'
 import useCheckLinkedToPlaylist from '@/features/playlist/remote/hooks/useCheckLinkedToLocalPlaylist'
 import { usePlaylistMenu } from '@/features/playlist/remote/hooks/usePlaylistMenu'
 import { useRemotePlaylist } from '@/features/playlist/remote/hooks/useRemotePlaylist'
 import { useTrackSelection } from '@/features/playlist/remote/hooks/useTrackSelection'
-import { PlaylistPageSkeleton } from '@/features/playlist/skeletons/PlaylistSkeleton'
 import {
 	favoriteListQueryKeys,
 	useInfiniteSeriesArchives,
@@ -182,8 +180,16 @@ export default function SeriesPage() {
 		return null
 	}
 
+	const screen = {
+		resource: 'series-' + id,
+		listRef,
+		onTitlePress: handleDoubleTap,
+		backgroundColor,
+		ready: isListReady,
+	}
+
 	if (isMetadataPending || isArchivesPending || !isListReady) {
-		return <PlaylistPageSkeleton animate={isListReady} />
+		return <RemotePlaylistScreen {...screen} />
 	}
 
 	if (isMetadataError || (isArchivesError && !archivesData)) {
@@ -199,20 +205,11 @@ export default function SeriesPage() {
 	}
 
 	return (
-		<View style={[styles.container, { backgroundColor }]}>
-			<Appbar.Header
-				elevated
-				style={{ backgroundColor: 'transparent' }}
-			>
-				<Appbar.Content
-					title={
-						selectMode
-							? `已选择\u2009${selected.size}\u2009首`
-							: seriesMetadata.name
-					}
-					onPress={handleDoubleTap}
-				/>
-				{selectMode ? (
+		<RemotePlaylistScreen
+			{...screen}
+			selectedCount={selectMode ? selected.size : undefined}
+			actions={
+				selectMode ? (
 					<>
 						<Appbar.Action
 							testID='remote-playlist-select-all'
@@ -253,76 +250,61 @@ export default function SeriesPage() {
 							}}
 						/>
 					</>
-				) : (
-					<Appbar.BackAction onPress={() => router.back()} />
-				)}
-			</Appbar.Header>
-
-			<PlaylistDetailLayout
-				header={
-					<PlaylistHeader
-						cover={coverRef ?? undefined}
-						title={seriesMetadata.name}
-						subtitles={`${artistName}\u2009•\u2009${seriesMetadata.total}\u2009首歌曲`}
-						description={seriesMetadata.description}
-						onClickMainButton={handleSync}
-						mainButtonIcon={'sync'}
-						linkedPlaylistId={linkedPlaylistId}
-						id={id}
-						primaryButtonColor={primaryButtonColor}
-						primaryButtonTextColor={primaryButtonTextColor}
-						secondaryButtonContainerColor={secondaryButtonContainerColor}
-						secondaryButtonIconColor={secondaryButtonIconColor}
-					/>
-				}
-			>
-				{(listHeader) => (
-					<TrackList
-						listRef={listRef}
-						tracks={tracks}
-						playTrack={playTrack}
-						trackMenuItems={trackMenuItems}
-						selection={selection}
-						isFetchingNextPage={isFetchingNextPage}
-						hasNextPage={hasNextPage && !isFetchNextPageError}
-						{...(isFetchNextPageError
-							? {
-									ListFooterComponent: (
-										<Button
-											testID='remote-playlist-load-more-retry'
-											onPress={() => void fetchNextPage()}
-										>
-											重试加载更多
-										</Button>
-									),
-								}
-							: {})}
-						onEndReached={
-							hasNextPage &&
-							!refreshing &&
-							!isFetchingNextPage &&
-							!isFetchNextPageError
-								? () => void fetchNextPage()
-								: undefined
-						}
-						onEndReachedThreshold={0.5}
-						ListHeaderComponent={listHeader}
-						refreshControl={
-							<RefreshControl
-								refreshing={refreshing}
-								onRefresh={() => void handleRefresh()}
-								colors={[colors.primary]}
-							/>
-						}
-					/>
-				)}
-			</PlaylistDetailLayout>
-		</View>
+				) : null
+			}
+			header={{
+				cover: coverRef,
+				title: seriesMetadata.name,
+				subtitles: `${artistName}\u2009•\u2009${seriesMetadata.total}\u2009首歌曲`,
+				description: seriesMetadata.description,
+				onClickMainButton: handleSync,
+				mainButtonIcon: 'sync',
+				linkedPlaylistId,
+				primaryButtonColor,
+				primaryButtonTextColor,
+				secondaryButtonContainerColor,
+				secondaryButtonIconColor,
+			}}
+		>
+			{(listProps) => (
+				<TrackList
+					{...listProps}
+					tracks={tracks}
+					playTrack={playTrack}
+					trackMenuItems={trackMenuItems}
+					selection={selection}
+					isFetchingNextPage={isFetchingNextPage}
+					hasNextPage={hasNextPage && !isFetchNextPageError}
+					{...(isFetchNextPageError
+						? {
+								ListFooterComponent: (
+									<Button
+										testID='remote-playlist-load-more-retry'
+										onPress={() => void fetchNextPage()}
+									>
+										重试加载更多
+									</Button>
+								),
+							}
+						: {})}
+					onEndReached={
+						hasNextPage &&
+						!refreshing &&
+						!isFetchingNextPage &&
+						!isFetchNextPageError
+							? () => void fetchNextPage()
+							: undefined
+					}
+					onEndReachedThreshold={0.5}
+					refreshControl={
+						<RefreshControl
+							refreshing={refreshing}
+							onRefresh={() => void handleRefresh()}
+							colors={[colors.primary]}
+						/>
+					}
+				/>
+			)}
+		</RemotePlaylistScreen>
 	)
 }
-
-const styles = StyleSheet.create({
-	container: {
-		flex: 1,
-	},
-})

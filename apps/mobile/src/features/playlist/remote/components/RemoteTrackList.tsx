@@ -1,8 +1,8 @@
-import type {
-	LegendListProps,
-	LegendListRef,
-} from '@legendapp/list/react-native'
-import { LegendList } from '@legendapp/list/react-native'
+import type { LegendListRef } from '@legendapp/list/react-native'
+import {
+	AnimatedLegendList,
+	type AnimatedLegendListProps,
+} from '@legendapp/list/reanimated'
 import type { RefObject } from 'react'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { StyleSheet, View } from 'react-native'
@@ -21,7 +21,7 @@ import * as Haptics from '@/utils/haptics'
 import { TrackListItem, type TrackMenuItem } from './PlaylistItem'
 
 interface TrackListProps extends Omit<
-	LegendListProps<BilibiliTrack>,
+	AnimatedLegendListProps<BilibiliTrack>,
 	'data' | 'renderItem' | 'extraData'
 > {
 	/**
@@ -161,7 +161,7 @@ export function TrackList({
 
 	return (
 		<>
-			<LegendList
+			<AnimatedLegendList
 				ref={listRef}
 				data={tracks}
 				extraData={extraData}

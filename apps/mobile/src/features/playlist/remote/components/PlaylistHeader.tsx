@@ -47,22 +47,12 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 	cover,
 	title,
 	subtitles,
-	description,
-	onClickMainButton,
-	mainButtonIcon,
-	mainButtonText,
-	linkedPlaylistId,
 	id,
-	primaryButtonColor,
-	primaryButtonTextColor,
-	secondaryButtonIconColor,
 	...props
 }: PlaylistHeaderProps) {
-	const router = useRouter()
 	const { isCompact } = useResponsiveLayout()
 	const sidebar = usePlaylistSidebar()
-	const { resumeCard, onClickResume } = props
-	const showResumeCard = !!resumeCard && !!onClickResume
+
 	const coverSize = sidebar ? 220 : isCompact ? 88 : 120
 	const [showFullTitle, setShowFullTitle] = useState(false)
 
@@ -119,6 +109,29 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 				</View>
 			</View>
 
+			<PlaylistActions {...props} />
+		</View>
+	)
+})
+
+export function PlaylistActions({
+	description,
+	onClickMainButton,
+	mainButtonIcon,
+	mainButtonText,
+	linkedPlaylistId,
+	primaryButtonColor,
+	primaryButtonTextColor,
+	secondaryButtonIconColor,
+	...props
+}: Omit<PlaylistHeaderProps, 'id' | 'cover' | 'title' | 'subtitles'>) {
+	const router = useRouter()
+	const sidebar = usePlaylistSidebar()
+	const { resumeCard, onClickResume } = props
+	const showResumeCard = !!resumeCard && !!onClickResume
+
+	return (
+		<>
 			{/* 操作按钮 */}
 			<View
 				style={[
@@ -172,7 +185,6 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 					</Button>
 				)}
 			</View>
-
 			{resumeCard && onClickResume && (
 				<View
 					style={[
@@ -189,7 +201,6 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 					/>
 				</View>
 			)}
-
 			{!!description && (
 				<View style={sidebar ? styles.sidebarDescription : styles.description}>
 					<ExpandableText
@@ -200,11 +211,10 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 					/>
 				</View>
 			)}
-
 			{!sidebar && <Divider />}
-		</View>
+		</>
 	)
-})
+}
 
 const styles = StyleSheet.create({
 	container: {

@@ -6,6 +6,7 @@ import { Text, useTheme } from 'react-native-paper'
 import { DataFetchingError } from '@/features/library/shared/DataFetchingError'
 import TabDisable from '@/features/library/shared/TabDisabled'
 import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
+import { usePlaylistReturnTarget } from '@/features/library/shared/usePlaylistReturnTarget'
 import { CollectionListSkeleton } from '@/features/library/skeletons/LibraryTabSkeleton'
 import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { useInfiniteCollectionsList } from '@/hooks/queries/bilibili/favorite'
@@ -15,14 +16,22 @@ import type { BilibiliCollection } from '@/types/apis/bilibili'
 
 import CollectionListItem from './CollectionListItem'
 
-const renderCollectionItem = ({ item }: { item: BilibiliCollection }) => (
-	<CollectionListItem item={item} />
-)
-
 const CollectionListComponent = memo(() => {
 	const { colors } = useTheme()
 	const { columns } = useLibraryGrid()
 	const haveTrack = useHasCurrentTrack()
+	const { listRef, rememberPlaylist } = usePlaylistReturnTarget(haveTrack)
+
+	const renderCollectionItem = useCallback(
+		({ item }: { item: BilibiliCollection }) => (
+			<CollectionListItem
+				item={item}
+				onOpen={rememberPlaylist}
+			/>
+		),
+		[rememberPlaylist],
+	)
+
 	const [refreshing, setRefreshing] = useState(false)
 	const enable = useAppStore((state) => state.hasBilibiliCookie())
 
@@ -81,6 +90,7 @@ const CollectionListComponent = memo(() => {
 				</Text>
 			</View>
 			<LegendList
+				ref={listRef}
 				numColumns={columns}
 				data={collections.pages.flatMap((page) => page.list)}
 				renderItem={renderCollectionItem}

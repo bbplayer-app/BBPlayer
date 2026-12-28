@@ -1,18 +1,16 @@
 import { useImage } from 'expo-image'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { RefreshControl, StyleSheet, View } from 'react-native'
+import { RefreshControl } from 'react-native'
 import { Appbar, useTheme } from 'react-native-paper'
 
-import PlaylistDetailLayout from '@/components/layout/PlaylistDetailLayout'
 import { PlaylistError } from '@/features/playlist/remote/components/PlaylistError'
-import { PlaylistHeader } from '@/features/playlist/remote/components/PlaylistHeader'
+import { RemotePlaylistScreen } from '@/features/playlist/remote/components/RemotePlaylistScreen'
 import { TrackList } from '@/features/playlist/remote/components/RemoteTrackList'
 import useCheckLinkedToPlaylist from '@/features/playlist/remote/hooks/useCheckLinkedToLocalPlaylist'
 import { usePlaylistMenu } from '@/features/playlist/remote/hooks/usePlaylistMenu'
 import { useRemotePlaylist } from '@/features/playlist/remote/hooks/useRemotePlaylist'
 import { useTrackSelection } from '@/features/playlist/remote/hooks/useTrackSelection'
-import { PlaylistPageSkeleton } from '@/features/playlist/skeletons/PlaylistSkeleton'
 import { useInfiniteFavoriteList } from '@/hooks/queries/bilibili/favorite'
 import { useScreenTransitionReady } from '@/hooks/router/useScreenTransitionReady'
 import useAppStore from '@/hooks/stores/useAppStore'
@@ -157,8 +155,16 @@ export default function FavoritePage() {
 		return null
 	}
 
+	const screen = {
+		resource: 'favorite-' + id,
+		listRef,
+		onTitlePress: handleDoubleTap,
+		backgroundColor,
+		ready: isListReady,
+	}
+
 	if (isFavoriteDataPending || !isListReady) {
-		return <PlaylistPageSkeleton animate={isListReady} />
+		return <RemotePlaylistScreen {...screen} />
 	}
 
 	if (isFavoriteDataError) {
@@ -180,20 +186,11 @@ export default function FavoritePage() {
 	}
 
 	return (
-		<View style={[styles.container, { backgroundColor }]}>
-			<Appbar.Header
-				elevated
-				style={{ backgroundColor: 'transparent' }}
-			>
-				<Appbar.Content
-					title={
-						selectMode
-							? `已选择\u2009${selected.size}\u2009首`
-							: favoriteData.pages[0].info.title
-					}
-					onPress={handleDoubleTap}
-				/>
-				{selectMode ? (
+		<RemotePlaylistScreen
+			{...screen}
+			selectedCount={selectMode ? selected.size : undefined}
+			actions={
+				selectMode ? (
 					<>
 						<Appbar.Action
 							testID='remote-playlist-batch-add'
@@ -218,60 +215,45 @@ export default function FavoritePage() {
 							}}
 						/>
 					</>
-				) : (
-					<Appbar.BackAction onPress={() => router.back()} />
-				)}
-			</Appbar.Header>
-
-			<PlaylistDetailLayout
-				header={
-					<PlaylistHeader
-						cover={coverRef ?? undefined}
-						title={favoriteData.pages[0].info.title}
-						subtitles={`${favoriteData.pages[0].info.upper.name}\u2009•\u2009${favoriteData.pages[0].info.media_count}\u2009首歌曲`}
-						description={favoriteData.pages[0].info.intro}
-						onClickMainButton={handleSync}
-						mainButtonIcon={'sync'}
-						linkedPlaylistId={linkedPlaylistId}
-						id={id}
-						primaryButtonColor={primaryButtonColor}
-						primaryButtonTextColor={primaryButtonTextColor}
-						secondaryButtonContainerColor={secondaryButtonContainerColor}
-						secondaryButtonIconColor={secondaryButtonIconColor}
-					/>
-				}
-			>
-				{(listHeader) => (
-					<TrackList
-						listRef={listRef}
-						tracks={tracks}
-						playTrack={playTrack}
-						trackMenuItems={trackMenuItems}
-						selection={selection}
-						ListHeaderComponent={listHeader}
-						refreshControl={
-							<RefreshControl
-								refreshing={refreshing}
-								onRefresh={async () => {
-									setRefreshing(true)
-									await refetch()
-									setRefreshing(false)
-								}}
-								colors={[colors.primary]}
-								progressViewOffset={50}
-							/>
-						}
-						onEndReached={hasNextPage ? () => fetchNextPage() : undefined}
-						isFetchingNextPage={isFetchingNextPage}
-					/>
-				)}
-			</PlaylistDetailLayout>
-		</View>
+				) : null
+			}
+			header={{
+				cover: coverRef,
+				title: favoriteData.pages[0].info.title,
+				subtitles: `${favoriteData.pages[0].info.upper.name}\u2009•\u2009${favoriteData.pages[0].info.media_count}\u2009首歌曲`,
+				description: favoriteData.pages[0].info.intro,
+				onClickMainButton: handleSync,
+				mainButtonIcon: 'sync',
+				linkedPlaylistId,
+				primaryButtonColor,
+				primaryButtonTextColor,
+				secondaryButtonContainerColor,
+				secondaryButtonIconColor,
+			}}
+		>
+			{(listProps) => (
+				<TrackList
+					{...listProps}
+					tracks={tracks}
+					playTrack={playTrack}
+					trackMenuItems={trackMenuItems}
+					selection={selection}
+					refreshControl={
+						<RefreshControl
+							refreshing={refreshing}
+							onRefresh={async () => {
+								setRefreshing(true)
+								await refetch()
+								setRefreshing(false)
+							}}
+							colors={[colors.primary]}
+							progressViewOffset={50}
+						/>
+					}
+					onEndReached={hasNextPage ? () => fetchNextPage() : undefined}
+					isFetchingNextPage={isFetchingNextPage}
+				/>
+			)}
+		</RemotePlaylistScreen>
 	)
 }
-
-const styles = StyleSheet.create({
-	container: {
-		flex: 1,
-	},
-})

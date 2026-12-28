@@ -8,7 +8,7 @@ import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
 import {
 	PlaylistCover,
 	PlaylistTitle,
-} from '@/features/playlist/local/PlaylistTransition'
+} from '@/features/playlist/shared/PlaylistTransition'
 import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
 import type { Playlist } from '@/types/core/media'
 
@@ -40,7 +40,7 @@ const LocalPlaylistItem = memo(
 						},
 					]}
 					onPress={() => {
-						if (!item.isToView) onOpen(item.id)
+						onOpen(item.id)
 
 						router.navigate({
 							pathname: item.isToView
@@ -48,7 +48,7 @@ const LocalPlaylistItem = memo(
 								: '/playlist/local/[id]',
 							params: {
 								id: String(item.id),
-								fromLibrary: item.isToView ? undefined : '1',
+								fromLibrary: '1',
 							},
 						})
 					}}
@@ -66,7 +66,7 @@ const LocalPlaylistItem = memo(
 							]}
 						>
 							<PlaylistCover
-								id={item.id}
+								id={item.isToView ? 'toview' : item.id}
 								cover={item.coverUrl}
 								title={item.title}
 								size={isGrid ? coverSize : LIST_ITEM_COVER_SIZE}
@@ -78,7 +78,7 @@ const LocalPlaylistItem = memo(
 								]}
 							>
 								<PlaylistTitle
-									id={item.id}
+									id={item.isToView ? 'toview' : item.id}
 									variant='titleMedium'
 								>
 									{item.title}

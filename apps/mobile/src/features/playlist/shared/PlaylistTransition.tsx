@@ -1,7 +1,9 @@
+import type { ImageRef } from 'expo-image'
 import type { ComponentProps } from 'react'
 import { Text, View } from 'react-native'
 import { useTheme } from 'react-native-paper'
 import Animated, {
+	FadeIn,
 	SharedTransition,
 	SharedTransitionType,
 } from 'react-native-reanimated'
@@ -17,7 +19,10 @@ import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
 
 type ViewMotion = ComponentProps<typeof Animated.View>['style']
 
-type CoverProps = ComponentProps<typeof CoverWithPlaceHolder>
+type CoverProps = ComponentProps<typeof CoverWithPlaceHolder> & {
+	detailCover?: ImageRef | null
+	placeholderSource?: boolean
+}
 
 const duration = 320
 
@@ -30,6 +35,9 @@ const coverTransition = SharedTransition.duration(duration)
 		const shift = ((values.targetWidth - values.currentWidth) / 2) * progress
 
 		return {
+			opacity:
+				values.currentOpacity +
+				(values.targetOpacity - values.currentOpacity) * progress,
 			width: values.currentWidth,
 			height: values.currentHeight,
 			originX:
@@ -74,9 +82,10 @@ type TitleProps = {
 		folded: ViewMotion
 		width: number | undefined
 	}
-	id: number
+	id: number | string
 	children: string
 	variant: 'titleMedium' | 'titleLarge'
+	libraryLineLimit?: number
 	numberOfLines?: number
 }
 
@@ -84,6 +93,7 @@ export function PlaylistTitle({
 	motion,
 	id,
 	variant,
+	libraryLineLimit,
 	children,
 	numberOfLines,
 }: TitleProps) {
@@ -95,7 +105,8 @@ export function PlaylistTitle({
 	// 音乐库两侧边距、行内边距、封面、间距和箭头。
 	const rowWidth = width - 32 - 16 - LIST_ITEM_COVER_SIZE - 12 - 24
 	const libraryWidth = isGrid ? coverSize : detail ? rowWidth : undefined
-	const libraryLines = isGrid ? 2 : undefined
+
+	const libraryLines = isGrid ? 2 : libraryLineLimit
 
 	const detailWidth = isTwoPane
 		? playlistPaneWidth(width) - 48
@@ -114,7 +125,7 @@ export function PlaylistTitle({
 			]}
 		>
 			<Animated.View
-				sharedTransitionTag={`local-title-small-${id}`}
+				sharedTransitionTag={`playlist-title-small-${id}`}
 				sharedTransitionStyle={titleFade}
 				aria-hidden={detail}
 				pointerEvents='none'
@@ -135,7 +146,7 @@ export function PlaylistTitle({
 				</Text>
 			</Animated.View>
 			<Animated.View
-				sharedTransitionTag={`local-title-large-${id}`}
+				sharedTransitionTag={`playlist-title-large-${id}`}
 				sharedTransitionStyle={titleFade}
 				aria-hidden={!detail}
 				pointerEvents='none'
@@ -159,12 +170,29 @@ export function PlaylistTitle({
 	)
 }
 
+const revealCover = FadeIn.duration(180)
+
 export function PlaylistCover({
 	size,
+	detailCover,
+	placeholderSource,
 	motion,
 	...props
 }: CoverProps & { motion?: { frame: ViewMotion; image: ViewMotion } }) {
-	// 固定子视图的布局尺寸，封面和渐变占位符一起缩放。
+	const frameStyle = [
+		{
+			width: size,
+			height: size,
+			alignItems: 'center' as const,
+			justifyContent: 'center' as const,
+		},
+		motion?.frame,
+	]
+
+	const imageStyle = motion?.image ?? {
+		transform: [{ scale: size / artworkSize }],
+	}
+
 	return (
 		<View
 			style={{
@@ -175,23 +203,11 @@ export function PlaylistCover({
 			}}
 		>
 			<Animated.View
-				sharedTransitionTag={`local-cover-${props.id}`}
+				sharedTransitionTag={`playlist-cover-${props.id}`}
 				sharedTransitionStyle={coverTransition}
-				style={[
-					{
-						width: size,
-						height: size,
-						alignItems: 'center',
-						justifyContent: 'center',
-					},
-					motion?.frame,
-				]}
+				style={frameStyle}
 			>
-				<Animated.View
-					style={
-						motion?.image ?? { transform: [{ scale: size / artworkSize }] }
-					}
-				>
+				<Animated.View style={imageStyle}>
 					<CoverWithPlaceHolder
 						cachePolicy='memory-disk'
 						{...props}
@@ -199,6 +215,30 @@ export function PlaylistCover({
 					/>
 				</Animated.View>
 			</Animated.View>
+			{/* 收藏夹列表只有首字。让详情图片单独参与返回过渡，缩小过程中露出下方的首字。 */}
+			{placeholderSource && (
+				<Animated.View
+					sharedTransitionTag={`playlist-photo-${props.id}`}
+					sharedTransitionStyle={coverTransition}
+					style={[
+						frameStyle,
+						{ position: 'absolute', opacity: detailCover ? 1 : 0 },
+					]}
+				>
+					{detailCover && (
+						<Animated.View
+							style={imageStyle}
+							entering={revealCover}
+						>
+							<CoverWithPlaceHolder
+								{...props}
+								cover={detailCover}
+								size={artworkSize}
+							/>
+						</Animated.View>
+					)}
+				</Animated.View>
+			)}
 		</View>
 	)
 }

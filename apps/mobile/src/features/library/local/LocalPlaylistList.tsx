@@ -1,24 +1,14 @@
 import { Icon } from '@expo/ui'
-import { LegendList, type LegendListRef } from '@legendapp/list/react-native'
-import { useNavigation } from 'expo-router'
-import type { NativeStackNavigationProp } from 'expo-router/native-stack'
-import type { ParamListBase } from 'expo-router/react-navigation'
-import {
-	memo,
-	useCallback,
-	useEffect,
-	useRef,
-	useDeferredValue,
-	useMemo,
-	useState,
-} from 'react'
-import { Platform, RefreshControl, StyleSheet, View } from 'react-native'
+import { LegendList } from '@legendapp/list/react-native'
+import { memo, useCallback, useDeferredValue, useMemo, useState } from 'react'
+import { RefreshControl, StyleSheet, View } from 'react-native'
 import { Searchbar, Text, useTheme } from 'react-native-paper'
 
 import { MenuView } from '@/components/common/FunctionalMenu'
 import IconButton from '@/components/common/IconButton'
 import { DataFetchingError } from '@/features/library/shared/DataFetchingError'
 import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
+import { usePlaylistReturnTarget } from '@/features/library/shared/usePlaylistReturnTarget'
 import { LocalPlaylistListSkeleton } from '@/features/library/skeletons/LibraryTabSkeleton'
 import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import {
@@ -29,10 +19,6 @@ import useAppStore from '@/hooks/stores/useAppStore'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import { useMenuActions } from '@/hooks/ui/useMenuActions'
 import { selectBatchSyncTargets } from '@/lib/facades/syncBilibiliPlaylist/batch'
-import {
-	NOW_PLAYING_BAR_HEIGHT,
-	NOW_PLAYING_BAR_MARGIN,
-} from '@/theme/dimensions'
 import type { Playlist } from '@/types/core/media'
 import toast from '@/utils/toast'
 
@@ -73,14 +59,7 @@ const LocalPlaylistListComponent = memo(() => {
 	const openModal = useModalStore((state) => state.open)
 	const hasBilibiliCookie = useAppStore((state) => state.hasBilibiliCookie)
 
-	const listRef = useRef<LegendListRef>(null)
-	const openedPlaylist = useRef<number | null>(null)
-	const stack = useNavigation<NativeStackNavigationProp<ParamListBase>>('/')
-	const barStyle = useAppStore((state) => state.settings.nowPlayingBarStyle)
-
-	const rememberPlaylist = useCallback((id: number) => {
-		openedPlaylist.current = id
-	}, [])
+	const { listRef, rememberPlaylist } = usePlaylistReturnTarget(haveTrack)
 
 	const renderPlaylistItem = useCallback(
 		({ item }: { item: Playlist & { isToView?: boolean } }) => (
@@ -91,37 +70,6 @@ const LocalPlaylistListComponent = memo(() => {
 		),
 		[rememberPlaylist],
 	)
-
-	// 共享元素在根图层上移动。离开音乐库后，仅将被播放条挡住的行移到可见区域。
-	useEffect(() => {
-		return stack.addListener('transitionEnd', ({ data }) => {
-			if (!data.closing) return
-
-			const id = openedPlaylist.current
-
-			openedPlaylist.current = null
-
-			const list = listRef.current
-
-			if (!haveTrack || !list || id === null) return
-
-			const state = list.getState()
-			const index = state.indexByKey(String(id))
-
-			if (index === undefined) return
-
-			const rowBottom = state.positionAtIndex(index) + state.sizeAtIndex(index)
-			const docked = barStyle === 'bottom' && Platform.OS !== 'ios'
-
-			const clearance =
-				NOW_PLAYING_BAR_HEIGHT[barStyle] + (docked ? 0 : NOW_PLAYING_BAR_MARGIN)
-
-			const offset = rowBottom - state.scrollLength + clearance
-
-			if (offset > state.scroll)
-				void list.scrollToOffset({ offset, animated: false })
-		})
-	}, [stack, haveTrack, barStyle])
 
 	const {
 		data: playlists,

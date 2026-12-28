@@ -1,21 +1,17 @@
 import { Icon } from '@expo/ui'
-import { useImage } from 'expo-image'
-import { useRouter } from 'expo-router'
 import { useCallback, useMemo, useState } from 'react'
-import { RefreshControl, StyleSheet, View } from 'react-native'
+import { RefreshControl } from 'react-native'
 import { Appbar, useTheme } from 'react-native-paper'
 
 import { MenuView } from '@/components/common/FunctionalMenu'
-import PlaylistDetailLayout from '@/components/layout/PlaylistDetailLayout'
 import { alert } from '@/components/modals/AlertModal'
 import { PlaylistError } from '@/features/playlist/remote/components/PlaylistError'
-import { PlaylistHeader } from '@/features/playlist/remote/components/PlaylistHeader'
+import { RemotePlaylistScreen } from '@/features/playlist/remote/components/RemotePlaylistScreen'
 import { TrackList } from '@/features/playlist/remote/components/RemoteTrackList'
 import { usePlaylistMenu } from '@/features/playlist/remote/hooks/usePlaylistMenu'
 import { useRemotePlaylist } from '@/features/playlist/remote/hooks/useRemotePlaylist'
 import { useTrackSelection } from '@/features/playlist/remote/hooks/useTrackSelection'
 import renderToViewItem from '@/features/playlist/remote/toview/components/Item'
-import { PlaylistPageSkeleton } from '@/features/playlist/skeletons/PlaylistSkeleton'
 import {
 	useClearToViewVideoList,
 	useDeleteToViewVideo,
@@ -73,14 +69,10 @@ const mapApiItemToTrack = (
 
 export default function ToViewPage() {
 	const isListReady = useScreenTransitionReady()
-	const router = useRouter()
+
 	const [refreshing, setRefreshing] = useState(false)
 	const theme = useTheme()
 	const { colors } = theme
-
-	const coverRef = useImage('', {
-		onError: () => void 0,
-	})
 
 	const {
 		backgroundColor,
@@ -88,7 +80,7 @@ export default function ToViewPage() {
 		primaryButtonTextColor,
 		secondaryButtonContainerColor,
 		secondaryButtonIconColor,
-	} = usePlaylistBackgroundColor(coverRef, theme.dark, colors.background)
+	} = usePlaylistBackgroundColor(null, theme.dark, colors.background)
 
 	const { selected, selectMode, toggle, enterSelectMode, setSelected } =
 		useTrackSelection()
@@ -207,8 +199,16 @@ export default function ToViewPage() {
 		},
 	])
 
+	const screen = {
+		resource: 'toview',
+		listRef,
+		onTitlePress: handleDoubleTap,
+		backgroundColor,
+		ready: isListReady,
+	}
+
 	if (isToViewDataPending || !isListReady) {
-		return <PlaylistPageSkeleton animate={isListReady} />
+		return <RemotePlaylistScreen {...screen} />
 	}
 
 	if (isToViewDataError) {
@@ -216,119 +216,101 @@ export default function ToViewPage() {
 	}
 
 	return (
-		<View style={[styles.container, { backgroundColor }]}>
-			<Appbar.Header
-				elevated
-				style={{ backgroundColor: 'transparent' }}
-			>
-				<Appbar.Content
-					title={
-						selectMode ? `已选择\u2009${selected.size}\u2009首` : '稍后再看'
-					}
-					onPress={handleDoubleTap}
-				/>
-				{selectMode ? (
-					<>
-						<Appbar.Action
-							testID='remote-playlist-select-all'
-							icon='select-all'
-							onPress={() => setSelected(new Set(tracksData.map((t) => t.id)))}
-						/>
-						<Appbar.Action
-							testID='remote-playlist-invert-selection'
-							icon='select-compare'
-							onPress={() =>
-								setSelected(
-									new Set(
-										tracksData
-											.filter((t) => !selected.has(t.id))
-											.map((t) => t.id),
-									),
-								)
-							}
-						/>
-						<Appbar.Action
-							testID='remote-playlist-batch-add'
-							icon='playlist-plus'
-							onPress={() => {
-								const trackMap = new Map(tracksData.map((t) => [t.id, t]))
-								const payloads = []
-
-								for (const id of selected) {
-									const track = trackMap.get(id)
-
-									if (track) {
-										payloads.push({
-											track: track as Track,
-											artist: track.artist!,
-										})
-									}
+		<RemotePlaylistScreen
+			{...screen}
+			selectedCount={selectMode ? selected.size : undefined}
+			actions={
+				<>
+					{selectMode ? (
+						<>
+							<Appbar.Action
+								testID='remote-playlist-select-all'
+								icon='select-all'
+								onPress={() =>
+									setSelected(new Set(tracksData.map((t) => t.id)))
 								}
-
-								openModal('BatchAddTracksToLocalPlaylist', {
-									payloads,
-								})
-							}}
-						/>
-					</>
-				) : (
-					<Appbar.BackAction onPress={() => router.back()} />
-				)}
-				<MenuView {...menuActions}>
-					<Appbar.Action icon='dots-vertical' />
-				</MenuView>
-			</Appbar.Header>
-
-			<PlaylistDetailLayout
-				header={
-					<PlaylistHeader
-						cover={coverRef ?? undefined}
-						title={'稍后再看'}
-						subtitles={`有\u2009${tracksData.length}\u2009首待播放的歌曲`}
-						description={undefined}
-						onClickMainButton={handlePlayAll}
-						mainButtonIcon={'play'}
-						linkedPlaylistId={undefined}
-						mainButtonText='播放全部'
-						id={'稍后再看'}
-						primaryButtonColor={primaryButtonColor}
-						primaryButtonTextColor={primaryButtonTextColor}
-						secondaryButtonContainerColor={secondaryButtonContainerColor}
-						secondaryButtonIconColor={secondaryButtonIconColor}
-					/>
-				}
-			>
-				{(listHeader) => (
-					<TrackList
-						listRef={listRef}
-						tracks={tracksData}
-						playTrack={handlePlay}
-						trackMenuItems={trackMenuItems}
-						selection={selection}
-						ListHeaderComponent={listHeader}
-						refreshControl={
-							<RefreshControl
-								refreshing={refreshing}
-								onRefresh={async () => {
-									setRefreshing(true)
-									await refetch()
-									setRefreshing(false)
-								}}
-								colors={[colors.primary]}
-								progressViewOffset={50}
 							/>
-						}
-						// oxlint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-explicit-any -- renderToViewItem 需要一个特化属性 progress，就用 any hack 一下
-						renderCustomItem={renderToViewItem as any}
-					/>
-				)}
-			</PlaylistDetailLayout>
-		</View>
+							<Appbar.Action
+								testID='remote-playlist-invert-selection'
+								icon='select-compare'
+								onPress={() =>
+									setSelected(
+										new Set(
+											tracksData
+												.filter((t) => !selected.has(t.id))
+												.map((t) => t.id),
+										),
+									)
+								}
+							/>
+							<Appbar.Action
+								testID='remote-playlist-batch-add'
+								icon='playlist-plus'
+								onPress={() => {
+									const trackMap = new Map(tracksData.map((t) => [t.id, t]))
+									const payloads = []
+
+									for (const id of selected) {
+										const track = trackMap.get(id)
+
+										if (track) {
+											payloads.push({
+												track: track as Track,
+												artist: track.artist!,
+											})
+										}
+									}
+
+									openModal('BatchAddTracksToLocalPlaylist', {
+										payloads,
+									})
+								}}
+							/>
+						</>
+					) : null}
+					<MenuView {...menuActions}>
+						<Appbar.Action icon='dots-vertical' />
+					</MenuView>
+				</>
+			}
+			header={{
+				cover: null,
+				title: '稍后再看',
+				subtitles: `有\u2009${tracksData.length}\u2009首待播放的歌曲`,
+				description: undefined,
+				onClickMainButton: handlePlayAll,
+				mainButtonIcon: 'play',
+				linkedPlaylistId: undefined,
+				mainButtonText: '播放全部',
+				primaryButtonColor,
+				primaryButtonTextColor,
+				secondaryButtonContainerColor,
+				secondaryButtonIconColor,
+			}}
+		>
+			{(listProps) => (
+				<TrackList
+					{...listProps}
+					tracks={tracksData}
+					playTrack={handlePlay}
+					trackMenuItems={trackMenuItems}
+					selection={selection}
+					refreshControl={
+						<RefreshControl
+							refreshing={refreshing}
+							onRefresh={async () => {
+								setRefreshing(true)
+								await refetch()
+								setRefreshing(false)
+							}}
+							colors={[colors.primary]}
+							progressViewOffset={50}
+						/>
+					}
+					// oxlint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-explicit-any -- renderToViewItem 需要一个特化属性 progress，就用 any hack 一下
+					renderCustomItem={renderToViewItem as any}
+				/>
+			)}
+		</RemotePlaylistScreen>
 	)
 }
-
-const styles = StyleSheet.create({
-	container: {
-		flex: 1,
-	},
-})

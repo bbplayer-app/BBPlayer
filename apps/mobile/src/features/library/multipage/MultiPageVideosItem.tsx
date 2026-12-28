@@ -4,16 +4,27 @@ import { StyleSheet, View } from 'react-native'
 import { Touchable } from 'react-native-gesture-handler'
 import { Divider, Icon, Text, useTheme } from 'react-native-paper'
 
-import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
+import { savePlaylistPreview } from '@/features/playlist/remote/preview'
+import {
+	PlaylistTitle,
+	PlaylistCover,
+} from '@/features/playlist/shared/PlaylistTransition'
 import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
 import type { BilibiliFavoriteListContent } from '@/types/apis/bilibili'
 import { formatDurationToHHMMSS } from '@/utils/time'
 
 const MultiPageVideosItem = memo(
-	({ item }: { item: BilibiliFavoriteListContent }) => {
+	({
+		item,
+		onOpen,
+	}: {
+		onOpen: (id: string | number) => void
+		item: BilibiliFavoriteListContent
+	}) => {
 		const { isGrid, coverSize } = useLibraryGrid()
 		const router = useRouter()
+		const transitionId = `multipage-${item.bvid}`
 		const { colors } = useTheme()
 
 		return (
@@ -23,9 +34,11 @@ const MultiPageVideosItem = memo(
 						testID='multipage-item'
 						androidRipple={{}}
 						onPress={() => {
+							onOpen(item.bvid)
+							savePlaylistPreview(transitionId, item)
 							router.navigate({
 								pathname: '/playlist/remote/multipage/[bvid]',
-								params: { bvid: item.bvid },
+								params: { fromLibrary: 'multipage', bvid: item.bvid },
 							})
 						}}
 						style={[
@@ -48,8 +61,8 @@ const MultiPageVideosItem = memo(
 								},
 							]}
 						>
-							<CoverWithPlaceHolder
-								id={item.bvid}
+							<PlaylistCover
+								id={transitionId}
 								cover={item.cover}
 								title={item.title}
 								size={isGrid ? coverSize : LIST_ITEM_COVER_SIZE}
@@ -60,13 +73,12 @@ const MultiPageVideosItem = memo(
 									isGrid && { marginLeft: 0, width: '100%' },
 								]}
 							>
-								<Text
+								<PlaylistTitle
+									id={transitionId}
 									variant='titleMedium'
-									numberOfLines={isGrid ? 2 : undefined}
-									style={styles.title}
 								>
 									{item.title}
-								</Text>
+								</PlaylistTitle>
 								<Text variant='bodySmall'>
 									{item.upper.name}
 									{'\u2009'}•{''}
@@ -101,9 +113,6 @@ const styles = StyleSheet.create({
 	textContainer: {
 		marginLeft: 12,
 		flex: 1,
-	},
-	title: {
-		paddingRight: 8,
 	},
 })
 
