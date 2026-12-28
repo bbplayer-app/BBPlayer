@@ -4,14 +4,14 @@ import { useValue } from '@legendapp/state/react'
 import type { TrueSheet } from '@lodev09/react-native-true-sheet'
 import { and, eq } from 'drizzle-orm'
 import { useImage } from 'expo-image'
-import { useLocalSearchParams, useRouter } from 'expo-router'
+import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { Pressable, StyleSheet, View } from 'react-native'
 import { Appbar, MD3Theme, Text, useTheme } from 'react-native-paper'
 import { Searchbar as SearchBar } from 'react-native-paper'
 import Animated, {
+	SharedTransitionBoundary,
 	useAnimatedStyle,
-	useSharedValue,
 	withTiming,
 } from 'react-native-reanimated'
 
@@ -19,6 +19,12 @@ import ActivityIndicator from '@/components/common/ActivityIndicator'
 import { MenuView } from '@/components/common/FunctionalMenu'
 import PlaylistDetailLayout from '@/components/layout/PlaylistDetailLayout'
 import { alert } from '@/components/modals/AlertModal'
+import {
+	appBarHeight,
+	CollapsingPlaylistHeader,
+	usePlaylistCollapse,
+	type PlaylistCollapse,
+} from '@/features/playlist/local/components/CollapsingPlaylistHeader'
 import { PlaylistHeader } from '@/features/playlist/local/components/LocalPlaylistHeader'
 import { TrackListItem } from '@/features/playlist/local/components/LocalPlaylistItem'
 import { LocalTrackList } from '@/features/playlist/local/components/LocalTrackList'
@@ -30,12 +36,12 @@ import { SharedPlaylistMembersSheet } from '@/features/playlist/local/components
 import { SyncFailuresSheet } from '@/features/playlist/local/components/SyncFailuresSheet'
 import { useLocalPlaylistMenu } from '@/features/playlist/local/hooks/useLocalPlaylistMenu'
 import { useLocalPlaylistPlayer } from '@/features/playlist/local/hooks/useLocalPlaylistPlayer'
+import { usePlaylistData } from '@/features/playlist/local/hooks/usePlaylistData'
 import {
-	usePlaylistData,
-	type PlaylistContentsData,
-} from '@/features/playlist/local/hooks/usePlaylistData'
+	type PlaylistDetail,
+	usePlaylistDetail,
+} from '@/features/playlist/local/hooks/usePlaylistDetail'
 import { usePlaylistReorder } from '@/features/playlist/local/hooks/usePlaylistReorder'
-import { usePlaylistSort } from '@/features/playlist/local/hooks/usePlaylistSort'
 import {
 	DEFAULT_PLAYLIST_SORT,
 	getPlaylistSortId,
@@ -48,7 +54,10 @@ import {
 	type PlaylistStore,
 } from '@/features/playlist/local/stores/playlistStore'
 import { useMultiPageResume } from '@/features/playlist/resume/useMultiPageResume'
-import { PlaylistPageSkeleton } from '@/features/playlist/skeletons/PlaylistSkeleton'
+import {
+	PlaylistPageSkeleton,
+	TrackListItemSkeletonGroup,
+} from '@/features/playlist/skeletons/PlaylistSkeleton'
 import {
 	useBatchDeleteTracksFromLocalPlaylist,
 	useDeletePlaylist,
@@ -57,18 +66,14 @@ import {
 	usePlaylistSync,
 	useReorderLocalPlaylistTrack,
 } from '@/hooks/mutations/db/playlist'
-import {
-	usePlaylistContentsInfinite,
-	usePlaylistMetadata,
-} from '@/hooks/queries/db/playlist'
 import { useSharedPlaylistMembers } from '@/hooks/queries/sharedPlaylistMembers'
 import usePreventRemove from '@/hooks/router/usePreventRemove'
-import { useScreenTransitionReady } from '@/hooks/router/useScreenTransitionReady'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import { useDoubleTapScrollToTop } from '@/hooks/ui/useDoubleTapScrollToTop'
 import { type MenuBuilder, useMenuActions } from '@/hooks/ui/useMenuActions'
 import { usePlaylistBackgroundColor } from '@/hooks/ui/usePlaylistBackgroundColor'
+import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
 import db from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
 import { useLiveQuery } from '@/lib/db/useLiveQuery'
@@ -135,10 +140,16 @@ const PREFERRED_ICON = Icon.select({
 
 const viewabilityConfig = { itemVisiblePercentThreshold: 50 }
 
-function PlaylistSearchBar({ store }: { store: PlaylistStore }) {
+function PlaylistSearchBar({
+	store,
+	height,
+}: {
+	store: PlaylistStore
+	height: PlaylistCollapse['searchHeight']
+}) {
 	const searching = useValue(store.state$.searching)
 	const query = useValue(store.state$.query)
-	const height = useSharedValue(0)
+
 	useEffect(() => {
 		height.set(withTiming(searching ? 72 : 0, { duration: 180 }))
 	}, [height, searching])
@@ -157,12 +168,8 @@ function PlaylistSearchBar({ store }: { store: PlaylistStore }) {
 
 const SCOPE = 'UI.Playlist.Local'
 
-type PlaylistMetadata = NonNullable<
-	ReturnType<typeof usePlaylistMetadata>['data']
->
-
 const deletePlaylistDialogPrompt = (
-	playlistMetadata: ReturnType<typeof usePlaylistMetadata>['data'],
+	playlistMetadata: Pick<PlaylistDetail, 'shareId' | 'shareRole'>,
 	colors: MD3Theme['colors'],
 ) => {
 	if (!playlistMetadata || playlistMetadata.shareId === null)
@@ -202,63 +209,55 @@ const deletePlaylistDialogPrompt = (
 }
 
 export default function LocalPlaylistPage() {
-	const isListReady = useScreenTransitionReady()
-	const { id } = useLocalSearchParams<{ id: string }>()
+	const focused = useIsFocused()
+
+	return (
+		<SharedTransitionBoundary isActive={focused}>
+			<LocalPlaylistPageScreen />
+		</SharedTransitionBoundary>
+	)
+}
+
+function LocalPlaylistPageScreen() {
+	const { id, fromLibrary } = useLocalSearchParams<{
+		id: string
+		fromLibrary?: string
+	}>()
+
 	const router = useRouter()
-	const [sort, setSort] = usePlaylistSort(Number(id))
 
 	const {
-		data: playlistData,
-		isPending: isPlaylistDataPending,
-		isError: isPlaylistDataError,
-		fetchNextPage: fetchNextPagePlaylistData,
-		hasNextPage: hasNextPagePlaylistData,
-		isFetchingNextPage: isFetchingNextPagePlaylistData,
-	} = usePlaylistContentsInfinite(Number(id), 30, 15, sort)
-
-	const {
-		data: playlistMetadata,
-		isPending: isPlaylistMetadataPending,
-		isError: isPlaylistMetadataError,
-	} = usePlaylistMetadata(Number(id))
-
-	// 歌单可能在打开后被删除（本地删除或远端删除），此时查询会返回 null。
-	// 自动退出该页面，避免停留在无效页面，也不要把这种情况当作错误上报
-	const isPlaylistNotFound =
-		!isPlaylistMetadataPending &&
-		!isPlaylistMetadataError &&
-		playlistMetadata === null
+		playlist,
+		contents,
+		sort,
+		setSort,
+		transitionReady,
+		isError,
+		isMissing,
+	} = usePlaylistDetail(Number(id), fromLibrary === '1')
 
 	useEffect(() => {
-		if (!isPlaylistNotFound) return
+		if (!isMissing) return
 		toast.error('播放列表不存在或已被删除')
 
 		if (router.canGoBack()) router.back()
 		else router.replace('/(tabs)')
-	}, [isPlaylistNotFound, router])
+	}, [isMissing, router])
 
 	if (typeof id !== 'string') return null
 
-	if (isPlaylistDataPending || isPlaylistMetadataPending || !isListReady)
-		return <PlaylistPageSkeleton animate={isListReady} />
+	if (isError) return <PlaylistError text='加载播放列表内容失败' />
 
-	if (isPlaylistDataError || isPlaylistMetadataError)
-		return <PlaylistError text='加载播放列表内容失败' />
-
-	if (!playlistData || !playlistMetadata)
-		return <PlaylistError text='播放列表不存在或已被删除' />
+	if (!playlist) return <PlaylistPageSkeleton animate={transitionReady} />
 
 	return (
 		<LocalPlaylistContent
 			key={id}
 			id={id}
+			contents={contents}
 			sort={sort}
 			setSort={setSort}
-			playlistData={playlistData}
-			fetchNextPagePlaylistData={fetchNextPagePlaylistData}
-			hasNextPagePlaylistData={hasNextPagePlaylistData}
-			isFetchingNextPagePlaylistData={isFetchingNextPagePlaylistData}
-			playlistMetadata={playlistMetadata}
+			playlistMetadata={playlist}
 		/>
 	)
 }
@@ -267,23 +266,17 @@ function LocalPlaylistContent({
 	id,
 	sort,
 	setSort,
-	playlistData,
-	fetchNextPagePlaylistData,
-	hasNextPagePlaylistData,
-	isFetchingNextPagePlaylistData,
+	contents,
 	playlistMetadata,
 }: {
 	id: string
-	sort: ReturnType<typeof usePlaylistSort>[0]
-	setSort: ReturnType<typeof usePlaylistSort>[1]
-	playlistData: PlaylistContentsData
-	fetchNextPagePlaylistData: ReturnType<
-		typeof usePlaylistContentsInfinite
-	>['fetchNextPage']
-	hasNextPagePlaylistData: boolean
-	isFetchingNextPagePlaylistData: boolean
-	playlistMetadata: PlaylistMetadata
+	sort: ReturnType<typeof usePlaylistDetail>['sort']
+	setSort: ReturnType<typeof usePlaylistDetail>['setSort']
+	contents: ReturnType<typeof usePlaylistDetail>['contents']
+	playlistMetadata: PlaylistDetail
 }) {
+	const loading = !contents
+	const isSorted = !isCustomSort(sort)
 	const theme = useTheme()
 	const { colors } = theme
 	const [playerPreferenceVisible, setPlayerPreferenceVisible] = useState(false)
@@ -292,7 +285,6 @@ function LocalPlaylistContent({
 	const [store] = useState(createPlaylistStore)
 	const { state$ } = store
 	const selectMode = useValue(state$.selecting)
-	const isSorted = !isCustomSort(sort)
 	const isMultiPage = playlistMetadata.type === 'multi_page'
 
 	const {
@@ -304,9 +296,11 @@ function LocalPlaylistContent({
 		playableOfflineKeys,
 		downloadStatus,
 		finalPlaylistData,
-	} = usePlaylistData(Number(id), playlistData, isMultiPage, store, sort)
+	} = usePlaylistData(Number(id), contents?.data, isMultiPage, store, sort)
 
 	const { listRef, handleDoubleTap } = useDoubleTapScrollToTop()
+	const { isTwoPane } = useResponsiveLayout()
+	const collapse = usePlaylistCollapse(listRef)
 
 	const membersSheetRef = useRef<TrueSheet>(null)
 	const syncFailuresSheetRef = useRef<TrueSheet>(null)
@@ -567,7 +561,8 @@ function LocalPlaylistContent({
 	useEffect(() => {
 		if (typeof id !== 'string') return
 
-		if (!playlistMetadata?.shareId || !playlistMetadata.shareRole) return
+		if (loading || !playlistMetadata.shareId || !playlistMetadata.shareRole)
+			return
 
 		if (isOffline) return
 
@@ -595,6 +590,7 @@ function LocalPlaylistContent({
 		)
 	}, [
 		id,
+		loading,
 		isOffline,
 		playlistMetadata?.shareId,
 		playlistMetadata?.shareRole,
@@ -646,8 +642,8 @@ function LocalPlaylistContent({
 		listRef,
 		tracks: finalPlaylistData,
 		sortKeys: allLoadedSortKeys,
-		nextPageFirstSortKey: hasNextPagePlaylistData
-			? playlistData.pages.at(-1)?.nextPageFirstSortKey
+		nextPageFirstSortKey: contents?.hasNextPage
+			? contents.data.pages.at(-1)?.nextPageFirstSortKey
 			: null,
 		playlistId: Number(id),
 		reorderTrack,
@@ -714,6 +710,7 @@ function LocalPlaylistContent({
 
 		if (
 			isLocal &&
+			playlistMetadata.validTrackCount !== undefined &&
 			playlistMetadata.validTrackCount < playlistMetadata.itemCount &&
 			!isSharedSubscriber
 		) {
@@ -810,8 +807,8 @@ function LocalPlaylistContent({
 	const playlistHeader = (
 		<PlaylistHeader
 			coverRef={coverRef}
+			collapse={collapse}
 			playlist={playlistMetadata}
-			totalDuration={playlistMetadata.totalDuration}
 			onClickPlayAll={playAll}
 			resumeCard={resumeCard}
 			onClickResume={handleResume}
@@ -839,7 +836,10 @@ function LocalPlaylistContent({
 	)
 
 	return (
-		<View style={[styles.container, { backgroundColor }]}>
+		<View
+			pointerEvents={loading ? 'none' : 'auto'}
+			style={[styles.container, { backgroundColor }]}
+		>
 			<PlaylistPlayerPreferenceDialog
 				playlist={playlistMetadata}
 				visible={playerPreferenceVisible}
@@ -867,8 +867,12 @@ function LocalPlaylistContent({
 					/>
 				) : (
 					<>
-						<Appbar.Content
-							title={playlistMetadata.title}
+						<Pressable
+							accessibilityLabel={
+								isTwoPane ? '双击回到顶部' : playlistMetadata.title
+							}
+							onLayout={isTwoPane ? undefined : collapse.measureBar}
+							style={{ flex: 1, height: appBarHeight }}
 							onPress={handleDoubleTap}
 						/>
 						{playlistMetadata.shareId && hasSyncFailures && (
@@ -902,7 +906,23 @@ function LocalPlaylistContent({
 				)}
 			</Appbar.Header>
 
-			<PlaylistSearchBar store={store} />
+			<PlaylistSearchBar
+				store={store}
+				height={collapse.searchHeight}
+			/>
+			{!isTwoPane && (
+				<View
+					style={{ zIndex: 5 }}
+					pointerEvents='box-none'
+				>
+					<CollapsingPlaylistHeader
+						playlist={playlistMetadata}
+						coverRef={coverRef}
+						collapse={collapse}
+						selecting={selectMode}
+					/>
+				</View>
+			)}
 
 			<PlaylistDetailLayout header={playlistHeader}>
 				{(listHeader) => (
@@ -915,6 +935,14 @@ function LocalPlaylistContent({
 							listRef={listRef}
 							isStale={isStale}
 							tracks={finalPlaylistData}
+							ListEmptyComponent={
+								loading ? (
+									<TrackListItemSkeletonGroup
+										count={3}
+										animate
+									/>
+								) : null
+							}
 							playlist={playlistMetadata}
 							handleTrackPress={handleTrackPress}
 							trackMenuItems={trackMenuItems}
@@ -924,10 +952,10 @@ function LocalPlaylistContent({
 							playableOfflineKeys={playableOfflineKeys}
 							downloadStatus={downloadStatus}
 							onEndReached={
-								hasNextPagePlaylistData &&
+								contents?.hasNextPage &&
 								!startSearch &&
-								!isFetchingNextPagePlaylistData
-									? () => fetchNextPagePlaylistData()
+								!contents.isFetchingNextPage
+									? () => contents.fetchNextPage()
 									: undefined
 							}
 							onDragStart={canDragReorder ? handleDragStart : undefined}
@@ -936,6 +964,8 @@ function LocalPlaylistContent({
 							onViewableItemsChanged={store.onViewableItemsChanged}
 							viewabilityConfig={viewabilityConfig}
 							onScroll={onScroll}
+							sharedValues={{ scrollOffset: collapse.scrollOffset }}
+							{...collapse.listProps}
 							ListHeaderComponent={
 								<>
 									{listHeader}
@@ -958,16 +988,18 @@ function LocalPlaylistContent({
 								</>
 							}
 						/>
-						<LocateCurrentTrackButton
-							store={store}
-							playlistId={Number(id)}
-							listRef={listRef}
-							tracks={finalPlaylistData}
-							pageCount={playlistData.pages.length}
-							hasNextPage={hasNextPagePlaylistData}
-							isFetchingNextPage={isFetchingNextPagePlaylistData}
-							fetchNextPage={fetchNextPagePlaylistData}
-						/>
+						{contents && (
+							<LocateCurrentTrackButton
+								store={store}
+								playlistId={Number(id)}
+								listRef={listRef}
+								tracks={finalPlaylistData}
+								pageCount={contents.data.pages.length}
+								hasNextPage={contents.hasNextPage}
+								isFetchingNextPage={contents.isFetchingNextPage}
+								fetchNextPage={contents.fetchNextPage}
+							/>
+						)}
 
 						{dragging !== null && draggedTrack && (
 							<Animated.View

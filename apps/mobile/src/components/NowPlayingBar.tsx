@@ -41,6 +41,10 @@ import {
 import useAppStore from '@/hooks/stores/useAppStore'
 import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStore'
 import { NativeTabRailWidthContext } from '@/hooks/ui/useResponsiveLayout'
+import {
+	NOW_PLAYING_BAR_HEIGHT,
+	NOW_PLAYING_BAR_MARGIN,
+} from '@/theme/dimensions'
 import * as Haptics from '@/utils/haptics'
 import { resolveBilibiliImageUrl, resolveTrackCover } from '@/utils/imageUrl'
 
@@ -281,7 +285,7 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 
 	const bottomMargin = isDocked
 		? bottomBarHeight
-		: Math.max(bottomBarHeight, insets.bottom) + 10
+		: Math.max(bottomBarHeight, insets.bottom) + NOW_PLAYING_BAR_MARGIN
 
 	const bottomPadding = isDocked && bottomBarHeight === 0 ? insets.bottom : 0
 
@@ -326,7 +330,7 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 								paddingBottom: bottomPadding,
 								height:
 									nowPlayingBarStyle === 'bottom'
-										? 70 + bottomPadding
+										? NOW_PLAYING_BAR_HEIGHT.bottom + bottomPadding
 										: undefined,
 							},
 						]}
@@ -531,7 +535,7 @@ const styles = StyleSheet.create({
 		borderTopRightRadius: 24,
 		paddingHorizontal: 20,
 		position: 'relative',
-		height: 70,
+		height: NOW_PLAYING_BAR_HEIGHT.bottom,
 	},
 	nowPlayingBarFloat: {
 		flex: 1,
@@ -540,7 +544,7 @@ const styles = StyleSheet.create({
 		borderRadius: 24,
 		marginHorizontal: 20,
 		position: 'relative',
-		height: 48,
+		height: NOW_PLAYING_BAR_HEIGHT.float,
 		shadowColor: '#000',
 		shadowOffset: {
 			width: 0,

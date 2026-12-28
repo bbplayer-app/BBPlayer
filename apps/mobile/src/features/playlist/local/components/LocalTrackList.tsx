@@ -1,11 +1,11 @@
 import { TvFocusScope } from '@bbplayer/native'
 import { DownloadState } from '@bbplayer/orpheus'
 import { Icon as ExpoIcon, Host } from '@expo/ui'
-import type {
-	LegendListProps,
-	LegendListRef,
-} from '@legendapp/list/react-native'
-import { LegendList } from '@legendapp/list/react-native'
+import type { LegendListRef } from '@legendapp/list/react-native'
+import {
+	AnimatedLegendList,
+	type AnimatedLegendListProps,
+} from '@legendapp/list/reanimated'
 import { useValue } from '@legendapp/state/react'
 import { TrueSheet } from '@lodev09/react-native-true-sheet'
 import type { RefObject } from 'react'
@@ -38,7 +38,7 @@ import type { TrackMenuItem } from './LocalPlaylistItem'
 import { TrackListItem } from './LocalPlaylistItem'
 
 interface LocalTrackListProps extends Omit<
-	LegendListProps<Track>,
+	AnimatedLegendListProps<Track>,
 	'data' | 'renderItem' | 'extraData'
 > {
 	/** 要显示的本地曲目数组 */
@@ -434,7 +434,7 @@ export function LocalTrackList({
 
 	return (
 		<>
-			<LegendList
+			<AnimatedLegendList
 				ref={listRef}
 				data={tracks}
 				renderItem={renderItem}

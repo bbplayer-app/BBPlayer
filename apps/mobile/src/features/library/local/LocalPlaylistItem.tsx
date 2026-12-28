@@ -1,19 +1,40 @@
 import { useRouter } from 'expo-router'
-import { memo } from 'react'
+import { memo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Touchable } from 'react-native-gesture-handler'
 import { Divider, Icon, Text, useTheme } from 'react-native-paper'
 
-import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
+import {
+	PlaylistCover,
+	PlaylistTitle,
+} from '@/features/playlist/local/PlaylistTransition'
+import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
 import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
 import type { Playlist } from '@/types/core/media'
 
 const LocalPlaylistItem = memo(
-	({ item }: { item: Playlist & { isToView?: boolean } }) => {
+	({
+		item,
+		onOpen,
+	}: {
+		item: Playlist & { isToView?: boolean }
+		onOpen: (id: number) => void
+	}) => {
 		const { isGrid, coverSize } = useLibraryGrid()
 		const router = useRouter()
 		const { colors } = useTheme()
+		const { width, height, fontScale } = useResponsiveLayout()
+		const titleKey = `${item.id}:${width}:${height}:${fontScale}:${item.title}`
+
+		const [measurement, setMeasurement] = useState<{
+			key: string
+			width: number
+		}>()
+
+		const titleWidth =
+			measurement?.key === titleKey ? measurement.width : undefined
+
 		const isShared = !!item.shareId
 		const isRemote = item.type !== 'local' && item.type !== 'dynamic'
 
@@ -31,11 +52,18 @@ const LocalPlaylistItem = memo(
 						},
 					]}
 					onPress={() => {
+						if (!item.isToView) onOpen(item.id)
+
 						router.navigate({
 							pathname: item.isToView
 								? '/playlist/remote/toview'
 								: '/playlist/local/[id]',
-							params: { id: String(item.id) },
+							params: {
+								id: String(item.id),
+								fromLibrary: item.isToView ? undefined : '1',
+								titleWidth:
+									titleWidth && !item.isToView ? String(titleWidth) : undefined,
+							},
 						})
 					}}
 					testID={`local-playlist-${item.id}`}
@@ -51,7 +79,7 @@ const LocalPlaylistItem = memo(
 								},
 							]}
 						>
-							<CoverWithPlaceHolder
+							<PlaylistCover
 								id={item.id}
 								cover={item.coverUrl}
 								title={item.title}
@@ -63,12 +91,17 @@ const LocalPlaylistItem = memo(
 									isGrid && { marginLeft: 0, width: '100%' },
 								]}
 							>
-								<Text
+								<PlaylistTitle
+									id={item.id}
 									variant='titleMedium'
+									wrapWidth={titleWidth}
+									onWrapWidth={(measured) =>
+										setMeasurement({ key: titleKey, width: measured })
+									}
 									numberOfLines={isGrid ? 2 : undefined}
 								>
 									{item.title}
-								</Text>
+								</PlaylistTitle>
 								<View style={styles.subtitleContainer}>
 									<Text
 										variant='bodySmall'

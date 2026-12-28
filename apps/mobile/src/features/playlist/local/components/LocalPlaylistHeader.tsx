@@ -1,8 +1,8 @@
 import { Orpheus } from '@bbplayer/orpheus'
 import * as Clipboard from 'expo-clipboard'
 import type { ImageRef } from 'expo-image'
-import { useRouter } from 'expo-router'
-import { memo, useCallback, useMemo, useState } from 'react'
+import { useLocalSearchParams, useRouter } from 'expo-router'
+import { memo, useCallback, useMemo } from 'react'
 import { StyleSheet, View } from 'react-native'
 import {
 	Avatar,
@@ -11,18 +11,26 @@ import {
 	TouchableRipple,
 	useTheme,
 } from 'react-native-paper'
+import Animated, {
+	FadeIn,
+	useAnimatedStyle,
+	clamp,
+} from 'react-native-reanimated'
 
 import Button from '@/components/common/Button'
-import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import ExpandableText from '@/components/common/ExpandableText'
 import IconButton from '@/components/common/IconButton'
 import { usePlaylistSidebar } from '@/components/layout/PlaylistDetailLayout'
 import { alert } from '@/components/modals/AlertModal'
+import type { PlaylistDetail } from '@/features/playlist/local/hooks/usePlaylistDetail'
+import {
+	PlaylistHeaderCover,
+	PlaylistTitle,
+} from '@/features/playlist/local/PlaylistTransition'
 import { ResumeCard } from '@/features/playlist/resume/ResumeCard'
 import type { ResumeCardInfo } from '@/features/playlist/resume/useMultiPageResume'
 import type { SharedPlaylistMember } from '@/hooks/queries/sharedPlaylistMembers'
 import { useModalStore } from '@/hooks/stores/useModalStore'
-import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
 import { playlistService } from '@/lib/services/playlistService'
 import type { Playlist } from '@/types/core/media'
 import { toastAndLogError } from '@/utils/error-handling'
@@ -31,9 +39,13 @@ import { getInternalPlayUri } from '@/utils/player'
 import { formatDurationToText, formatRelativeTime } from '@/utils/time'
 import toast from '@/utils/toast'
 
+import type { PlaylistCollapse } from './CollapsingPlaylistHeader'
+
+const showDetails = FadeIn.delay(220).duration(160)
+
 interface PlaylistHeaderProps {
-	playlist: Playlist & { validTrackCount: number }
-	totalDuration?: number
+	collapse: PlaylistCollapse
+	playlist: PlaylistDetail
 	onClickPlayAll: () => void
 	/** 多 P 视频的续播卡片内容，没有时不显示卡片 */
 	resumeCard?: ResumeCardInfo
@@ -60,21 +72,19 @@ interface SubtitlePieces {
 }
 
 // 三元运算符过于难懂，还是用函数好一些
-function buildSubtitlePieces(
-	playlist: Playlist & { validTrackCount: number },
-	totalDuration: number | undefined,
-): SubtitlePieces {
+function buildSubtitlePieces(playlist: PlaylistDetail): SubtitlePieces {
 	const isLocal = playlist.type === 'local' || playlist.type === 'dynamic'
 
 	const countRaw =
+		playlist.validTrackCount !== undefined &&
 		playlist.validTrackCount !== playlist.itemCount
 			? `${playlist.itemCount}\u2009首\u2009(\u2009${playlist.itemCount - playlist.validTrackCount}\u2009首失效) `
 			: `${playlist.itemCount}\u2009首`
 
 	let countText = `${countRaw}歌曲`
 
-	if (totalDuration !== undefined) {
-		countText += `\u2009•\u2009共\u2009${formatDurationToText(totalDuration)}`
+	if (playlist.totalDuration !== undefined) {
+		countText += `\u2009•\u2009共\u2009${formatDurationToText(playlist.totalDuration)}`
 	}
 
 	const authorName = !isLocal
@@ -99,8 +109,8 @@ function buildSubtitlePieces(
  * 播放列表头部组件。
  */
 export const PlaylistHeader = memo(function PlaylistHeader({
+	collapse,
 	playlist,
-	totalDuration,
 	onClickPlayAll,
 	resumeCard,
 	onClickResume,
@@ -116,16 +126,23 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 	secondaryButtonIconColor,
 }: PlaylistHeaderProps) {
 	const sidebar = usePlaylistSidebar()
+	const { fromLibrary } = useLocalSearchParams<{ fromLibrary?: string }>()
+	const entering = fromLibrary === '1' ? showDetails : undefined
 	const showResumeCard = !!resumeCard && !!onClickResume
-	const [showFullTitle, setShowFullTitle] = useState(false)
+
+	const { showFullTitle, setShowFullTitle, size, titleHeight, progress } =
+		collapse
+
+	const metaStyle = useAnimatedStyle(() => ({
+		opacity: sidebar ? 1 : clamp(1 - progress.value * 1.6, 0, 1),
+	}))
+
 	const router = useRouter()
-	const { isCompact } = useResponsiveLayout()
-	const coverSize = sidebar ? 220 : isCompact ? 88 : 120
 	const { colors } = useTheme()
 
 	const { isLocal, authorName, authorClickable, countText, syncLine } = useMemo(
-		() => buildSubtitlePieces(playlist, totalDuration),
-		[playlist, totalDuration],
+		() => buildSubtitlePieces(playlist),
+		[playlist],
 	)
 
 	let subscriberOwner: SharedPlaylistMember | undefined
@@ -190,20 +207,25 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 					sidebar && styles.sidebarHeaderContainer,
 				]}
 			>
-				<CoverWithPlaceHolder
-					id={playlist.id}
-					cover={coverRef ?? playlist.coverUrl}
-					title={playlist.title}
-					size={coverSize}
-				/>
-
+				{sidebar ? (
+					<PlaylistHeaderCover
+						id={playlist.id}
+						cover={coverRef ?? playlist.coverUrl}
+						title={playlist.title}
+					/>
+				) : (
+					<View style={{ width: size, height: size }} />
+				)}
 				<View
 					style={[
 						styles.headerTextContainer,
-						sidebar && styles.sidebarHeaderTextContainer,
+						sidebar
+							? styles.sidebarHeaderTextContainer
+							: { alignSelf: 'flex-start' },
 					]}
 				>
 					<TouchableRipple
+						accessibilityLabel={playlist.title}
 						onPress={() => setShowFullTitle(!showFullTitle)}
 						onLongPress={async () => {
 							const result = await Clipboard.setStringAsync(playlist.title)
@@ -215,174 +237,190 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 							}
 						}}
 					>
-						<Text
-							variant='titleLarge'
-							style={[styles.title, sidebar && styles.centeredText]}
-							numberOfLines={showFullTitle ? undefined : 2}
-						>
-							{playlist.title}
-						</Text>
+						{sidebar ? (
+							<PlaylistTitle
+								id={playlist.id}
+								variant='titleLarge'
+								numberOfLines={showFullTitle ? undefined : 2}
+							>
+								{playlist.title}
+							</PlaylistTitle>
+						) : (
+							<View style={{ height: titleHeight }} />
+						)}
 					</TouchableRipple>
 
-					<Text
-						variant='bodySmall'
-						style={[styles.subtitle, sidebar && styles.centeredText]}
-						numberOfLines={3}
-					>
-						{isLocal ? (
-							<>
-								{playlist.shareId && playlist.shareRole && (
+					<Animated.View style={metaStyle}>
+						<Animated.View entering={entering}>
+							<Text
+								variant='bodySmall'
+								style={[styles.subtitle, sidebar && styles.centeredText]}
+								numberOfLines={3}
+							>
+								{isLocal ? (
 									<>
-										<Text style={{ color: colors.primary, fontWeight: 'bold' }}>
-											{playlist.shareRole === 'owner'
-												? '所有者'
-												: playlist.shareRole === 'editor'
-													? '编辑者'
-													: '订阅者'}
-										</Text>
-										{'\n'}
-									</>
-								)}
-								{countText}
-							</>
-						) : (
-							<>
-								{/* 作者名 */}
-								{'创建者：'}
-								<Text
-									testID='playlist-author'
-									variant='bodySmall'
-									onPress={
-										authorClickable && playlist.author
-											? () => onPressAuthor?.(playlist.author!)
-											: undefined
-									}
-									style={{
-										textDecorationLine: authorClickable ? 'underline' : 'none',
-									}}
-								>
-									{authorName}
-								</Text>
-								{'\n'}
-								{countText}
-								{syncLine ? '\n' : ''}
-								{syncLine}
-							</>
-						)}
-					</Text>
-
-					{playlist.shareId && shareMembers && shareMembers.length > 0 && (
-						<TouchableRipple
-							testID='playlist-share-members'
-							onPress={
-								onPressShareMember && playlist.shareRole !== 'subscriber'
-									? onPressShareMember
-									: undefined
-							}
-							style={{
-								marginTop: 8,
-								alignSelf: sidebar ? 'center' : 'flex-start',
-								borderRadius: 16,
-							}}
-						>
-							<View style={styles.shareInfoRow}>
-								{playlist.shareRole === 'subscriber' && subscriberOwner ? (
-									<>
-										<View
-											style={[
-												styles.avatarWrapper,
-												{ borderColor: colors.background },
-											]}
-										>
-											{subscriberOwner.avatarUrl ? (
-												<Avatar.Image
-													size={24}
-													source={{ uri: subscriberOwner.avatarUrl }}
-												/>
-											) : (
-												<Avatar.Text
-													size={24}
-													label={subscriberOwner.name.slice(0, 1)}
-												/>
-											)}
-										</View>
-										<Text
-											variant='bodySmall'
-											style={{
-												marginLeft: 6,
-												color: colors.onSurfaceVariant,
-											}}
-										>
-											{subscriberOwner.name}
-										</Text>
+										{playlist.shareId && playlist.shareRole && (
+											<>
+												<Text
+													style={{ color: colors.primary, fontWeight: 'bold' }}
+												>
+													{playlist.shareRole === 'owner'
+														? '所有者'
+														: playlist.shareRole === 'editor'
+															? '编辑者'
+															: '订阅者'}
+												</Text>
+												{'\n'}
+											</>
+										)}
+										{countText}
 									</>
 								) : (
 									<>
-										{shareMembers.slice(0, 3).map((member, index) => (
+										{/* 作者名 */}
+										{'创建者：'}
+										<Text
+											testID='playlist-author'
+											variant='bodySmall'
+											onPress={
+												authorClickable && playlist.author
+													? () => onPressAuthor?.(playlist.author!)
+													: undefined
+											}
+											style={{
+												textDecorationLine: authorClickable
+													? 'underline'
+													: 'none',
+											}}
+										>
+											{authorName}
+										</Text>
+										{'\n'}
+										{countText}
+										{syncLine ? '\n' : ''}
+										{syncLine}
+									</>
+								)}
+							</Text>
+						</Animated.View>
+
+						{playlist.shareId && shareMembers && shareMembers.length > 0 && (
+							<TouchableRipple
+								testID='playlist-share-members'
+								onPress={
+									onPressShareMember && playlist.shareRole !== 'subscriber'
+										? onPressShareMember
+										: undefined
+								}
+								style={{
+									marginTop: 8,
+									alignSelf: sidebar ? 'center' : 'flex-start',
+									borderRadius: 16,
+								}}
+							>
+								<View style={styles.shareInfoRow}>
+									{playlist.shareRole === 'subscriber' && subscriberOwner ? (
+										<>
 											<View
-												key={member.accountId}
 												style={[
 													styles.avatarWrapper,
-													{
-														marginLeft: index === 0 ? 0 : -8,
-														zIndex: 5 - index,
-														borderColor: colors.background,
-													},
+													{ borderColor: colors.background },
 												]}
 											>
-												{member.avatarUrl ? (
+												{subscriberOwner.avatarUrl ? (
 													<Avatar.Image
 														size={24}
-														source={{ uri: member.avatarUrl }}
+														source={{ uri: subscriberOwner.avatarUrl }}
 													/>
 												) : (
 													<Avatar.Text
 														size={24}
-														label={member.name.slice(0, 1)}
+														label={subscriberOwner.name.slice(0, 1)}
 													/>
 												)}
 											</View>
-										))}
-										{shareMembers.length > 5 && (
-											<View
-												style={[
-													styles.avatarWrapper,
-													{
-														marginLeft: -8,
-														zIndex: 0,
-														borderColor: colors.background,
-														backgroundColor: colors.surfaceVariant,
-														width: 28,
-														height: 28,
-														justifyContent: 'center',
-														alignItems: 'center',
-													},
-												]}
+											<Text
+												variant='bodySmall'
+												style={{
+													marginLeft: 6,
+													color: colors.onSurfaceVariant,
+												}}
 											>
-												<Text
-													variant='labelSmall'
-													style={{ fontSize: 10 }}
+												{subscriberOwner.name}
+											</Text>
+										</>
+									) : (
+										<>
+											{shareMembers.slice(0, 3).map((member, index) => (
+												<View
+													key={member.accountId}
+													style={[
+														styles.avatarWrapper,
+														{
+															marginLeft: index === 0 ? 0 : -8,
+															zIndex: 5 - index,
+															borderColor: colors.background,
+														},
+													]}
 												>
-													+{shareMembers.length - 3}
-												</Text>
-											</View>
-										)}
-										<Text
-											variant='bodySmall'
-											style={{ marginLeft: 6, color: colors.onSurfaceVariant }}
-										>
-											{shareMembers.length} 位协作者
-										</Text>
-									</>
-								)}
-							</View>
-						</TouchableRipple>
-					)}
+													{member.avatarUrl ? (
+														<Avatar.Image
+															size={24}
+															source={{ uri: member.avatarUrl }}
+														/>
+													) : (
+														<Avatar.Text
+															size={24}
+															label={member.name.slice(0, 1)}
+														/>
+													)}
+												</View>
+											))}
+											{shareMembers.length > 5 && (
+												<View
+													style={[
+														styles.avatarWrapper,
+														{
+															marginLeft: -8,
+															zIndex: 0,
+															borderColor: colors.background,
+															backgroundColor: colors.surfaceVariant,
+															width: 28,
+															height: 28,
+															justifyContent: 'center',
+															alignItems: 'center',
+														},
+													]}
+												>
+													<Text
+														variant='labelSmall'
+														style={{ fontSize: 10 }}
+													>
+														+{shareMembers.length - 3}
+													</Text>
+												</View>
+											)}
+											<Text
+												variant='bodySmall'
+												style={{
+													marginLeft: 6,
+													color: colors.onSurfaceVariant,
+												}}
+											>
+												{shareMembers.length} 位协作者
+											</Text>
+										</>
+									)}
+								</View>
+							</TouchableRipple>
+						)}
+					</Animated.View>
 				</View>
 			</View>
 
 			{/* 操作按钮 */}
-			<View
+			<Animated.View
+				entering={entering}
 				style={[
 					styles.actionsContainer,
 					sidebar && styles.sidebarActionsContainer,
@@ -450,7 +488,7 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 						iconColor={secondaryButtonIconColor}
 					/>
 				</View>
-			</View>
+			</Animated.View>
 
 			{resumeCard && onClickResume && (
 				<View
@@ -471,14 +509,17 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 
 			{/* 描述 */}
 			{!!playlist.description && (
-				<View style={sidebar ? styles.sidebarDescription : styles.description}>
+				<Animated.View
+					entering={entering}
+					style={sidebar ? styles.sidebarDescription : styles.description}
+				>
 					<ExpandableText
 						text={playlist.description}
 						lines={3}
 						expandLabel='展开简介'
 						collapseLabel='收起简介'
 					/>
-				</View>
+				</Animated.View>
 			)}
 
 			{!sidebar && <Divider />}
@@ -516,10 +557,6 @@ const styles = StyleSheet.create({
 	},
 	centeredText: {
 		textAlign: 'center',
-	},
-	title: {
-		fontWeight: 'bold',
-		marginBottom: 8,
 	},
 	subtitle: {
 		fontWeight: '100',

@@ -16,15 +16,16 @@ import { getInternalPlayUri } from '@/utils/player'
 
 const SCOPE = 'UI.Playlist.Local'
 
-export type PlaylistContentsData = NonNullable<
+type PlaylistContentsData = NonNullable<
 	ReturnType<typeof usePlaylistContentsInfinite>['data']
 >
 
 const emptyTracks: PlaylistContentsData['pages'][number]['tracks'] = []
+const emptyPages: PlaylistContentsData['pages'] = []
 
 export function usePlaylistData(
 	id: number,
-	playlistData: PlaylistContentsData,
+	playlistData: PlaylistContentsData | undefined,
 	isMultiPage: boolean,
 	store: PlaylistStore,
 	sort: PlaylistSort,
@@ -33,7 +34,8 @@ export function usePlaylistData(
 	const startSearch = useValue(state$.searching)
 	const searchQuery = useValue(state$.query)
 	const deferredQuery = useDeferredValue(searchQuery)
-	const { pages } = playlistData
+	const ready = !!playlistData
+	const pages = playlistData?.pages ?? emptyPages
 
 	const allLoadedTracks = useMemo(
 		() => pages.flatMap((page) => page.tracks),
@@ -46,8 +48,8 @@ export function usePlaylistData(
 	)
 
 	// 多 P 续播按原始分 P 顺序计算，独立于展示排序。
-	const { data: parts } = usePlaylistContents(id, isMultiPage)
-	const allPlaylistTracks = isMultiPage ? parts : undefined
+	const { data: parts } = usePlaylistContents(id, ready && isMultiPage)
+	const allPlaylistTracks = ready && isMultiPage ? parts : undefined
 
 	const isOffline = useIsActuallyOffline()
 
@@ -88,7 +90,7 @@ export function usePlaylistData(
 		: allLoadedTracks
 
 	const playableOfflineKeys = useMemo(() => {
-		if (!isOffline) return undefined
+		if (!isOffline || !ready) return undefined
 
 		const keys = new Set<string>()
 		const urisToCheck: { uniqueKey: string; uri: string }[] = []
@@ -120,7 +122,7 @@ export function usePlaylistData(
 		}
 
 		return keys
-	}, [isOffline, finalPlaylistData, downloadStatus])
+	}, [ready, isOffline, finalPlaylistData, downloadStatus])
 
 	return {
 		startSearch,
