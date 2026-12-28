@@ -55,10 +55,36 @@ if (process.env.BBPLAYER_IOS_LITE === '1') {
 	}
 }
 
+async function withBundleDiscovery(config) {
+	const profiled = await withRozeniteRequireProfiler(config)
+	const serialize = profiled.serializer.customSerializer
+	// Worklets 的 virtual: 模块没有磁盘上的 package.json，仅在生成依赖报告时排除。
+	const discovery = await withRozeniteBundleDiscoveryPlugin({
+		...profiled,
+		serializer: { ...profiled.serializer, customSerializer: () => '' },
+	})
+	const report = discovery.serializer.customSerializer
+	profiled.serializer.customSerializer = (
+		entry,
+		preModules,
+		graph,
+		options,
+	) => {
+		const bundle = serialize(entry, preModules, graph, options)
+		const isFile = (module) => !module.path.startsWith('virtual:')
+		report(entry, preModules.filter(isFile), graph, {
+			...options,
+			processModuleFilter: (module) =>
+				isFile(module) && (options.processModuleFilter?.(module) ?? true),
+		})
+		return bundle
+	}
+	return profiled
+}
+
 const config = withRozenite(withBoost, {
 	enabled: process.env.WITH_ROZENITE === 'true',
-	enhanceMetroConfig: (config) =>
-		withRozeniteBundleDiscoveryPlugin(withRozeniteRequireProfiler(config)),
+	enhanceMetroConfig: withBundleDiscovery,
 })
 
 module.exports = config

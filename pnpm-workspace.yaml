@@ -27,6 +27,7 @@ minimumReleaseAgeExclude:
   - miniflare@5.20261110.0-beta
   - wrangler@4.160.0
 patchedDependencies:
+  '@expo/ui@59.0.6': patches/@expo__ui@59.0.6.patch
   '@nandorojo/galeria@3.1.0': patches/@nandorojo__galeria@3.1.0.patch
   '@react-native-masked-view/masked-view': patches/@react-native-masked-view__masked-view.patch
   expo-observe@59.0.5: patches/expo-observe@59.0.5.patch

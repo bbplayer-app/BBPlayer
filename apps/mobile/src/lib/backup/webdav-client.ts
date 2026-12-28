@@ -9,6 +9,10 @@ import type {
 	WebDAVClientError,
 } from 'webdav'
 
+import { WebDavError } from './webdav-error'
+
+export { WebDavError, type WebDavErrorKind } from './webdav-error'
+
 export type WebDavFetch = (
 	input: RequestInfo | URL,
 	init?: RequestInit,
@@ -30,30 +34,6 @@ export interface WebDavEntry {
 	type: 'file' | 'directory'
 	size: number
 	lastModified: Date | null
-}
-
-export type WebDavErrorKind =
-	| 'authentication'
-	| 'permission'
-	| 'not-found'
-	| 'network'
-	| 'protocol'
-	| 'unknown'
-
-export class WebDavError extends Error {
-	readonly kind: WebDavErrorKind
-	readonly status?: number
-
-	constructor(
-		kind: WebDavErrorKind,
-		message: string,
-		options?: { cause?: unknown; status?: number },
-	) {
-		super(message, { cause: options?.cause })
-		this.name = 'WebDavError'
-		this.kind = kind
-		this.status = options?.status
-	}
 }
 
 export interface WebDavClient {

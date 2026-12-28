@@ -5,6 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
+  '@expo/ui@59.0.6': 1fe8c0ef2ed1605251c1349577ce058739c9ae553c6e87a601741008592511dc
   '@nandorojo/galeria@3.1.0': ee30da8dad5221898132c30f995ac405833867464557c55fb97b95318f66c8d2
   '@react-native-masked-view/masked-view': b1567c58d6c467647dc295caa57fd2c168940827e013d3e2f53ad0a31f023d68
   expo-observe@59.0.5: 1fbf4eb4ac073b94bd65fbf8b2271dabae31baba992b53eca58226864ac5b0d8
@@ -178,7 +179,7 @@ importers:
         version: 59.0.3(@expo/log-box@59.0.3)(expo@59.0.7)(react-dom@19.3.0(react@19.3.0))(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)
       '@expo/ui':
         specifier: ~59.0.6
-        version: 59.0.6(1b8af2aab4ba768702e20c8eef127390)
+        version: 59.0.6(patch_hash=1fe8c0ef2ed1605251c1349577ce058739c9ae553c6e87a601741008592511dc)(1b8af2aab4ba768702e20c8eef127390)
       '@legendapp/list':
         specifier: ^3.10.0
         version: 3.10.0(react-dom@19.3.0(react@19.3.0))(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)
@@ -17355,7 +17356,7 @@ snapshots:
 
   '@expo/sudo-prompt@9.3.2': {}
 
-  '@expo/ui@59.0.6(1b8af2aab4ba768702e20c8eef127390)':
+  '@expo/ui@59.0.6(patch_hash=1fe8c0ef2ed1605251c1349577ce058739c9ae553c6e87a601741008592511dc)(1b8af2aab4ba768702e20c8eef127390)':
     dependencies:
       expo: 59.0.7(7336b6e362d40e2329a8716af3b07e85)
       react: 19.3.0
@@ -23788,7 +23789,7 @@ snapshots:
       sf-symbols-typescript: 2.2.0
       standard-navigation: 0.0.5
     optionalDependencies:
-      '@expo/ui': 59.0.6(1b8af2aab4ba768702e20c8eef127390)
+      '@expo/ui': 59.0.6(patch_hash=1fe8c0ef2ed1605251c1349577ce058739c9ae553c6e87a601741008592511dc)(1b8af2aab4ba768702e20c8eef127390)
       '@react-native-masked-view/masked-view': 0.3.2(patch_hash=b1567c58d6c467647dc295caa57fd2c168940827e013d3e2f53ad0a31f023d68)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)
       '@testing-library/react-native': 14.0.1(jest@30.2.0(@types/node@25.9.9)(esbuild-register@3.6.0(esbuild@0.28.2)(supports-color@10.2.2))(supports-color@10.2.2)(ts-node@10.9.2(@types/node@25.9.9)(typescript@6.0.3)))(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)(test-renderer@1.3.0(@types/react@19.3.0)(react@19.3.0))
       react-dom: 19.3.0(react@19.3.0)
