@@ -120,20 +120,6 @@
       "count": 1
     }
   },
-  "apps/mobile/src/app/player.tsx": {
-    "anti-slop/no-chained-type-assertions": {
-      "count": 1
-    },
-    "anti-slop/no-unsafe-dictionary-type": {
-      "count": 1
-    },
-    "anti-slop/require-safety-comment-for-type-assertion": {
-      "count": 2
-    },
-    "typescript/no-unsafe-class-instance-assignment": {
-      "count": 2
-    }
-  },
   "apps/mobile/src/app/playlist/local/[id].tsx": {
     "anti-slop/no-runtime-typeof": {
       "count": 3
@@ -289,6 +275,20 @@
   "apps/mobile/src/features/library/local/LocalPlaylistList.tsx": {
     "anti-slop/require-safety-comment-for-type-assertion": {
       "count": 1
+    }
+  },
+  "apps/mobile/src/features/player/ExpandedPlayer.tsx": {
+    "anti-slop/no-chained-type-assertions": {
+      "count": 1
+    },
+    "anti-slop/no-unsafe-dictionary-type": {
+      "count": 1
+    },
+    "anti-slop/require-safety-comment-for-type-assertion": {
+      "count": 2
+    },
+    "typescript/no-unsafe-class-instance-assignment": {
+      "count": 2
     }
   },
   "apps/mobile/src/features/player/components/controls/MusicControls.tsx": {

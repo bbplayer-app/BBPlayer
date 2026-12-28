@@ -1,6 +1,6 @@
 import { Orpheus, useAdjacentTracks } from '@bbplayer/orpheus'
 import { useValue } from '@legendapp/state/react'
-import { Image } from 'expo-image'
+import { Image, useImage } from 'expo-image'
 import { useRouter, useSegments } from 'expo-router'
 import {
 	memo,
@@ -39,32 +39,36 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { scheduleOnRN } from 'react-native-worklets'
 
+import ActivityIndicator from '@/components/common/ActivityIndicator'
+import ExpandedPlayer from '@/features/player/ExpandedPlayer'
 import {
 	settlePlayer,
+	PlaybackClock,
+	usePlaybackClock,
 	usePlayerExpansion,
 } from '@/features/player/PlayerExpansion'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
-import useSmoothProgress from '@/hooks/player/useSmoothProgress'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import useStablePlaybackIndicator from '@/hooks/player/useStablePlaybackIndicator'
 import {
 	nowPlayingBarStore$,
 	shouldHideNowPlayingBar,
 } from '@/hooks/stores/nowPlayingBarStore'
+import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStore'
 import { NativeTabRailWidthContext } from '@/hooks/ui/useResponsiveLayout'
 import {
 	NOW_PLAYING_BAR_HEIGHT,
 	NOW_PLAYING_BAR_MARGIN,
+	SQUIRCLE_RADIUS_RATIO,
 } from '@/theme/dimensions'
 import * as Haptics from '@/utils/haptics'
 import { resolveBilibiliImageUrl, resolveTrackCover } from '@/utils/imageUrl'
 
-import ActivityIndicator from './common/ActivityIndicator'
-
 const ProgressBar = memo(function ProgressBar() {
 	const { position: sharedProgress, duration: sharedDuration } =
-		useSmoothProgress(false)
+		usePlaybackClock()
 
 	const sharedTrackViewWidth = useSharedValue(0)
 	const trackViewRef = useRef<ViewInstance>(null)
@@ -124,26 +128,17 @@ const playPause = async (showingPause: boolean) => {
 	}
 }
 
-function NowPlayingBar() {
-	const segments = useSegments()
-	// hiddenScreenActive 在离开隐藏页面后会保持到返回动画结束，避免转场过程中
-	// 提前显示；segments 判断则保证进入隐藏页面时立即隐藏。
-	const hiddenScreenActive = useValue(nowPlayingBarStore$.hiddenScreenActive)
+function PlayerContainer() {
+	const hasTrack = useHasCurrentTrack()
 
-	const { origin } = usePlayerExpansion()
-
-	const shouldShow =
-		origin ||
-		(!hiddenScreenActive && !shouldHideNowPlayingBar(segments.join('/')))
-
-	if (!shouldShow) {
-		return null
-	}
-
-	return <NowPlayingBarContent />
+	return hasTrack ? (
+		<PlaybackClock>
+			<PlayerContent />
+		</PlaybackClock>
+	) : null
 }
 
-const NowPlayingBarContent = memo(function NowPlayingBarContent() {
+const PlayerContent = memo(function PlayerContent() {
 	const { colors } = useTheme()
 	const { isPlaying, isBuffering } = useStablePlaybackIndicator()
 	const currentTrack = useCurrentTrack()
@@ -151,23 +146,41 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 	const insets = useSafeAreaInsets()
 
 	const {
+		contentRef,
+		miniTitlePosition,
 		progress,
 		closing,
 		origin,
 		setOrigin,
 		cover,
 		title,
-		titleY: targetTitleY,
+		active,
+		scrollX,
+		hintOffset,
 		titleTravel,
 		titleHandoff,
-		showPlayerTitle,
-		reveal,
-		handoff,
 	} = usePlayerExpansion()
 
 	const { width: windowWidth, height } = useWindowDimensions()
-	const isVisible = currentTrack !== null
+
+	const currentTrackCover = resolveBilibiliImageUrl(
+		currentTrack
+			? resolveTrackCover(currentTrack.uniqueKey, currentTrack.coverUrl)
+			: null,
+	)
+
+	const coverRef = useImage(currentTrackCover ?? '')
+	const podcast = useValue(playbackContextStore$.context.mode) === 'podcast'
+	const hiddenScreenActive = useValue(nowPlayingBarStore$.hiddenScreenActive)
 	const segments = useSegments()
+
+	const isVisible =
+		currentTrack !== null &&
+		(active ||
+			origin !== null ||
+			segments[0] === 'player' ||
+			(!hiddenScreenActive && !shouldHideNowPlayingBar(segments.join('/'))))
+
 	const backgroundColor = useValue(nowPlayingBarStore$.backgroundColor)
 	const tabBarHeight = useValue(nowPlayingBarStore$.bottomTabBarHeight)
 	// 宽屏导航栏常驻根布局，所有显示播放条的页面都给它让出同样的宽度。
@@ -255,28 +268,15 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 	const titleX = imageX + 36
 	const titleY = centerY - 20
 
+	useLayoutEffect(() => {
+		miniTitlePosition.set({ x: titleX, y: titleY })
+	}, [miniTitlePosition, titleX, titleY])
+
 	const openPlayer = useCallback(() => {
-		if (origin) return
-		setOrigin({
-			bottom: bottomMargin,
-			padding: bottomPadding,
-			left,
-			right,
-			height: barHeight,
-			color: barColor,
-		})
+		if (origin || active) return
+		setOrigin({ bottom: bottomMargin, padding: bottomPadding, color: barColor })
 		router.navigate('/player')
-	}, [
-		origin,
-		setOrigin,
-		bottomMargin,
-		bottomPadding,
-		left,
-		right,
-		barHeight,
-		barColor,
-		router,
-	])
+	}, [active, origin, setOrigin, bottomMargin, bottomPadding, barColor, router])
 
 	const distance = height * 0.72
 	const start = useSharedValue(0)
@@ -388,7 +388,7 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 
 		return {
 			backgroundColor: barColor,
-			opacity: 1 - reveal.value * clamp(p * 2, 0, 1),
+			opacity: 1 - clamp((p - 0.25) / 0.25, 0, 1),
 			top: -(height - bottomMargin - barHeight) * p,
 			bottom: -surfaceInset.value - bottomMargin * p,
 			left: -left * p,
@@ -400,8 +400,42 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 		}
 	})
 
+	// 外层只负责裁剪，内部始终保留完整的屏幕尺寸和坐标系。
+	const barTop = height - bottomMargin - barHeight
+
+	const sheet = useAnimatedStyle(() => {
+		const remaining = 1 - progress.value
+
+		return {
+			top: barTop * remaining,
+			bottom: bottomMargin * remaining,
+			left: left * remaining,
+			right: right * remaining,
+			borderTopLeftRadius: 24 * remaining,
+			borderTopRightRadius: 24 * remaining,
+			borderBottomLeftRadius: floating ? 24 * remaining : 0,
+			borderBottomRightRadius: floating ? 24 * remaining : 0,
+			opacity: progress.value > 0 ? 1 : 0,
+		}
+	})
+
+	const body = useAnimatedStyle(() => {
+		const remaining = 1 - progress.value
+
+		return {
+			opacity: clamp((progress.value - 0.31) / 0.4, 0, 1),
+			transform: [
+				{ translateX: -left * remaining },
+				{ translateY: -barTop * remaining },
+			],
+		}
+	})
+
 	// 按大图布局再缩到播放条尺寸，避免原生图片组件按 48dp 解码后再放大。
 	const artworkSize = Math.min(windowWidth, height, 480)
+
+	const hasArtwork = !!coverRef
+	const pageWidth = windowWidth - insets.left - insets.right
 
 	const imageStyle = useAnimatedStyle(() => {
 		const p = progress.value
@@ -414,12 +448,21 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 		const scale = (48 + (size - 48) * growth) / artworkSize
 
 		return {
-			opacity: 1 - handoff.value,
+			opacity:
+				pureWhiteBackground || !hasArtwork || target.size === 0
+					? 1 - clamp((p - 0.8) / 0.2, 0, 1)
+					: 1,
 			borderRadius:
-				artworkSize * (floating ? 0.5 : 0.25 + 0.25 * clamp(p * 1.6, 0, 1)),
+				artworkSize *
+				((floating ? 0.5 : 0.25) * (1 - p) +
+					(podcast ? SQUIRCLE_RADIUS_RATIO : 0.5) * p),
 			borderWidth: clamp(1 - p * 6, 0, 1) / scale,
 			transform: [
-				{ translateX: (x - imageX) * growth },
+				{
+					translateX:
+						(x - imageX - scrollX.value * pageWidth + hintOffset.value) *
+						growth,
+				},
 				{ translateY: (y - centerY) * p },
 				{ scale },
 			],
@@ -429,7 +472,7 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 	const textStyle = useAnimatedStyle(() => {
 		const travel = titleTravel.value
 		const x = title.value.x || 24
-		const y = targetTitleY.value
+		const y = title.value.y || height * 0.56
 
 		return {
 			transform: [
@@ -444,282 +487,255 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 		transform: [{ scale: 1 + (22 / 14 - 1) * titleTravel.value }],
 	}))
 
-	// 点击展开时路由可能还在挂载。先在播放条内按全屏排版绘制，等页面可见后再交接。
-	const hasLikeButton = currentTrack?.source === 'bilibili'
-
-	const previewTitle = useAnimatedStyle(() => ({
-		width:
-			title.value.width ||
-			windowWidth - insets.left - insets.right - 56 - (hasLikeButton ? 52 : 0),
-		opacity: showPlayerTitle.value ? 0 : titleHandoff.value,
-		// 两种排版交叠时保持标题字高一致。
-		transform: [{ scale: (14 + 8 * titleTravel.value) / 22 }],
-	}))
-
 	return (
-		<EaseView
-			initialAnimate={{ translateY: -contentBottom }}
-			animate={{ translateY: -contentBottom }}
-			transition={
-				reduceMotion
-					? { type: 'none' }
-					: { type: 'timing', duration: 240, easing: 'easeOut' }
-			}
-			pointerEvents={segments[0] === 'player' ? 'none' : 'box-none'}
-			aria-hidden={segments[0] === 'player'}
-			style={[
-				styles.nowPlayingBarContainer,
-				{ paddingLeft: insets.left + railWidth, paddingRight: insets.right },
-			]}
-		>
-			{isVisible && (
-				<GestureDetector gesture={combinedGesture}>
-					<View
-						style={[
-							playerStyle,
-							{
-								width:
-									windowWidth -
-									insets.left -
-									insets.right -
-									railWidth -
-									(nowPlayingBarStyle === 'bottom' ? 0 : 40),
-							},
-						]}
-						testID='now-playing-bar'
-					>
-						<Animated.View
-							style={[
-								StyleSheet.absoluteFill,
-								floating ? styles.floatSurface : styles.bottomSurface,
-								{
-									borderColor: colors.outlineVariant,
-									borderWidth: pureWhiteBackground
-										? StyleSheet.hairlineWidth
-										: 0,
-								},
-								surface,
-							]}
-						/>
+		<>
+			<Animated.View
+				pointerEvents={active ? 'auto' : 'none'}
+				aria-hidden={!active}
+				style={[
+					{
+						position: 'absolute',
+						overflow: 'hidden',
+						backgroundColor: barColor,
+					},
+					sheet,
+				]}
+			>
+				<Animated.View
+					ref={contentRef}
+					collapsable={false}
+					style={[{ width: windowWidth, height }, body]}
+				>
+					<ExpandedPlayer
+						currentTrackCover={currentTrackCover}
+						coverRef={coverRef}
+					/>
+				</Animated.View>
+			</Animated.View>
+			<EaseView
+				initialAnimate={{ translateY: -contentBottom }}
+				animate={{ translateY: -contentBottom }}
+				transition={
+					reduceMotion
+						? { type: 'none' }
+						: { type: 'timing', duration: 240, easing: 'easeOut' }
+				}
+				pointerEvents={active || !isVisible ? 'none' : 'box-none'}
+				aria-hidden={active || !isVisible}
+				style={[
+					styles.nowPlayingBarContainer,
+					{ paddingLeft: insets.left + railWidth, paddingRight: insets.right },
+				]}
+			>
+				{isVisible && (
+					<GestureDetector gesture={combinedGesture}>
 						<View
 							style={[
-								styles.nowPlayingBarContent,
-								Platform.OS === 'ios' &&
-									styles.nowPlayingBarContentAboveProgress,
+								playerStyle,
+								{
+									width:
+										windowWidth -
+										insets.left -
+										insets.right -
+										railWidth -
+										(nowPlayingBarStyle === 'bottom' ? 0 : 40),
+								},
 							]}
+							testID='now-playing-bar'
 						>
-							{/* 触摸由外层手势处理（点按、上滑打开播放器，左右滑切歌）；这一层只给
-							    遥控器 / 键盘一个可以聚焦、按确认键打开播放器的位置。 */}
-							<Pressable
-								style={styles.nowPlayingBarOpener}
-								pointerEvents={Platform.isTV ? 'auto' : 'none'}
-								testID='now-playing-open-player'
-								onPress={() => {
-									openPlayer()
-									settlePlayer(progress, closing, true)
-								}}
-								accessibilityRole='button'
-								accessibilityLabel='打开播放器'
+							<Animated.View
+								style={[
+									StyleSheet.absoluteFill,
+									floating ? styles.floatSurface : styles.bottomSurface,
+									{
+										borderColor: colors.outlineVariant,
+										borderWidth: pureWhiteBackground
+											? StyleSheet.hairlineWidth
+											: 0,
+									},
+									surface,
+								]}
+							/>
+							<View
+								style={[
+									styles.nowPlayingBarContent,
+									Platform.OS === 'ios' &&
+										styles.nowPlayingBarContentAboveProgress,
+								]}
 							>
-								<View style={{ width: 48, height: 48 }}>
-									<Animated.View
-										style={[
-											{
-												position: 'absolute',
-												top: (48 - artworkSize) / 2,
-												left: (48 - artworkSize) / 2,
-												width: artworkSize,
-												height: artworkSize,
-												overflow: 'hidden',
-												borderColor: colors.primary,
-											},
-											imageStyle,
-										]}
-									>
-										<Image
-											source={{
-												uri:
-													resolveBilibiliImageUrl(
-														resolveTrackCover(
-															currentTrack.uniqueKey,
-															currentTrack.coverUrl,
-														),
-													) ?? undefined,
-											}}
-											style={[
-												StyleSheet.absoluteFill,
-												Platform.OS === 'ios' && {
-													backgroundColor: colors.surfaceVariant,
-												},
-											]}
-											recyclingKey={currentTrack.uniqueKey}
-											cachePolicy={'memory-disk'}
-										/>
-									</Animated.View>
-								</View>
-
-								<Animated.View
-									style={[
-										textStyle,
-										styles.nowPlayingBarTextContainer,
-										{ position: 'relative' },
-									]}
+								{/* 触摸由外层手势处理（点按、上滑打开播放器，左右滑切歌）；这一层只给
+							    遥控器 / 键盘一个可以聚焦、按确认键打开播放器的位置。 */}
+								<Pressable
+									style={styles.nowPlayingBarOpener}
+									pointerEvents={Platform.isTV ? 'auto' : 'none'}
+									testID='now-playing-open-player'
+									onPress={() => {
+										openPlayer()
+										settlePlayer(progress, closing, true)
+									}}
+									accessibilityRole='button'
+									accessibilityLabel='打开播放器'
 								>
-									{/* Normal state: displayed inline so the parent has height */}
+									<View style={{ width: 48, height: 48 }}>
+										<Animated.View
+											style={[
+												{
+													position: 'absolute',
+													top: (48 - artworkSize) / 2,
+													left: (48 - artworkSize) / 2,
+													width: artworkSize,
+													height: artworkSize,
+													overflow: 'hidden',
+													borderColor: colors.primary,
+												},
+												imageStyle,
+											]}
+										>
+											<Image
+												source={coverRef}
+												style={[
+													StyleSheet.absoluteFill,
+													Platform.OS === 'ios' && {
+														backgroundColor: colors.surfaceVariant,
+													},
+												]}
+												recyclingKey={currentTrack.uniqueKey}
+												cachePolicy={'memory-disk'}
+											/>
+										</Animated.View>
+									</View>
+
 									<Animated.View
 										style={[
-											normalOpacity,
-											{ flex: 1, justifyContent: 'center' },
+											textStyle,
+											styles.nowPlayingBarTextContainer,
+											{ position: 'relative' },
 										]}
-										pointerEvents='none'
 									>
+										{/* Normal state: displayed inline so the parent has height */}
 										<Animated.View
-											style={[{ transformOrigin: 'left top' }, miniTitle]}
+											style={[
+												normalOpacity,
+												{ flex: 1, justifyContent: 'center' },
+											]}
+											pointerEvents='none'
+										>
+											<Animated.View
+												style={[{ transformOrigin: 'left top' }, miniTitle]}
+											>
+												<Text
+													variant='titleSmall'
+													numberOfLines={1}
+													style={{ color: colors.onSurface }}
+												>
+													{currentTrack.title ?? '未知曲目'}
+												</Text>
+												<Text
+													variant='bodySmall'
+													numberOfLines={1}
+													style={{ color: colors.onSurfaceVariant }}
+												>
+													{currentTrack.artist?.name ?? '未知'}
+												</Text>
+											</Animated.View>
+										</Animated.View>
+										{/* Prev/next indicators: absolutely positioned on top */}
+										<Animated.View
+											style={[
+												prevIndicatorOpacity,
+												StyleSheet.absoluteFill,
+												{ justifyContent: 'center' },
+											]}
+											pointerEvents='none'
 										>
 											<Text
 												variant='titleSmall'
 												numberOfLines={1}
-												style={{ color: colors.onSurface }}
+												style={{ color: colors.onSurface, fontWeight: 'bold' }}
 											>
-												{currentTrack.title ?? '未知曲目'}
+												上一首
 											</Text>
 											<Text
 												variant='bodySmall'
 												numberOfLines={1}
 												style={{ color: colors.onSurfaceVariant }}
 											>
-												{currentTrack.artist?.name ?? '未知'}
+												{prevTrack?.title ?? ''}
 											</Text>
 										</Animated.View>
-										{origin && (
-											<Animated.View
-												aria-hidden
-												style={[
-													{
-														position: 'absolute',
-														left: 0,
-														top: 4,
-														transformOrigin: 'left top',
-													},
-													previewTitle,
-												]}
+
+										<Animated.View
+											style={[
+												nextIndicatorOpacity,
+												StyleSheet.absoluteFill,
+												{ justifyContent: 'center' },
+											]}
+											pointerEvents='none'
+										>
+											<Text
+												variant='titleSmall'
+												numberOfLines={1}
+												style={{ color: colors.onSurface, fontWeight: 'bold' }}
 											>
-												<Text
-													variant='titleLarge'
-													style={{ fontWeight: 'bold' }}
-													numberOfLines={1}
-												>
-													{currentTrack.title}
-												</Text>
-												{currentTrack.artist?.name && (
-													<Text
-														variant='bodyMedium'
-														style={{ color: colors.onSurfaceVariant }}
-														numberOfLines={1}
-													>
-														{currentTrack.artist.name}
-													</Text>
-												)}
-											</Animated.View>
+												下一首
+											</Text>
+											<Text
+												variant='bodySmall'
+												numberOfLines={1}
+												style={{ color: colors.onSurfaceVariant }}
+											>
+												{nextTrack?.title ?? ''}
+											</Text>
+										</Animated.View>
+									</Animated.View>
+								</Pressable>
+
+								<Animated.View style={[styles.nowPlayingBarControls, miniFade]}>
+									<Touchable
+										testID='now-playing-play-pause'
+										style={styles.nowPlayingBarControlButton}
+										onPress={() => playPause(isPlaying)}
+									>
+										{isBuffering ? (
+											<ActivityIndicator size='small' />
+										) : (
+											<Icon
+												source={finalPlayingIndicator}
+												size={24}
+												color={colors.onSurface}
+											/>
 										)}
-									</Animated.View>
+									</Touchable>
 
-									{/* Prev/next indicators: absolutely positioned on top */}
-									<Animated.View
-										style={[
-											prevIndicatorOpacity,
-											StyleSheet.absoluteFill,
-											{ justifyContent: 'center' },
-										]}
-										pointerEvents='none'
+									<Touchable
+										testID='now-playing-open-queue'
+										style={styles.nowPlayingBarControlButton}
+										onPress={() => usePlayerQueueSheetStore.getState().open()}
 									>
-										<Text
-											variant='titleSmall'
-											numberOfLines={1}
-											style={{ color: colors.onSurface, fontWeight: 'bold' }}
-										>
-											上一首
-										</Text>
-										<Text
-											variant='bodySmall'
-											numberOfLines={1}
-											style={{ color: colors.onSurfaceVariant }}
-										>
-											{prevTrack?.title ?? ''}
-										</Text>
-									</Animated.View>
-
-									<Animated.View
-										style={[
-											nextIndicatorOpacity,
-											StyleSheet.absoluteFill,
-											{ justifyContent: 'center' },
-										]}
-										pointerEvents='none'
-									>
-										<Text
-											variant='titleSmall'
-											numberOfLines={1}
-											style={{ color: colors.onSurface, fontWeight: 'bold' }}
-										>
-											下一首
-										</Text>
-										<Text
-											variant='bodySmall'
-											numberOfLines={1}
-											style={{ color: colors.onSurfaceVariant }}
-										>
-											{nextTrack?.title ?? ''}
-										</Text>
-									</Animated.View>
-								</Animated.View>
-							</Pressable>
-
-							<Animated.View style={[styles.nowPlayingBarControls, miniFade]}>
-								<Touchable
-									testID='now-playing-play-pause'
-									style={styles.nowPlayingBarControlButton}
-									onPress={() => playPause(isPlaying)}
-								>
-									{isBuffering ? (
-										<ActivityIndicator size='small' />
-									) : (
 										<Icon
-											source={finalPlayingIndicator}
-											size={24}
+											source='format-list-bulleted'
+											size={20}
 											color={colors.onSurface}
 										/>
-									)}
-								</Touchable>
-
-								<Touchable
-									testID='now-playing-open-queue'
-									style={styles.nowPlayingBarControlButton}
-									onPress={() => usePlayerQueueSheetStore.getState().open()}
-								>
-									<Icon
-										source='format-list-bulleted'
-										size={20}
-										color={colors.onSurface}
-									/>
-								</Touchable>
+									</Touchable>
+								</Animated.View>
+							</View>
+							<Animated.View
+								style={[
+									miniFade,
+									styles.nowPlayingBarProgressContainer,
+									nowPlayingBarStyle === 'bottom'
+										? { left: 0, right: 0, bottom: 0 }
+										: { width: '88%', left: 26, right: 0 },
+								]}
+							>
+								<ProgressBar />
 							</Animated.View>
 						</View>
-						<Animated.View
-							style={[
-								miniFade,
-								styles.nowPlayingBarProgressContainer,
-								nowPlayingBarStyle === 'bottom'
-									? { left: 0, right: 0, bottom: 0 }
-									: { width: '88%', left: 26, right: 0 },
-							]}
-						>
-							<ProgressBar />
-						</Animated.View>
-					</View>
-				</GestureDetector>
-			)}
-		</EaseView>
+					</GestureDetector>
+				)}
+			</EaseView>
+		</>
 	)
 })
 
@@ -818,6 +834,4 @@ const styles = StyleSheet.create({
 	},
 })
 
-NowPlayingBar.displayName = 'NowPlayingBar'
-
-export default NowPlayingBar
+export default PlayerContainer

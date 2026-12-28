@@ -18,12 +18,15 @@ import { scheduleOnRN } from 'react-native-worklets'
 
 import { usePlayerChapters } from '@/features/player/hooks/usePlayerChapters'
 import {
+	usePlaybackClock,
+	usePlayerExpansion,
+} from '@/features/player/PlayerExpansion'
+import {
 	chapterIndexAt,
 	chapterBoundaryIndex,
 	chapterBoundaries,
 } from '@/features/player/utils/chapters'
 import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
-import useSmoothProgress from '@/hooks/player/useSmoothProgress'
 import useTrackDuration from '@/hooks/player/useTrackProgress'
 import useAppStore from '@/hooks/stores/useAppStore'
 import useSkinStore from '@/hooks/stores/useSkinStore'
@@ -148,8 +151,9 @@ export const PlayerSlider = memo(function PlayerSlider({
 	)
 
 	const activePlayIconIndex = useSkinStore((state) => state.activePlayIconIndex)
-	const { position, duration, buffered } = useSmoothProgress()
-	const isPlaying = useIsPlaying()
+	const { position, duration, buffered } = usePlaybackClock()
+	const { active, progress } = usePlayerExpansion()
+	const isPlaying = useIsPlaying() && active
 
 	const isScrubbing = useSharedValue(false)
 	const scrubPosition = useSharedValue(0)
@@ -195,6 +199,8 @@ export const PlayerSlider = memo(function PlayerSlider({
 	}, [trackId, isScrubbing, isSeeking, isNativeDragging])
 
 	const displayPosition = useDerivedValue(() => {
+		if (progress.value === 0) return 0
+
 		if (isScrubbing.value) return scrubPosition.value
 
 		if (isSeeking.value) return seekPosition.value
@@ -266,18 +272,9 @@ export const PlayerSlider = memo(function PlayerSlider({
 		],
 	)
 
-	const progressFraction = useDerivedValue(() => {
-		const dur = duration.value || 1
-		let pos = position.value
-
-		if (isScrubbing.value) {
-			pos = scrubPosition.value
-		} else if (isSeeking.value) {
-			pos = seekPosition.value
-		}
-
-		return Math.min(Math.max(pos / dur, 0), 1)
-	})
+	const progressFraction = useDerivedValue(() =>
+		Math.min(displayPosition.value / (duration.value || 1), 1),
+	)
 
 	// oxlint-disable-next-line no-underscore-dangle
 	const _bufferedFraction = useDerivedValue(() => {

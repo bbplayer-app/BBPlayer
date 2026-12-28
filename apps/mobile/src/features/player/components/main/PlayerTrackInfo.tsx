@@ -1,7 +1,5 @@
 import { useIsPlaying, useSpectrumVisualizerEnabled } from '@bbplayer/orpheus'
 import { Computed } from '@legendapp/state/react'
-import type { ImageRef } from 'expo-image'
-import { Image } from 'expo-image'
 import { LinearGradient } from 'expo-linear-gradient'
 import { memo, useEffect, useState, useRef, useLayoutEffect } from 'react'
 import {
@@ -35,16 +33,24 @@ import { getGradientColors } from '@/utils/color'
 export const TrackInfo = memo(function TrackInfo({
 	onArtistPress,
 	onPressCover,
-	coverRef,
+	hasArtwork,
 }: {
 	onArtistPress: () => void
 	onPressCover?: () => void
-	coverRef: ImageRef | null
+	hasArtwork: boolean
 }) {
 	const { colors } = useTheme()
 
-	const { origin, contentRef, progress, cover, title, showPlayerTitle } =
-		usePlayerExpansion()
+	const {
+		miniTitlePosition,
+		contentRef,
+		progress,
+		cover,
+		title,
+		titleHandoff,
+		titleTravel,
+		active,
+	} = usePlayerExpansion()
 
 	const artworkRef = useRef<ViewInstance>(null)
 	const titleRef = useRef<ViewInstance>(null)
@@ -60,7 +66,6 @@ export const TrackInfo = memo(function TrackInfo({
 
 		// 首轮布局还没按可用宽度限制封面高度，标题位置是临时值。
 		if (
-			!origin ||
 			!content ||
 			maxCoverHeight === undefined ||
 			coverArea.height > maxCoverHeight + 1
@@ -69,34 +74,40 @@ export const TrackInfo = memo(function TrackInfo({
 		}
 
 		artworkRef.current?.measureLayout(content, (x, y, size) => {
-			if (size > 0) cover.set({ x: x + size / 2, y: y + size / 2, size })
+			cover.set({ x: x + size / 2, y: y + size / 2, size })
 		})
-		titleRef.current?.measureLayout(content, (x, y, width) =>
-			title.set({ x, y, width }),
-		)
+		titleRef.current?.measureLayout(content, (x, y) => title.set({ x, y }))
 	}
 
 	useLayoutEffect(measureTargets, [
 		coverArea,
 		maxCoverHeight,
-		origin,
 		contentRef,
 		cover,
 		title,
 	])
 
-	// 先让全屏封面完全可见，再淡出上层播放条封面，避免两层同时半透明。
-	const coverReveal = useAnimatedStyle(() => ({
-		opacity: origin ? clamp((progress.value - 0.99) / 0.005, 0, 1) : 1,
-	}))
-
 	const spectrumReveal = useAnimatedStyle(() => ({
-		opacity: origin ? clamp((progress.value - 0.91) / 0.09, 0, 1) : 1,
+		opacity: clamp((progress.value - 0.9) / 0.1, 0, 1),
 	}))
 
-	const titleReveal = useAnimatedStyle(() => ({
-		opacity: !origin || showPlayerTitle.value ? 1 : 0,
-	}))
+	const titleReveal = useAnimatedStyle(() => {
+		const remaining = 1 - titleTravel.value
+
+		return {
+			opacity: titleHandoff.value,
+			transformOrigin: 'left top',
+			transform: [
+				{
+					translateX: (miniTitlePosition.value.x - title.value.x) * remaining,
+				},
+				{
+					translateY: (miniTitlePosition.value.y - title.value.y) * remaining,
+				},
+				{ scale: 1 - (8 / 22) * remaining },
+			],
+		}
+	})
 
 	const colorScheme = useColorScheme()
 	const isDark: boolean = colorScheme === 'dark'
@@ -111,7 +122,7 @@ export const TrackInfo = memo(function TrackInfo({
 	const enableSpectrumVisualizer = useSpectrumVisualizerEnabled()
 
 	const { data: isThumbUp, isPending: isThumbUpPending } = useGetVideoIsThumbUp(
-		currentTrack?.source === 'bilibili'
+		active && currentTrack?.source === 'bilibili'
 			? currentTrack?.bilibiliMetadata.bvid
 			: undefined,
 	)
@@ -147,8 +158,6 @@ export const TrackInfo = memo(function TrackInfo({
 	useEffect(() => {
 		setIsTitleExpanded(false)
 	}, [currentTrack?.uniqueKey])
-
-	const [initialTrack] = useState(currentTrack?.uniqueKey)
 
 	if (!currentTrack) return null
 
@@ -203,6 +212,9 @@ export const TrackInfo = memo(function TrackInfo({
 										/>
 									</Animated.View>
 								)}
+							{!showCover && (
+								<View onLayout={() => cover.set({ x: 0, y: 0, size: 0 })} />
+							)}
 							{showCover && (
 								<TouchableOpacity
 									activeOpacity={0.8}
@@ -223,70 +235,56 @@ export const TrackInfo = memo(function TrackInfo({
 										ref={artworkRef}
 										collapsable={false}
 										onLayout={measureTargets}
-										style={coverReveal}
+										style={[StyleSheet.absoluteFill, spectrumReveal]}
 									>
-										<SquircleView
-											style={{
-												width: coverSize,
-												height: coverSize,
-												borderRadius: coverBorderRadius,
-												overflow: 'hidden',
-											}}
-											cornerSmoothing={SQUIRCLE_CORNER_SMOOTHING}
-										>
-											{pureWhiteBackground ? (
-												<View
-													style={[
-														styles.coverGradient,
-														{ backgroundColor: colors.background },
-													]}
-													testID='player-cover-placeholder'
-												>
-													<Text>
-														{onPressCover
-															? podcast
-																? '查看字幕'
-																: '查看歌词'
-															: '歌曲封面'}
-													</Text>
-												</View>
-											) : !coverRef ? (
-												<LinearGradient
-													colors={[color1, color2]}
-													style={[
-														styles.coverGradient,
-														{ borderRadius: coverBorderRadius },
-													]}
-													start={{ x: 0, y: 0 }}
-													end={{ x: 1, y: 1 }}
-												>
-													<Text
+										{(pureWhiteBackground || !hasArtwork) && (
+											<SquircleView
+												style={{
+													width: coverSize,
+													height: coverSize,
+													borderRadius: coverBorderRadius,
+													overflow: 'hidden',
+												}}
+												cornerSmoothing={SQUIRCLE_CORNER_SMOOTHING}
+											>
+												{pureWhiteBackground ? (
+													<View
 														style={[
-															styles.coverPlaceholderText,
-															{ fontSize: Math.max(1, coverSize * 0.45) },
+															styles.coverGradient,
+															{ backgroundColor: colors.background },
 														]}
+														testID='player-cover-placeholder'
 													>
-														{firstChar}
-													</Text>
-												</LinearGradient>
-											) : (
-												<Image
-													source={coverRef}
-													style={{
-														width: coverSize,
-														height: coverSize,
-														borderRadius: coverBorderRadius,
-													}}
-													recyclingKey={currentTrack.uniqueKey}
-													cachePolicy={'disk'}
-													transition={
-														origin && initialTrack === currentTrack.uniqueKey
-															? 0
-															: 300
-													}
-												/>
-											)}
-										</SquircleView>
+														<Text>
+															{onPressCover
+																? podcast
+																	? '查看字幕'
+																	: '查看歌词'
+																: '歌曲封面'}
+														</Text>
+													</View>
+												) : (
+													<LinearGradient
+														colors={[color1, color2]}
+														style={[
+															styles.coverGradient,
+															{ borderRadius: coverBorderRadius },
+														]}
+														start={{ x: 0, y: 0 }}
+														end={{ x: 1, y: 1 }}
+													>
+														<Text
+															style={[
+																styles.coverPlaceholderText,
+																{ fontSize: Math.max(1, coverSize * 0.45) },
+															]}
+														>
+															{firstChar}
+														</Text>
+													</LinearGradient>
+												)}
+											</SquircleView>
+										)}
 									</Animated.View>
 								</TouchableOpacity>
 							)}
@@ -301,34 +299,36 @@ export const TrackInfo = memo(function TrackInfo({
 						ref={titleRef}
 						collapsable={false}
 						onLayout={measureTargets}
-						style={[styles.trackTitleTextContainer, titleReveal]}
+						style={styles.trackTitleTextContainer}
 					>
-						<TouchableRipple
-							onPress={() => setIsTitleExpanded((expanded) => !expanded)}
-						>
-							<Text
-								variant='titleLarge'
-								style={styles.trackTitle}
-								numberOfLines={isTitleExpanded ? 3 : 1}
-								ellipsizeMode='tail'
-							>
-								{currentTrack.title}
-							</Text>
-						</TouchableRipple>
-						{currentTrack.artist?.name && (
+						<Animated.View style={titleReveal}>
 							<TouchableRipple
-								testID='player-artist'
-								onPress={onArtistPress}
+								onPress={() => setIsTitleExpanded((expanded) => !expanded)}
 							>
 								<Text
-									variant='bodyMedium'
-									style={{ color: colors.onSurfaceVariant }}
-									numberOfLines={1}
+									variant='titleLarge'
+									style={styles.trackTitle}
+									numberOfLines={isTitleExpanded ? 3 : 1}
+									ellipsizeMode='tail'
 								>
-									{currentTrack.artist.name}
+									{currentTrack.title}
 								</Text>
 							</TouchableRipple>
-						)}
+							{currentTrack.artist?.name && (
+								<TouchableRipple
+									testID='player-artist'
+									onPress={onArtistPress}
+								>
+									<Text
+										variant='bodyMedium'
+										style={{ color: colors.onSurfaceVariant }}
+										numberOfLines={1}
+									>
+										{currentTrack.artist.name}
+									</Text>
+								</TouchableRipple>
+							)}
+						</Animated.View>
 					</Animated.View>
 					{isBilibiliVideo && (
 						<View style={styles.thumbUpButtonContainer}>

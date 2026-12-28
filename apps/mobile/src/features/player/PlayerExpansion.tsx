@@ -16,20 +16,41 @@ import { GestureDetector, usePanGesture } from 'react-native-gesture-handler'
 import {
 	cancelAnimation,
 	clamp,
-	useAnimatedReaction,
 	useDerivedValue,
-	withTiming,
 	useSharedValue,
 	withSpring,
 	type SharedValue,
 } from 'react-native-reanimated'
 
+import useSmoothProgress from '@/hooks/player/useSmoothProgress'
+
+const PlaybackClockContext = createContext<ReturnType<
+	typeof useSmoothProgress
+> | null>(null)
+
+// 迷你进度条和全屏滑块共用一次原生订阅和一个逐帧时钟。
+export function PlaybackClock({ children }: PropsWithChildren) {
+	const { position, duration, buffered } = useSmoothProgress()
+
+	const clock = useMemo(
+		() => ({ position, duration, buffered }),
+		[position, duration, buffered],
+	)
+
+	return <PlaybackClockContext value={clock}>{children}</PlaybackClockContext>
+}
+
+export function usePlaybackClock() {
+	const clock = useContext(PlaybackClockContext)
+
+	if (!clock) throw new Error('Missing PlaybackClock')
+
+	return clock
+}
+
 interface BarOrigin {
 	bottom: number
 	padding: number
-	left: number
-	right: number
-	height: number
 	color: string
 }
 
@@ -54,33 +75,13 @@ function useExpansionState() {
 	const [origin, setOrigin] = useState<BarOrigin | null>(null)
 	const progress = useSharedValue(0)
 	const closing = useSharedValue(false)
-	// 播放条直接跟手。全屏内容首次布局完成后再淡入，避免首次加载阻塞拖动。
-	const mounted = useSharedValue(false)
-	const coverReady = useSharedValue(false)
-
-	const reveal = useDerivedValue(() =>
-		mounted.value ? withTiming(1, { duration: 180 }) : 0,
-	)
-
-	const coverOpacity = useDerivedValue(() =>
-		coverReady.value ? withTiming(1, { duration: 120 }) : 0,
-	)
-
-	const handoff = useDerivedValue(
-		() =>
-			reveal.value *
-			coverOpacity.value *
-			clamp((progress.value - 0.995) / 0.005, 0, 1),
-	)
-
+	const [active, setActive] = useState(false)
+	const handleBackRef = useRef<(() => void) | null>(null)
+	const scrollX = useSharedValue(0)
+	const hintOffset = useSharedValue(0)
 	const cover = useSharedValue({ x: 0, y: 0, size: 0 })
-	const { height } = useWindowDimensions()
-	const title = useSharedValue({ x: 0, y: 0, width: 0 })
-
-	const titleY = useDerivedValue(() =>
-		withTiming(title.value.y || height * 0.56, { duration: 140 }),
-	)
-
+	const miniTitlePosition = useSharedValue({ x: 0, y: 0 })
+	const title = useSharedValue({ x: 0, y: 0 })
 	// 标题沿直线稍晚起步，给封面留出空间。两个标题使用同一进度。
 	const titleTravel = useDerivedValue(() => progress.value ** 2)
 
@@ -88,53 +89,36 @@ function useExpansionState() {
 		clamp((progress.value - 0.55) / 0.18, 0, 1),
 	)
 
-	// 全屏布局和展开动画都完成后，才把同一位置的标题交还给可点击的原件。
-	const showPlayerTitle = useSharedValue(false)
-
-	useAnimatedReaction(
-		() => ({
-			expanded: progress.value === 1 && reveal.value === 1,
-			aligned:
-				title.value.width > 0 && Math.abs(titleY.value - title.value.y) < 0.5,
-		}),
-		({ expanded, aligned }) => {
-			// 点击标题展开多行也会改变布局，交接后只在播放器收起时切回。
-			if (!expanded || aligned) showPlayerTitle.set(expanded)
-		},
-	)
-
 	return useMemo(
 		() => ({
 			contentRef,
 			origin,
 			setOrigin,
+			setActive,
+			handleBackRef,
 			progress,
 			closing,
 			cover,
+			miniTitlePosition,
 			title,
-			titleY,
 			titleTravel,
 			titleHandoff,
-			showPlayerTitle,
-			mounted,
-			coverReady,
-			reveal,
-			handoff,
+			active,
+			scrollX,
+			hintOffset,
 		}),
 		[
 			origin,
 			progress,
 			closing,
 			cover,
+			miniTitlePosition,
 			title,
-			titleY,
 			titleTravel,
 			titleHandoff,
-			showPlayerTitle,
-			mounted,
-			coverReady,
-			reveal,
-			handoff,
+			active,
+			scrollX,
+			hintOffset,
 		],
 	)
 }
@@ -143,7 +127,7 @@ const ExpansionContext = createContext<ReturnType<
 	typeof useExpansionState
 > | null>(null)
 
-export function PlayerContainer({ children }: PropsWithChildren) {
+export function PlayerExpansionProvider({ children }: PropsWithChildren) {
 	const state = useExpansionState()
 
 	return <ExpansionContext value={state}>{children}</ExpansionContext>
@@ -152,7 +136,7 @@ export function PlayerContainer({ children }: PropsWithChildren) {
 export function usePlayerExpansion() {
 	const expansion = useContext(ExpansionContext)
 
-	if (!expansion) throw new Error('Missing PlayerContainer')
+	if (!expansion) throw new Error('Missing PlayerExpansionProvider')
 
 	return expansion
 }
@@ -163,13 +147,13 @@ export function PlayerDragArea({
 	style,
 	enabled = true,
 }: PropsWithChildren<{ style?: ViewProps['style']; enabled?: boolean }>) {
-	const { progress, closing, origin } = usePlayerExpansion()
+	const { progress, closing, active } = usePlayerExpansion()
 	const { height } = useWindowDimensions()
 	const start = useSharedValue(1)
 	const distance = height * 0.72
 
 	const gesture = usePanGesture({
-		enabled: enabled && !!origin,
+		enabled: enabled && active,
 		activeOffsetY: 10,
 		failOffsetX: [-12, 12],
 		onActivate: () => {

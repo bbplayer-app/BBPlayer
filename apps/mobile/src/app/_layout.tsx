@@ -24,8 +24,8 @@ import {
 	NavigationRailOverlay,
 	NavigationRailProvider,
 } from '@/components/navigation/NavigationRail'
-import NowPlayingBar from '@/components/NowPlayingBar'
 import AppProviders from '@/components/providers'
+import PlayerContainer from '@/features/player/PlayerContainer'
 import useCheckUpdate from '@/hooks/app/useCheckUpdate'
 import { useDataCollectionSync } from '@/hooks/app/useDataCollectionSync'
 import { useFastMigrations } from '@/hooks/app/useFastMigrations'
@@ -513,7 +513,7 @@ function RootLayout() {
 						name='overlay.now_playing_bar'
 						scope={ProjectScope.Player}
 					>
-						<NowPlayingBar />
+						<PlayerContainer />
 					</SilentErrorBoundary>
 				</NavigationRailProvider>
 			</AppProviders>

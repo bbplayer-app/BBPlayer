@@ -1,16 +1,15 @@
 import type { ExtractedPalette } from '@bbplayer/image-theme-colors'
 import { Show, useValue } from '@legendapp/state/react'
-import type { ImageRef } from 'expo-image'
 import { useRouter } from 'expo-router'
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 import Animated, {
 	Easing,
+	clamp,
 	FadeIn,
 	FadeOut,
 	useAnimatedStyle,
-	useSharedValue,
 	withDelay,
 	withSequence,
 	withTiming,
@@ -18,7 +17,10 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { PlayerControls } from '@/features/player/components/controls/PlayerControls'
-import { PlayerDragArea } from '@/features/player/PlayerExpansion'
+import {
+	PlayerDragArea,
+	usePlayerExpansion,
+} from '@/features/player/PlayerExpansion'
 import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
 import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStore'
@@ -33,7 +35,7 @@ import { TransitionIndicator } from './TransitionIndicator'
 
 interface PlayerMainTabProps {
 	jumpTo: (key: string) => void
-	imageRef: ImageRef | null
+	hasArtwork: boolean
 	/** 宽屏双栏播放器：歌词常驻右栏，评论以侧边面板展示。 */
 	embedded?: boolean
 	onPresent: () => void
@@ -49,7 +51,7 @@ const SUBTITLES_HINT_DURATION = 3500
  * 用户可能在播放器内直接切换模式，所以以模式切换（而非页面进场）为触发时机。
  */
 function usePodcastSubtitlesHint(enabled: boolean) {
-	const translateX = useSharedValue(0)
+	const { hintOffset: translateX } = usePlayerExpansion()
 	const [visible, setVisible] = useState(false)
 
 	useEffect(() => {
@@ -78,6 +80,8 @@ function usePodcastSubtitlesHint(enabled: boolean) {
 		return () => {
 			clearTimeout(showTimer)
 			clearTimeout(hideTimer)
+			translateX.set(0)
+			setVisible(false)
 		}
 	}, [enabled, translateX])
 
@@ -90,7 +94,7 @@ function usePodcastSubtitlesHint(enabled: boolean) {
 
 const PlayerMainTab = memo(function PlayerMainTab({
 	jumpTo,
-	imageRef,
+	hasArtwork,
 	onPresent,
 	embedded = false,
 	palette,
@@ -101,8 +105,14 @@ const PlayerMainTab = memo(function PlayerMainTab({
 	const hasTrack = useHasCurrentTrack()
 	const mode = useValue(playbackContextStore$.context.mode)
 
+	const { active, progress } = usePlayerExpansion()
+
+	const controlsStyle = useAnimatedStyle(() => ({
+		opacity: clamp((progress.value - 0.64) / 0.24, 0, 1),
+	}))
+
 	const subtitlesHint = usePodcastSubtitlesHint(
-		mode === 'podcast' && !embedded && hasTrack,
+		active && mode === 'podcast' && !embedded && hasTrack,
 	)
 
 	const [size, setSize] = useState({ width: 0, height: 0 })
@@ -152,12 +162,13 @@ const PlayerMainTab = memo(function PlayerMainTab({
 					<TrackInfo
 						onArtistPress={handleArtistPress}
 						onPressCover={handlePressCover}
-						coverRef={imageRef}
+						hasArtwork={hasArtwork}
 					/>
 				</PlayerDragArea>
 
-				<View
+				<Animated.View
 					style={[
+						controlsStyle,
 						{ paddingBottom: insets.bottom + (compact ? 8 : 20) },
 						styles.controlsContainer,
 					]}
@@ -192,7 +203,7 @@ const PlayerMainTab = memo(function PlayerMainTab({
 							onOpenQueue={handleOpenQueue}
 						/>
 					</PlayerDragArea>
-				</View>
+				</Animated.View>
 			</Animated.View>
 		</Show>
 	)
