@@ -2,33 +2,30 @@ import { Orpheus, RepeatMode } from '@bbplayer/orpheus'
 import { useEffect } from 'react'
 import { AppState } from 'react-native'
 
-import {
-	orpheusQueryKeys,
-	useShuffleMode,
-	useSleepTimer,
-} from '@/hooks/queries/orpheus'
+import { orpheusQueryKeys } from '@/hooks/queries/orpheus'
 import { useTracedQuery } from '@/hooks/utils/useTracedQuery'
 import { queryClient } from '@/lib/config/queryClient'
 
 const repeatKey = [...orpheusQueryKeys.all, 'repeatMode'] as const
 const speedKey = [...orpheusQueryKeys.all, 'playbackSpeed'] as const
 
-export function usePlaybackOptions() {
-	const { data: shuffle = false } = useShuffleMode()
-
+export function useRepeatMode() {
 	const { data: repeat = RepeatMode.OFF } = useTracedQuery({
 		span: { name: 'player.repeat_mode' },
 		queryKey: repeatKey,
 		queryFn: () => Orpheus.getRepeatMode(),
 	})
 
+	return repeat
+}
+
+export function usePlaybackSpeed() {
 	const { data: speed = 1 } = useTracedQuery({
 		span: { name: 'player.playback_speed' },
 		queryKey: speedKey,
 		queryFn: () => Orpheus.getPlaybackSpeed(),
 	})
 
-	const { data: sleepTimer } = useSleepTimer()
 	useEffect(() => {
 		const speedSubscription = Orpheus.addListener(
 			'onPlaybackSpeedChanged',
@@ -37,18 +34,21 @@ export function usePlaybackOptions() {
 			},
 		)
 
+		return () => speedSubscription.remove()
+	}, [])
+
+	return speed
+}
+
+export function useRefreshPlaybackOptions() {
+	useEffect(() => {
 		const foreground = AppState.addEventListener('change', (state) => {
 			if (state === 'active')
 				void queryClient.invalidateQueries({ queryKey: orpheusQueryKeys.all })
 		})
 
-		return () => {
-			speedSubscription.remove()
-			foreground.remove()
-		}
+		return () => foreground.remove()
 	}, [])
-
-	return { shuffle, repeat, speed, sleepTimer }
 }
 
 export async function setPlayerShuffleMode(enabled: boolean) {

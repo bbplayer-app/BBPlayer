@@ -1,4 +1,5 @@
 import { Orpheus, SPECTRUM_SIZE } from '@bbplayer/orpheus'
+import { useValue } from '@legendapp/state/react'
 import { useEffect, useRef, useState } from 'react'
 import { AppState, View } from 'react-native'
 import { useDerivedValue, useSharedValue } from 'react-native-reanimated'
@@ -94,8 +95,8 @@ export const SpectrumVisualizer = ({
 	)
 
 	// 播放页被其他页面盖住时也要停下采集和动画
-	const { active: isFocused } = usePlayerExpansion()
-	const isVisible = isAppActive && isFocused
+	const { active$ } = usePlayerExpansion()
+	const isVisible = useValue(() => isAppActive && active$.get())
 
 	useEffect(() => {
 		const subscription = AppState.addEventListener('change', (nextAppState) => {

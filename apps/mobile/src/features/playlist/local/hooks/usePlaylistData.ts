@@ -5,7 +5,6 @@ import { useDeferredValue, useMemo, useEffect } from 'react'
 import type { PlaylistSort } from '@/features/playlist/local/sort'
 import type { PlaylistStore } from '@/features/playlist/local/stores/playlistStore'
 import {
-	usePlaylistContents,
 	useSearchTracksInPlaylist,
 	type usePlaylistContentsInfinite,
 } from '@/hooks/queries/db/playlist'
@@ -26,7 +25,6 @@ const emptyPages: PlaylistContentsData['pages'] = []
 export function usePlaylistData(
 	id: number,
 	playlistData: PlaylistContentsData | undefined,
-	isMultiPage: boolean,
 	store: PlaylistStore,
 	sort: PlaylistSort,
 ) {
@@ -34,7 +32,6 @@ export function usePlaylistData(
 	const startSearch = useValue(state$.searching)
 	const searchQuery = useValue(state$.query)
 	const deferredQuery = useDeferredValue(searchQuery)
-	const ready = !!playlistData
 	const pages = playlistData?.pages ?? emptyPages
 
 	const allLoadedTracks = useMemo(
@@ -46,10 +43,6 @@ export function usePlaylistData(
 		() => pages.flatMap((page) => page.sortKeys),
 		[pages],
 	)
-
-	// 多 P 续播按原始分 P 顺序计算，独立于展示排序。
-	const { data: parts } = usePlaylistContents(id, ready && isMultiPage)
-	const allPlaylistTracks = ready && isMultiPage ? parts : undefined
 
 	const isOffline = useIsActuallyOffline()
 
@@ -77,8 +70,6 @@ export function usePlaylistData(
 		return keys
 	}, [allLoadedTracks, startSearch, deferredQuery, searchData])
 
-	const downloadStatus = useChunkedDownloadStatus(downloadStatusKeys)
-
 	const hasQuery = startSearch && !!deferredQuery.trim()
 	useEffect(() => {
 		if (hasQuery && isSearchError)
@@ -89,8 +80,25 @@ export function usePlaylistData(
 		? (searchData ?? emptyTracks)
 		: allLoadedTracks
 
+	return {
+		startSearch,
+		isStale: searchQuery !== deferredQuery,
+		allLoadedSortKeys,
+		isOffline,
+		downloadStatusKeys,
+		finalPlaylistData,
+	}
+}
+
+export function usePlaylistDownloadStatus(
+	downloadStatusKeys: string[],
+	finalPlaylistData: PlaylistContentsData['pages'][number]['tracks'],
+	isOffline: boolean,
+) {
+	const downloadStatus = useChunkedDownloadStatus(downloadStatusKeys)
+
 	const playableOfflineKeys = useMemo(() => {
-		if (!isOffline || !ready) return undefined
+		if (!isOffline) return undefined
 
 		const keys = new Set<string>()
 		const urisToCheck: { uniqueKey: string; uri: string }[] = []
@@ -122,16 +130,7 @@ export function usePlaylistData(
 		}
 
 		return keys
-	}, [ready, isOffline, finalPlaylistData, downloadStatus])
+	}, [isOffline, finalPlaylistData, downloadStatus])
 
-	return {
-		startSearch,
-		isStale: searchQuery !== deferredQuery,
-		allLoadedSortKeys,
-		allPlaylistTracks,
-		isOffline,
-		playableOfflineKeys,
-		downloadStatus,
-		finalPlaylistData,
-	}
+	return { downloadStatus, playableOfflineKeys }
 }

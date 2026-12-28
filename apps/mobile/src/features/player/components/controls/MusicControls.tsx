@@ -6,10 +6,11 @@ import { useTheme } from 'react-native-paper'
 import IconButton from '@/components/common/IconButton'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import {
-	usePlaybackOptions,
+	useRepeatMode,
 	setPlayerRepeatMode,
 	setPlayerShuffleMode,
 } from '@/hooks/player/usePlaybackOptions'
+import { useShuffleMode } from '@/hooks/queries/orpheus'
 import { usePlayerCommentsPaneStore } from '@/hooks/stores/usePlayerCommentsPaneStore'
 import { toastAndLogError } from '@/utils/error-handling'
 import * as Haptics from '@/utils/haptics'
@@ -18,6 +19,67 @@ import {
 	MainPlaybackControls,
 	SecondaryPlaybackControls,
 } from './PlayerControlContent'
+
+function ShuffleButton() {
+	const { colors } = useTheme()
+	const { data: shuffleMode = false } = useShuffleMode()
+
+	return (
+		<IconButton
+			icon={shuffleMode ? 'shuffle-variant' : 'shuffle-disabled'}
+			size={24}
+			iconColor={shuffleMode ? colors.primary : colors.onSurfaceVariant}
+			onPress={async () => {
+				void Haptics.performHaptics(Haptics.AndroidHaptics.Confirm)
+
+				try {
+					await setPlayerShuffleMode(!shuffleMode)
+				} catch (error) {
+					toastAndLogError('修改随机播放失败', error, 'Player.Controls')
+
+					return
+				}
+			}}
+			testID='player-mode-shuffle'
+		/>
+	)
+}
+
+function RepeatButton() {
+	const { colors } = useTheme()
+	const repeatMode = useRepeatMode()
+
+	return (
+		<IconButton
+			icon={
+				repeatMode === RepeatMode.OFF
+					? 'repeat-off'
+					: repeatMode === RepeatMode.TRACK
+						? 'repeat-once'
+						: 'repeat'
+			}
+			size={24}
+			iconColor={
+				repeatMode !== RepeatMode.OFF ? colors.primary : colors.onSurfaceVariant
+			}
+			onPress={() => {
+				void Haptics.performHaptics(Haptics.AndroidHaptics.Confirm)
+
+				const nextMode =
+					repeatMode === RepeatMode.OFF
+						? RepeatMode.TRACK
+						: repeatMode === RepeatMode.TRACK
+							? RepeatMode.QUEUE
+							: RepeatMode.OFF
+
+				void setPlayerRepeatMode(nextMode).catch((error: unknown) =>
+					toastAndLogError('修改循环模式失败', error, 'Player.Controls'),
+				)
+			}}
+			testID='player-mode-repeat'
+		/>
+	)
+}
 
 export function MusicControls({
 	onOpenQueue,
@@ -30,7 +92,6 @@ export function MusicControls({
 	compact?: boolean
 }) {
 	const { colors } = useTheme()
-	const { shuffle: shuffleMode, repeat: repeatMode } = usePlaybackOptions()
 	const currentTrack = useCurrentTrack()
 	const router = useRouter()
 
@@ -44,53 +105,8 @@ export function MusicControls({
 				<MainPlaybackControls size={compact ? 'compact' : 'normal'} />
 			</View>
 			<SecondaryPlaybackControls compact={compact}>
-				<IconButton
-					icon={shuffleMode ? 'shuffle-variant' : 'shuffle-disabled'}
-					size={24}
-					iconColor={shuffleMode ? colors.primary : colors.onSurfaceVariant}
-					onPress={async () => {
-						void Haptics.performHaptics(Haptics.AndroidHaptics.Confirm)
-
-						try {
-							await setPlayerShuffleMode(!shuffleMode)
-						} catch (error) {
-							toastAndLogError('修改随机播放失败', error, 'Player.Controls')
-
-							return
-						}
-					}}
-					testID='player-mode-shuffle'
-				/>
-				<IconButton
-					icon={
-						repeatMode === RepeatMode.OFF
-							? 'repeat-off'
-							: repeatMode === RepeatMode.TRACK
-								? 'repeat-once'
-								: 'repeat'
-					}
-					size={24}
-					iconColor={
-						repeatMode !== RepeatMode.OFF
-							? colors.primary
-							: colors.onSurfaceVariant
-					}
-					onPress={() => {
-						void Haptics.performHaptics(Haptics.AndroidHaptics.Confirm)
-
-						const nextMode =
-							repeatMode === RepeatMode.OFF
-								? RepeatMode.TRACK
-								: repeatMode === RepeatMode.TRACK
-									? RepeatMode.QUEUE
-									: RepeatMode.OFF
-
-						void setPlayerRepeatMode(nextMode).catch((error: unknown) =>
-							toastAndLogError('修改循环模式失败', error, 'Player.Controls'),
-						)
-					}}
-					testID='player-mode-repeat'
-				/>
+				<ShuffleButton />
+				<RepeatButton />
 				<IconButton
 					icon='comment-text-outline'
 					size={24}

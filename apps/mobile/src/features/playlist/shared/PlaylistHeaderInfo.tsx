@@ -1,3 +1,4 @@
+import { Computed } from '@legendapp/state/react'
 import * as Clipboard from 'expo-clipboard'
 import type { ReactNode } from 'react'
 import { StyleSheet, View } from 'react-native'
@@ -27,8 +28,7 @@ export function PlaylistHeaderInfo({
 }) {
 	const sidebar = usePlaylistSidebar()
 
-	const { showFullTitle, setShowFullTitle, size, titleHeight, progress } =
-		collapse
+	const { showFullTitle$, size, titleHeight$, progress } = collapse
 
 	const metaStyle = useAnimatedStyle(() => ({
 		opacity: sidebar ? 1 : clamp(1 - progress.value * 1.6, 0, 1),
@@ -59,7 +59,7 @@ export function PlaylistHeaderInfo({
 			>
 				<TouchableRipple
 					accessibilityLabel={playlist.title}
-					onPress={() => setShowFullTitle(!showFullTitle)}
+					onPress={() => showFullTitle$.toggle()}
 					onLongPress={async () => {
 						const result = await Clipboard.setStringAsync(playlist.title)
 
@@ -70,18 +70,22 @@ export function PlaylistHeaderInfo({
 						}
 					}}
 				>
-					{sidebar ? (
-						<PlaylistTitle
-							id={playlist.id}
-							variant='titleLarge'
-							libraryLineLimit={playlist.placeholderSource ? 1 : undefined}
-							numberOfLines={showFullTitle ? undefined : 2}
-						>
-							{playlist.title}
-						</PlaylistTitle>
-					) : (
-						<View style={{ height: titleHeight }} />
-					)}
+					<Computed>
+						{() =>
+							sidebar ? (
+								<PlaylistTitle
+									id={playlist.id}
+									variant='titleLarge'
+									libraryLineLimit={playlist.placeholderSource ? 1 : undefined}
+									numberOfLines={showFullTitle$.get() ? undefined : 2}
+								>
+									{playlist.title}
+								</PlaylistTitle>
+							) : (
+								<View style={{ height: titleHeight$.get() }} />
+							)
+						}
+					</Computed>
 				</TouchableRipple>
 
 				<Animated.View style={metaStyle}>{children}</Animated.View>

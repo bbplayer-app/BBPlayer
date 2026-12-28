@@ -150,16 +150,18 @@ const PlayerContent = memo(function PlayerContent() {
 		miniTitlePosition,
 		progress,
 		closing,
-		origin,
-		setOrigin,
+		origin$,
 		cover,
 		title,
-		active,
+		active$,
 		scrollX,
 		hintOffset,
 		titleTravel,
 		titleHandoff,
 	} = usePlayerExpansion()
+
+	const origin = useValue(origin$)
+	const active = useValue(active$)
 
 	const { width: windowWidth, height } = useWindowDimensions()
 
@@ -273,10 +275,14 @@ const PlayerContent = memo(function PlayerContent() {
 	}, [miniTitlePosition, titleX, titleY])
 
 	const openPlayer = useCallback(() => {
-		if (origin || active) return
-		setOrigin({ bottom: bottomMargin, padding: bottomPadding, color: barColor })
+		if (origin$.peek() || active$.peek()) return
+		origin$.set({
+			bottom: bottomMargin,
+			padding: bottomPadding,
+			color: barColor,
+		})
 		router.navigate('/player')
-	}, [active, origin, setOrigin, bottomMargin, bottomPadding, barColor, router])
+	}, [active$, origin$, bottomMargin, bottomPadding, barColor, router])
 
 	const distance = height * 0.72
 	const start = useSharedValue(0)

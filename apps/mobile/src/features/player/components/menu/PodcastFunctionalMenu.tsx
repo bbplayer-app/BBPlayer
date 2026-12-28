@@ -5,10 +5,11 @@ import { Divider, List, useTheme } from 'react-native-paper'
 
 import useCurrentTrackSource from '@/hooks/player/useCurrentTrackSource'
 import {
-	usePlaybackOptions,
+	useRepeatMode,
 	setPlayerRepeatMode,
 	setPlayerShuffleMode,
 } from '@/hooks/player/usePlaybackOptions'
+import { useShuffleMode } from '@/hooks/queries/orpheus'
 import { usePlayerCommentsPaneStore } from '@/hooks/stores/usePlayerCommentsPaneStore'
 import { usePlayerStore } from '@/hooks/stores/usePlayerStore'
 import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
@@ -87,7 +88,8 @@ const report = (error: unknown) =>
 	toastAndLogError('更新播放设置失败', error, 'Player.Mode')
 
 const PodcastPlaybackSettings = memo(function PodcastPlaybackSettings() {
-	const { shuffle, repeat } = usePlaybackOptions()
+	const { data: shuffle = false } = useShuffleMode()
+	const repeat = useRepeatMode()
 	const { colors } = useTheme()
 
 	return (

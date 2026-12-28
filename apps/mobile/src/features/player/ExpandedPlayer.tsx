@@ -1,7 +1,7 @@
 import type { ExtractedPalette } from '@bbplayer/image-theme-colors'
 import ImageThemeColors from '@bbplayer/image-theme-colors'
 import { Orpheus, useIsPlaying } from '@bbplayer/orpheus'
-import { Computed, useObserveEffect } from '@legendapp/state/react'
+import { Computed, useObserveEffect, useValue } from '@legendapp/state/react'
 import { Image, type ImageRef } from 'expo-image'
 import { NavigationBar } from 'expo-navigation-bar'
 import {
@@ -222,13 +222,10 @@ const ExpandedPlayer = memo(function ExpandedPlayer({
 		(state) => state.isMounted,
 	)
 
-	const {
-		progress,
-		closing,
-		active: isFocused,
-		handleBackRef,
-		scrollX,
-	} = usePlayerExpansion()
+	const { progress, closing, active$, handleBackRef, scrollX } =
+		usePlayerExpansion()
+
+	const isFocused = useValue(active$)
 
 	const { width, height } = useWindowDimensions()
 	const { isTwoPane } = useResponsiveLayout()

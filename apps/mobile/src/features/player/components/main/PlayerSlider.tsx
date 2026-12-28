@@ -1,4 +1,5 @@
 import { useIsPlaying } from '@bbplayer/orpheus'
+import { useValue } from '@legendapp/state/react'
 import Color from 'color'
 import { WavySlider } from 'expo-wavy-slider'
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
@@ -152,8 +153,9 @@ export const PlayerSlider = memo(function PlayerSlider({
 
 	const activePlayIconIndex = useSkinStore((state) => state.activePlayIconIndex)
 	const { position, duration, buffered } = usePlaybackClock()
-	const { active, progress } = usePlayerExpansion()
-	const isPlaying = useIsPlaying() && active
+	const { active$, progress } = usePlayerExpansion()
+	const playbackRunning = useIsPlaying()
+	const isPlaying = useValue(() => playbackRunning && active$.get())
 
 	const isScrubbing = useSharedValue(false)
 	const scrubPosition = useSharedValue(0)

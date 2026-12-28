@@ -24,6 +24,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import ActivityIndicator from '@/components/common/ActivityIndicator'
 import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
+import { usePlaylistDownloadStatus } from '@/features/playlist/local/hooks/usePlaylistData'
 import type { PlaylistStore } from '@/features/playlist/local/stores/playlistStore'
 import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import usePreventRemove from '@/hooks/router/usePreventRemove'
@@ -46,7 +47,7 @@ interface LocalTrackListProps extends Omit<
 	/** 所属的播放列表信息 */
 	playlist: Playlist
 	/** 点击曲目时的处理函数 */
-	handleTrackPress: (track: Track) => void
+	handleTrackPress: (track: Track, playableOfflineKeys?: Set<string>) => void
 	/** 生成曲目菜单项的函数 */
 	trackMenuItems: (
 		track: Track,
@@ -64,10 +65,7 @@ interface LocalTrackListProps extends Omit<
 	isStale?: boolean
 	/** 当前设备是否处于无网络离线状态 */
 	isOffline?: boolean
-	/** 在离线状态下，哪些歌曲的 uniqueKey 是被完整缓存可以播放的 */
-	playableOfflineKeys?: Set<string>
-	/** 曲目 uniqueKey 到下载状态的映射，由页面统一查询后传入 */
-	downloadStatus?: Record<string, DownloadState>
+	downloadStatusKeys: string[]
 	/** 是否处于搜索状态 */
 	isSearching?: boolean
 	/** 在 selectMode 下长按拖拽把手时触发 */
@@ -93,10 +91,8 @@ type RowActions = Pick<
 }
 
 type RowData = RowActions &
-	Pick<
-		LocalTrackListProps,
-		'downloadStatus' | 'isStale' | 'isOffline' | 'playableOfflineKeys'
-	>
+	Pick<LocalTrackListProps, 'isStale' | 'isOffline'> &
+	ReturnType<typeof usePlaylistDownloadStatus>
 
 function TrackDivider() {
 	return <Divider />
@@ -302,7 +298,7 @@ const HighFreqButton = ({
 export function LocalTrackList({
 	tracks,
 	playlist,
-	handleTrackPress,
+	handleTrackPress: playTrack,
 	trackMenuItems,
 	store,
 	ListHeaderComponent,
@@ -310,9 +306,8 @@ export function LocalTrackList({
 	isFetchingNextPage,
 	hasNextPage,
 	isStale,
-	isOffline,
-	playableOfflineKeys,
-	downloadStatus,
+	isOffline = false,
+	downloadStatusKeys,
 	isSearching,
 	listRef,
 	onDragStart,
@@ -321,6 +316,17 @@ export function LocalTrackList({
 	ListFooterComponent,
 	...legendListProps
 }: LocalTrackListProps) {
+	const { downloadStatus, playableOfflineKeys } = usePlaylistDownloadStatus(
+		downloadStatusKeys,
+		tracks,
+		isOffline,
+	)
+
+	const handleTrackPress = useCallback(
+		(track: Track) => playTrack(track, playableOfflineKeys),
+		[playTrack, playableOfflineKeys],
+	)
+
 	const haveTrack = useHasCurrentTrack()
 	const insets = useSafeAreaInsets()
 	const theme = useTheme()

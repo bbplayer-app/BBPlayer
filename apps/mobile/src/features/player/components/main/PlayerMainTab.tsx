@@ -103,16 +103,21 @@ const PlayerMainTab = memo(function PlayerMainTab({
 	const insets = useSafeAreaInsets()
 	const { colors } = useTheme()
 	const hasTrack = useHasCurrentTrack()
-	const mode = useValue(playbackContextStore$.context.mode)
 
-	const { active, progress } = usePlayerExpansion()
+	const { active$, progress } = usePlayerExpansion()
 
 	const controlsStyle = useAnimatedStyle(() => ({
 		opacity: clamp((progress.value - 0.64) / 0.24, 0, 1),
 	}))
 
 	const subtitlesHint = usePodcastSubtitlesHint(
-		active && mode === 'podcast' && !embedded && hasTrack,
+		useValue(
+			() =>
+				!embedded &&
+				hasTrack &&
+				playbackContextStore$.context.mode.get() === 'podcast' &&
+				active$.get(),
+		),
 	)
 
 	const [size, setSize] = useState({ width: 0, height: 0 })

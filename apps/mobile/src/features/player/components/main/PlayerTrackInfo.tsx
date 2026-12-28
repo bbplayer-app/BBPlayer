@@ -1,5 +1,5 @@
 import { useIsPlaying, useSpectrumVisualizerEnabled } from '@bbplayer/orpheus'
-import { Computed } from '@legendapp/state/react'
+import { Computed, useValue } from '@legendapp/state/react'
 import { LinearGradient } from 'expo-linear-gradient'
 import { memo, useEffect, useState, useRef, useLayoutEffect } from 'react'
 import {
@@ -30,6 +30,43 @@ import {
 } from '@/theme/dimensions'
 import { getGradientColors } from '@/utils/color'
 
+function TrackLikeButton({ bvid }: { bvid: string }) {
+	const { colors } = useTheme()
+	const { active$ } = usePlayerExpansion()
+	const active = useValue(active$)
+	const [thumbUpBurstSignal, setThumbUpBurstSignal] = useState(0)
+	const activeSkin = useActiveSkin()
+
+	const { data: isThumbUp, isPending: isThumbUpPending } = useGetVideoIsThumbUp(
+		active ? bvid : undefined,
+	)
+
+	const { mutate: doThumbUpAction } = useThumbUpVideo()
+
+	function onThumbUpPress() {
+		if (isThumbUpPending) return
+
+		if (!isThumbUp) setThumbUpBurstSignal((signal) => signal + 1)
+		doThumbUpAction({ bvid, like: !isThumbUp })
+	}
+
+	return (
+		<View style={styles.thumbUpButtonContainer}>
+			<SkinThumbUpBurst
+				skin={activeSkin}
+				playSignal={thumbUpBurstSignal}
+			/>
+			<IconButton
+				testID='player-thumb-up'
+				icon={isThumbUp ? 'heart' : 'heart-outline'}
+				size={24}
+				iconColor={isThumbUp ? colors.error : colors.onSurfaceVariant}
+				onPress={onThumbUpPress}
+			/>
+		</View>
+	)
+}
+
 export const TrackInfo = memo(function TrackInfo({
 	onArtistPress,
 	onPressCover,
@@ -49,7 +86,6 @@ export const TrackInfo = memo(function TrackInfo({
 		title,
 		titleHandoff,
 		titleTravel,
-		active,
 	} = usePlayerExpansion()
 
 	const artworkRef = useRef<ViewInstance>(null)
@@ -115,21 +151,9 @@ export const TrackInfo = memo(function TrackInfo({
 	const currentTrack = useCurrentTrack()
 	const isPlaying = useIsPlaying()
 	const [isTitleExpanded, setIsTitleExpanded] = useState(false)
-	const [thumbUpBurstSignal, setThumbUpBurstSignal] = useState(0)
-	const activeSkin = useActiveSkin()
 	const pureWhiteBackground = useAppStore((s) => s.settings.pureWhiteBackground)
 
 	const enableSpectrumVisualizer = useSpectrumVisualizerEnabled()
-
-	const { data: isThumbUp, isPending: isThumbUpPending } = useGetVideoIsThumbUp(
-		active && currentTrack?.source === 'bilibili'
-			? currentTrack?.bilibiliMetadata.bvid
-			: undefined,
-	)
-
-	const { mutate: doThumbUpAction } = useThumbUpVideo()
-
-	const isBilibiliVideo = currentTrack?.source === 'bilibili'
 
 	const { color1, color2 } = getGradientColors(
 		currentTrack?.title ?? '',
@@ -141,19 +165,6 @@ export const TrackInfo = memo(function TrackInfo({
 		(currentTrack.title.length > 0
 			? currentTrack?.title.charAt(0).toUpperCase()
 			: undefined)
-
-	const onThumbUpPress = () => {
-		if (isThumbUpPending || !isBilibiliVideo || !currentTrack) return
-
-		if (!isThumbUp) {
-			setThumbUpBurstSignal((signal) => signal + 1)
-		}
-
-		doThumbUpAction({
-			bvid: currentTrack.bilibiliMetadata.bvid,
-			like: !isThumbUp,
-		})
-	}
 
 	useEffect(() => {
 		setIsTitleExpanded(false)
@@ -330,20 +341,8 @@ export const TrackInfo = memo(function TrackInfo({
 							)}
 						</Animated.View>
 					</Animated.View>
-					{isBilibiliVideo && (
-						<View style={styles.thumbUpButtonContainer}>
-							<SkinThumbUpBurst
-								skin={activeSkin}
-								playSignal={thumbUpBurstSignal}
-							/>
-							<IconButton
-								testID='player-thumb-up'
-								icon={isThumbUp ? 'heart' : 'heart-outline'}
-								size={24}
-								iconColor={isThumbUp ? colors.error : colors.onSurfaceVariant}
-								onPress={onThumbUpPress}
-							/>
-						</View>
+					{currentTrack.source === 'bilibili' && (
+						<TrackLikeButton bvid={currentTrack.bilibiliMetadata.bvid} />
 					)}
 				</View>
 			</View>

@@ -1,6 +1,5 @@
-import { Orpheus } from '@bbplayer/orpheus'
 import { Icon } from '@expo/ui'
-import { useValue } from '@legendapp/state/react'
+import { Computed, Show, useObservable, useValue } from '@legendapp/state/react'
 import type { TrueSheet } from '@lodev09/react-native-true-sheet'
 import { and, eq } from 'drizzle-orm'
 import { useImage } from 'expo-image'
@@ -47,7 +46,6 @@ import {
 	createPlaylistStore,
 	type PlaylistStore,
 } from '@/features/playlist/local/stores/playlistStore'
-import { useMultiPageResume } from '@/features/playlist/resume/useMultiPageResume'
 import {
 	appBarHeight,
 	CollapsingPlaylistHeader,
@@ -208,6 +206,43 @@ const deletePlaylistDialogPrompt = (
 	return <Text>确定要删除此播放列表吗？</Text>
 }
 
+function SyncFailureAction({
+	playlistId,
+	onPress,
+}: {
+	playlistId: number
+	onPress: () => void
+}) {
+	const { colors } = useTheme()
+
+	const { data: syncFailures } = useLiveQuery(
+		schema.playlistSyncQueue,
+		db
+			.select({ id: schema.playlistSyncQueue.id })
+			.from(schema.playlistSyncQueue)
+			.where(
+				and(
+					eq(schema.playlistSyncQueue.playlistId, playlistId),
+					eq(schema.playlistSyncQueue.status, 'failed'),
+				),
+			)
+			.limit(1),
+		[playlistId],
+	)
+
+	if (!syncFailures?.length) return null
+
+	return (
+		<Appbar.Action
+			testID='local-playlist-sync-failures'
+			icon='alert-circle'
+			color={colors.error}
+			onPress={onPress}
+			accessibilityLabel='同步失败'
+		/>
+	)
+}
+
 export default function LocalPlaylistPage() {
 	const focused = useIsFocused()
 
@@ -279,24 +314,21 @@ function LocalPlaylistContent({
 	const isSorted = !isCustomSort(sort)
 	const theme = useTheme()
 	const { colors } = theme
-	const [playerPreferenceVisible, setPlayerPreferenceVisible] = useState(false)
+	const playerPreferenceVisible$ = useObservable(false)
 	const router = useRouter()
 	const bbplayerToken = useAppStore((state) => state.bbplayerToken)
 	const [store] = useState(createPlaylistStore)
 	const { state$ } = store
 	const selectMode = useValue(state$.selecting)
-	const isMultiPage = playlistMetadata.type === 'multi_page'
 
 	const {
 		startSearch,
 		isStale,
 		allLoadedSortKeys,
-		allPlaylistTracks,
 		isOffline,
-		playableOfflineKeys,
-		downloadStatus,
+		downloadStatusKeys,
 		finalPlaylistData,
-	} = usePlaylistData(Number(id), contents?.data, isMultiPage, store, sort)
+	} = usePlaylistData(Number(id), contents?.data, store, sort)
 
 	const { listRef, handleDoubleTap } = useDoubleTapScrollToTop()
 	const { isTwoPane } = useResponsiveLayout()
@@ -304,10 +336,8 @@ function LocalPlaylistContent({
 
 	const membersSheetRef = useRef<TrueSheet>(null)
 	const syncFailuresSheetRef = useRef<TrueSheet>(null)
-	const [membersSheetMounted, setMembersSheetMounted] = useState(false)
-
-	const [syncFailuresSheetMounted, setSyncFailuresSheetMounted] =
-		useState(false)
+	const membersSheetMounted$ = useObservable(false)
+	const syncFailuresSheetMounted$ = useObservable(false)
 
 	const setMembersSheetRef = useCallback((sheet: TrueSheet | null) => {
 		membersSheetRef.current = sheet
@@ -361,8 +391,8 @@ function LocalPlaylistContent({
 			return
 		}
 
-		setMembersSheetMounted(true)
-	}, [])
+		membersSheetMounted$.set(true)
+	}, [membersSheetMounted$])
 
 	const presentSyncFailuresSheet = useCallback(() => {
 		if (syncFailuresSheetRef.current) {
@@ -371,8 +401,8 @@ function LocalPlaylistContent({
 			return
 		}
 
-		setSyncFailuresSheetMounted(true)
-	}, [])
+		syncFailuresSheetMounted$.set(true)
+	}, [syncFailuresSheetMounted$])
 
 	const handlePressShareMember = () => {
 		if (isSharedLoggedOut) {
@@ -451,39 +481,8 @@ function LocalPlaylistContent({
 	const { playAll, handleTrackPress } = useLocalPlaylistPlayer(
 		Number(id),
 		isOffline,
-		playableOfflineKeys,
 		sort,
 	)
-
-	// 完整歌单是自定义顺序，也就是同步时的分 P 顺序，按它数第几 P、找下一 P，不受页面排序影响
-	const multiPageParts = useMemo(
-		() =>
-			isMultiPage
-				? (allPlaylistTracks ?? []).filter(
-						(track) => track.source === 'bilibili',
-					)
-				: [],
-		[isMultiPage, allPlaylistTracks],
-	)
-
-	const { resumePart, isResumePartInPlayer, resumeCard } = useMultiPageResume(
-		multiPageParts[0]?.bilibiliMetadata.bvid,
-		multiPageParts,
-	)
-
-	const handleResume = useCallback(() => {
-		if (!resumePart) return
-
-		// 播放器里暂停着的就是这一 P：接着放，不再重新加队列
-		if (isResumePartInPlayer) {
-			void Orpheus.play()
-		} else {
-			// 和播放全部一样把整个列表放进队列，从这一 P 开始，后面的分 P 接着放
-			void playAll(resumePart.uniqueKey)
-		}
-
-		state$.locateKey.set(resumePart.uniqueKey)
-	}, [resumePart, isResumePartInPlayer, playAll, state$])
 
 	const pullingIcon = useMemo(
 		() => () => (
@@ -601,24 +600,6 @@ function LocalPlaylistContent({
 		pullSharedPlaylist,
 	])
 
-	const { data: syncFailures } = useLiveQuery(
-		schema.playlistSyncQueue,
-		db
-			.select({ id: schema.playlistSyncQueue.id })
-			.from(schema.playlistSyncQueue)
-			.where(
-				and(
-					eq(schema.playlistSyncQueue.playlistId, playlistMetadata?.id ?? -1),
-					eq(schema.playlistSyncQueue.status, 'failed'),
-				),
-			)
-			.limit(1),
-		[playlistMetadata?.id],
-	)
-
-	const hasSyncFailures =
-		!!playlistMetadata?.shareId && (syncFailures?.length ?? 0) > 0
-
 	const canDragReorder =
 		selectMode &&
 		playlistMetadata.type === 'local' &&
@@ -657,7 +638,7 @@ function LocalPlaylistContent({
 		menu.add({
 			title: '播放器偏好',
 			image: PREFERRED_ICON,
-			onPress: () => setPlayerPreferenceVisible(true),
+			onPress: () => playerPreferenceVisible$.set(true),
 		})
 
 		menu.add({
@@ -810,8 +791,8 @@ function LocalPlaylistContent({
 			collapse={collapse}
 			playlist={playlistMetadata}
 			onClickPlayAll={playAll}
-			resumeCard={resumeCard}
-			onClickResume={handleResume}
+			ready={!loading}
+			store={store}
 			onClickSync={handleSync}
 			onClickCopyToLocalPlaylist={() =>
 				openModal('DuplicateLocalPlaylist', {
@@ -840,11 +821,15 @@ function LocalPlaylistContent({
 			pointerEvents={loading ? 'none' : 'auto'}
 			style={[styles.container, { backgroundColor }]}
 		>
-			<PlaylistPlayerPreferenceDialog
-				playlist={playlistMetadata}
-				visible={playerPreferenceVisible}
-				onDismiss={() => setPlayerPreferenceVisible(false)}
-			/>
+			<Computed>
+				{() => (
+					<PlaylistPlayerPreferenceDialog
+						playlist={playlistMetadata}
+						visible={playerPreferenceVisible$.get()}
+						onDismiss={() => playerPreferenceVisible$.set(false)}
+					/>
+				)}
+			</Computed>
 			<Appbar.Header
 				elevated
 				style={{ backgroundColor: 'transparent' }}
@@ -875,13 +860,10 @@ function LocalPlaylistContent({
 							style={{ flex: 1, height: appBarHeight }}
 							onPress={handleDoubleTap}
 						/>
-						{playlistMetadata.shareId && hasSyncFailures && (
-							<Appbar.Action
-								testID='local-playlist-sync-failures'
-								icon='alert-circle'
-								color={colors.error}
+						{playlistMetadata.shareId && (
+							<SyncFailureAction
+								playlistId={playlistMetadata.id}
 								onPress={presentSyncFailuresSheet}
-								accessibilityLabel='同步失败'
 							/>
 						)}
 						{isPullingShared && (
@@ -949,8 +931,7 @@ function LocalPlaylistContent({
 							store={store}
 							isOffline={isOffline}
 							isSearching={startSearch}
-							playableOfflineKeys={playableOfflineKeys}
-							downloadStatus={downloadStatus}
+							downloadStatusKeys={downloadStatusKeys}
 							onEndReached={
 								contents?.hasNextPage &&
 								!startSearch &&
@@ -1026,18 +1007,22 @@ function LocalPlaylistContent({
 				)}
 			</PlaylistDetailLayout>
 
-			{membersSheetMounted && (
-				<SharedPlaylistMembersSheet
-					ref={setMembersSheetRef}
-					shareId={playlistMetadata.shareId}
-				/>
-			)}
-			{syncFailuresSheetMounted && (
-				<SyncFailuresSheet
-					ref={setSyncFailuresSheetRef}
-					playlistId={playlistMetadata.id}
-				/>
-			)}
+			<Show if={membersSheetMounted$}>
+				{() => (
+					<SharedPlaylistMembersSheet
+						ref={setMembersSheetRef}
+						shareId={playlistMetadata.shareId}
+					/>
+				)}
+			</Show>
+			<Show if={syncFailuresSheetMounted$}>
+				{() => (
+					<SyncFailuresSheet
+						ref={setSyncFailuresSheetRef}
+						playlistId={playlistMetadata.id}
+					/>
+				)}
+			</Show>
 		</View>
 	)
 }

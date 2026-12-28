@@ -18,10 +18,12 @@ import IconButton from '@/components/common/IconButton'
 import { usePlaylistSidebar } from '@/components/layout/PlaylistDetailLayout'
 import { alert } from '@/components/modals/AlertModal'
 import type { PlaylistDetail } from '@/features/playlist/local/hooks/usePlaylistDetail'
+import type { PlaylistStore } from '@/features/playlist/local/stores/playlistStore'
 import { ResumeCard } from '@/features/playlist/resume/ResumeCard'
-import type { ResumeCardInfo } from '@/features/playlist/resume/useMultiPageResume'
+import { useMultiPageResume } from '@/features/playlist/resume/useMultiPageResume'
 import type { PlaylistCollapse } from '@/features/playlist/shared/CollapsingPlaylistHeader'
 import { PlaylistHeaderInfo } from '@/features/playlist/shared/PlaylistHeaderInfo'
+import { usePlaylistContents } from '@/hooks/queries/db/playlist'
 import type { SharedPlaylistMember } from '@/hooks/queries/sharedPlaylistMembers'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import { playlistService } from '@/lib/services/playlistService'
@@ -36,10 +38,9 @@ const showDetails = FadeIn.delay(220).duration(160)
 interface PlaylistHeaderProps {
 	collapse: PlaylistCollapse
 	playlist: PlaylistDetail
-	onClickPlayAll: () => void
-	/** 多 P 视频的续播卡片内容，没有时不显示卡片 */
-	resumeCard?: ResumeCardInfo
-	onClickResume?: () => void
+	onClickPlayAll: (startFromId?: string) => void
+	ready: boolean
+	store: PlaylistStore
 	onClickSync: () => void
 	onClickCopyToLocalPlaylist: () => void
 	/** 当作者为 bilibili 时触发。可选，未提供时仅视觉提示不响应 */
@@ -95,6 +96,70 @@ function buildSubtitlePieces(playlist: PlaylistDetail): SubtitlePieces {
 	return { isLocal, authorName, authorClickable, countText, syncLine }
 }
 
+function LocalResumeCard({
+	playlist,
+	store,
+	ready,
+	onClickPlayAll,
+	secondaryButtonContainerColor,
+	secondaryButtonIconColor,
+}: Pick<
+	PlaylistHeaderProps,
+	| 'playlist'
+	| 'store'
+	| 'ready'
+	| 'onClickPlayAll'
+	| 'secondaryButtonContainerColor'
+	| 'secondaryButtonIconColor'
+>) {
+	const sidebar = usePlaylistSidebar()
+	const { data: allPlaylistTracks } = usePlaylistContents(playlist.id, ready)
+	const { state$ } = store
+
+	// 完整歌单是自定义顺序，也就是同步时的分 P 顺序，按它数第几 P、找下一 P，不受页面排序影响
+	const multiPageParts = useMemo(
+		() =>
+			ready
+				? (allPlaylistTracks ?? []).filter(
+						(track) => track.source === 'bilibili',
+					)
+				: [],
+		[ready, allPlaylistTracks],
+	)
+
+	const { resumePart, isResumePartInPlayer, resumeCard } = useMultiPageResume(
+		multiPageParts[0]?.bilibiliMetadata.bvid,
+		multiPageParts,
+	)
+
+	const handleResume = useCallback(() => {
+		if (!resumePart) return
+
+		// 播放器里暂停着的就是这一 P：接着放，不再重新加队列
+		if (isResumePartInPlayer) {
+			void Orpheus.play()
+		} else {
+			// 和播放全部一样把整个列表放进队列，从这一 P 开始，后面的分 P 接着放
+			onClickPlayAll(resumePart.uniqueKey)
+		}
+
+		state$.locateKey.set(resumePart.uniqueKey)
+	}, [resumePart, isResumePartInPlayer, onClickPlayAll, state$])
+
+	if (!resumeCard) return null
+
+	return (
+		<View style={[styles.resumeCard, sidebar && styles.sidebarResumeCard]}>
+			<ResumeCard
+				info={resumeCard}
+				onPress={handleResume}
+				containerColor={secondaryButtonContainerColor}
+				contentColor={secondaryButtonIconColor}
+			/>
+		</View>
+	)
+}
+
 /**
  * 播放列表头部组件。
  */
@@ -102,8 +167,8 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 	collapse,
 	playlist,
 	onClickPlayAll,
-	resumeCard,
-	onClickResume,
+	ready,
+	store,
 	onClickSync,
 	onClickCopyToLocalPlaylist,
 	onPressAuthor,
@@ -118,8 +183,6 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 	const sidebar = usePlaylistSidebar()
 	const { fromLibrary } = useLocalSearchParams<{ fromLibrary?: string }>()
 	const entering = fromLibrary === '1' ? showDetails : undefined
-	const showResumeCard = !!resumeCard && !!onClickResume
-
 	const router = useRouter()
 	const { colors } = useTheme()
 
@@ -354,7 +417,6 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 				style={[
 					styles.actionsContainer,
 					sidebar && styles.sidebarActionsContainer,
-					{ marginBottom: playlist.description || showResumeCard ? 0 : 16 },
 				]}
 			>
 				<View
@@ -420,22 +482,18 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 				</View>
 			</Animated.View>
 
-			{resumeCard && onClickResume && (
-				<View
-					style={[
-						styles.resumeCard,
-						sidebar && styles.sidebarResumeCard,
-						{ marginBottom: playlist.description ? 0 : 16 },
-					]}
-				>
-					<ResumeCard
-						info={resumeCard}
-						onPress={onClickResume}
-						containerColor={secondaryButtonContainerColor}
-						contentColor={secondaryButtonIconColor}
-					/>
-				</View>
+			{playlist.type === 'multi_page' && (
+				<LocalResumeCard
+					playlist={playlist}
+					store={store}
+					ready={ready}
+					onClickPlayAll={onClickPlayAll}
+					secondaryButtonContainerColor={secondaryButtonContainerColor}
+					secondaryButtonIconColor={secondaryButtonIconColor}
+				/>
 			)}
+
+			{!playlist.description && <View style={{ height: 16 }} />}
 
 			{/* 描述 */}
 			{!!playlist.description && (

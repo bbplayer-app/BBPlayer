@@ -1,9 +1,9 @@
+import { useObservable, useValue } from '@legendapp/state/react'
 import {
 	createContext,
 	useContext,
 	useMemo,
 	useRef,
-	useState,
 	type PropsWithChildren,
 } from 'react'
 import {
@@ -72,10 +72,10 @@ export function settlePlayer(
 
 function useExpansionState() {
 	const contentRef = useRef<ViewInstance>(null)
-	const [origin, setOrigin] = useState<BarOrigin | null>(null)
+	const origin$ = useObservable<BarOrigin | null>(null)
 	const progress = useSharedValue(0)
 	const closing = useSharedValue(false)
-	const [active, setActive] = useState(false)
+	const active$ = useObservable(false)
 	const handleBackRef = useRef<(() => void) | null>(null)
 	const scrollX = useSharedValue(0)
 	const hintOffset = useSharedValue(0)
@@ -92,9 +92,7 @@ function useExpansionState() {
 	return useMemo(
 		() => ({
 			contentRef,
-			origin,
-			setOrigin,
-			setActive,
+			origin$,
 			handleBackRef,
 			progress,
 			closing,
@@ -103,12 +101,12 @@ function useExpansionState() {
 			title,
 			titleTravel,
 			titleHandoff,
-			active,
+			active$,
 			scrollX,
 			hintOffset,
 		}),
 		[
-			origin,
+			origin$,
 			progress,
 			closing,
 			cover,
@@ -116,7 +114,7 @@ function useExpansionState() {
 			title,
 			titleTravel,
 			titleHandoff,
-			active,
+			active$,
 			scrollX,
 			hintOffset,
 		],
@@ -147,7 +145,8 @@ export function PlayerDragArea({
 	style,
 	enabled = true,
 }: PropsWithChildren<{ style?: ViewProps['style']; enabled?: boolean }>) {
-	const { progress, closing, active } = usePlayerExpansion()
+	const { progress, closing, active$ } = usePlayerExpansion()
+	const active = useValue(active$)
 	const { height } = useWindowDimensions()
 	const start = useSharedValue(1)
 	const distance = height * 0.72

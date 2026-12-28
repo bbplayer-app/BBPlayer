@@ -18,7 +18,6 @@ const SCOPE = 'UI.Playlist.Local.Player'
 export function useLocalPlaylistPlayer(
 	playlistId: number,
 	isOffline?: boolean,
-	playableOfflineKeys?: Set<string>,
 	sort?: PlaylistSort,
 ) {
 	const [ignoreAlertReplacePlaylist, setIgnoreAlertReplacePlaylist] =
@@ -110,7 +109,7 @@ export function useLocalPlaylistPlayer(
 	)
 
 	const handleTrackPress = useCallback(
-		(track: Track) => {
+		(track: Track, playableOfflineKeys?: Set<string>) => {
 			if (
 				isOffline &&
 				playableOfflineKeys &&
@@ -148,7 +147,6 @@ export function useLocalPlaylistPlayer(
 			playAll,
 			setIgnoreAlertReplacePlaylist,
 			isOffline,
-			playableOfflineKeys,
 		],
 	)
 

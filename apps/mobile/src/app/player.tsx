@@ -1,4 +1,5 @@
-import { useObserveEffect } from '@legendapp/state/react'
+import { batch } from '@legendapp/state'
+import { useObserveEffect, useValue } from '@legendapp/state/react'
 import { router, useIsFocused, useSegments } from 'expo-router'
 import { useLayoutEffect, useEffect, useRef, useState } from 'react'
 import { Platform } from 'react-native'
@@ -13,42 +14,41 @@ import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStor
 
 // 透明路由只管理导航历史和返回事件，播放器视图由根布局持有。
 export default function PlayerRoute() {
-	const {
-		progress,
-		closing,
-		origin,
-		setOrigin,
-		active,
-		setActive,
-		handleBackRef,
-	} = usePlayerExpansion()
+	const { progress, closing, origin$, active$, handleBackRef } =
+		usePlayerExpansion()
 
 	const isFocused = useIsFocused()
 	const [isPreventingBack, setIsPreventingBack] = useState(true)
 	// 透明弹窗仍以当前播放器为底图。进入 UP 主主页等普通路由时才收回全局浮层。
 	const segments = useSegments()
-	const presented = isFocused || (active && segments[0] === 'modal')
-	const [entry] = useState(origin)
+
+	const presented = useValue(
+		() => isFocused || (segments[0] === 'modal' && active$.get()),
+	)
+
+	const [entry] = useState(() => origin$.peek())
 	const suspended = useRef(false)
 
 	useLayoutEffect(() => {
 		if (!presented) return
-		setActive(true)
+		active$.set(true)
 
 		// 通知直达和从其他页面返回时没有手势驱动展开。
 		if (!entry || suspended.current) {
-			setOrigin(entry)
+			origin$.set(entry)
 			progress.set(1)
 		}
 
 		return () => {
 			suspended.current = true
-			setActive(false)
+			batch(() => {
+				active$.set(false)
+				origin$.set(null)
+			})
 			progress.set(0)
 			closing.set(false)
-			setOrigin(null)
 		}
-	}, [presented, entry, progress, closing, setOrigin, setActive])
+	}, [presented, entry, progress, closing, origin$, active$])
 
 	useAnimatedReaction(
 		() => isFocused && closing.value && progress.value === 0,

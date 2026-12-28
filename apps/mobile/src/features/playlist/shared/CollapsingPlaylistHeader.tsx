@@ -1,4 +1,5 @@
 import type { LegendListRef } from '@legendapp/list/react-native'
+import { useObservable, useValue } from '@legendapp/state/react'
 import type { ImageRef } from 'expo-image'
 import type { RefObject } from 'react'
 import { useState } from 'react'
@@ -40,9 +41,10 @@ export const appBarHeight = 64
 export function usePlaylistCollapse(listRef: RefObject<LegendListRef | null>) {
 	const { isCompact, isTwoPane } = useResponsiveLayout()
 	const size = isCompact ? 88 : artworkSize
-	const [titleHeight, setTitleHeight] = useState(36)
-	const [showFullTitle, setShowFullTitle] = useState(false)
-	const [bar, setBar] = useState({ x: 0, width: 0 })
+	const titleHeight$ = useObservable(36)
+	const showFullTitle$ = useObservable(false)
+	const barX = useSharedValue(0)
+	const barWidth$ = useObservable(0)
 	const scrollOffset = useSharedValue(0)
 	const searchHeight = useSharedValue(0)
 	const viewport = useSharedValue(0)
@@ -76,7 +78,8 @@ export function usePlaylistCollapse(listRef: RefObject<LegendListRef | null>) {
 	}
 
 	function measureBar({ nativeEvent: { layout } }: LayoutChangeEvent) {
-		setBar({ x: layout.x, width: layout.width })
+		barX.set(layout.x)
+		barWidth$.set(layout.width)
 	}
 
 	return {
@@ -84,12 +87,11 @@ export function usePlaylistCollapse(listRef: RefObject<LegendListRef | null>) {
 		scrollOffset,
 		progress,
 		searchHeight,
-		bar,
+		barX,
+		barWidth$,
 		measureBar,
-		titleHeight,
-		setTitleHeight,
-		showFullTitle,
-		setShowFullTitle,
+		titleHeight$,
+		showFullTitle$,
 		listProps: {
 			onLayout: (event: LayoutChangeEvent) =>
 				viewport.set(event.nativeEvent.layout.height),
@@ -123,9 +125,10 @@ export function CollapsingPlaylistHeader({
 		progress,
 		scrollOffset,
 		searchHeight,
-		bar,
-		showFullTitle,
-		setTitleHeight,
+		barX,
+		barWidth$,
+		showFullTitle$,
+		titleHeight$,
 	} = collapse
 
 	const { width, fontScale } = useResponsiveLayout()
@@ -135,7 +138,8 @@ export function CollapsingPlaylistHeader({
 	} = useTheme()
 
 	const { left, right } = useSafeAreaInsets()
-	const targetX = bar.x + Math.max(left, right) + 4
+	const targetX = useDerivedValue(() => barX.value + Math.max(left, right) + 4)
+	const showFullTitle = useValue(showFullTitle$)
 
 	const offset = useDerivedValue(
 		() =>
@@ -145,7 +149,8 @@ export function CollapsingPlaylistHeader({
 
 	// 返回时共享元素取原生布局坐标。平移外层 transform 会使过渡从展开位置开始。
 	const coverPosition = useAnimatedStyle(() => ({
-		left: 16 + progress.value * (targetX + collapsedSize / 2 - 16 - size / 2),
+		left:
+			16 + progress.value * (targetX.value + collapsedSize / 2 - 16 - size / 2),
 		top: 16 + offset.value - progress.value * (16 + size / 2),
 	}))
 
@@ -164,7 +169,9 @@ export function CollapsingPlaylistHeader({
 
 	const titleStyle = useAnimatedStyle(() => ({
 		left:
-			size + 32 + progress.value * (targetX + collapsedSize + 12 - size - 32),
+			size +
+			32 +
+			progress.value * (targetX.value + collapsedSize + 12 - size - 32),
 		top:
 			24 +
 			offset.value -
@@ -181,9 +188,9 @@ export function CollapsingPlaylistHeader({
 		},
 	)
 
-	const foldedWidth = inBar
-		? Math.max(0, bar.width - collapsedSize - 20)
-		: undefined
+	const foldedWidth = useValue(() =>
+		inBar ? Math.max(0, barWidth$.get() - collapsedSize - 20) : undefined,
+	)
 
 	const fade = useDerivedValue(() =>
 		clamp((progress.value - 0.42) / 0.26, 0, 1),
@@ -220,7 +227,9 @@ export function CollapsingPlaylistHeader({
 				style={[{ position: 'absolute', width: width - size - 48 }, titleStyle]}
 			>
 				<View
-					onLayout={(event) => setTitleHeight(event.nativeEvent.layout.height)}
+					onLayout={(event) =>
+						titleHeight$.set(event.nativeEvent.layout.height)
+					}
 				>
 					<PlaylistTitle
 						variant='titleLarge'
