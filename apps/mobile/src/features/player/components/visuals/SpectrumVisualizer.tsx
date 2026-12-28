@@ -1,9 +1,9 @@
 import { Orpheus, SPECTRUM_SIZE } from '@bbplayer/orpheus'
-import { Canvas, Path, Skia } from '@shopify/react-native-skia'
 import { useIsFocused } from 'expo-router'
 import { useEffect, useRef, useState } from 'react'
 import { AppState, View } from 'react-native'
 import { useDerivedValue, useSharedValue } from 'react-native-reanimated'
+import { Canvas, Path, Skia } from 'react-native-skia'
 
 interface SpectrumVisualizerProps {
 	isPlaying: boolean

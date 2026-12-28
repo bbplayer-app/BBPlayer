@@ -5,7 +5,7 @@ import {
 } from '@react-native-community/netinfo'
 import * as Sentry from '@sentry/react-native'
 import { focusManager, onlineManager } from '@tanstack/react-query'
-import { AppMetricsRoot } from 'expo-app-metrics'
+import { ObserveRoot } from 'expo-observe'
 import { router, Stack, useRouter } from 'expo-router'
 import * as Updates from 'expo-updates'
 import { useEffect, useRef, useState } from 'react'
@@ -517,7 +517,7 @@ function RootLayout() {
 // 用户点击追踪（ui.action.touch）与触摸面包屑以 testID 作为元素标识。
 // 同一节点上 testID 优先于 accessibilityLabel 与子节点文本；都没有时保留原始文本，
 // 点击 transaction 名即 `{路由}.{元素标识}`
-export default Sentry.wrap(AppMetricsRoot.wrap(RootLayout), {
+export default Sentry.wrap(ObserveRoot.wrap(RootLayout), {
 	touchEventBoundaryProps: { labelName: 'testID' },
 })
 

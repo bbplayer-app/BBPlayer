@@ -140,7 +140,7 @@ export const exportBackupToDownloads = (
 /**
  * 距进程启动的毫秒数（`SystemClock.uptimeMillis() - Process.getStartUptimeMillis()`）。
  *
- * 与 expo-app-metrics 的启动指标使用同一时钟，可以直接和 `coldLaunchTime` 等指标换算。
+ * 与 expo-observe 的启动指标使用同一时钟，可以直接和 `coldLaunchTime` 等指标换算。
  */
 export const getMillisSinceProcessStart = () =>
 	getNativeModule().getMillisSinceProcessStart()

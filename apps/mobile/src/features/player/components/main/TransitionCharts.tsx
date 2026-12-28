@@ -5,10 +5,10 @@ import type {
 	TransitionPlan,
 } from '@bbplayer/orpheus'
 import { useProgress } from '@bbplayer/orpheus'
-import { Canvas, Line, Path, Skia, vec } from '@shopify/react-native-skia'
 import { memo, useEffect, useMemo, useState } from 'react'
 import { AppState, View } from 'react-native'
 import { Text } from 'react-native-paper'
+import { Canvas, Line, Path, Skia, vec } from 'react-native-skia'
 
 import type { TransitionDeckColors } from '@/features/player/components/main/transitionDeckTheme'
 import {

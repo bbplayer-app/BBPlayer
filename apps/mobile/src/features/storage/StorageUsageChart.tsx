@@ -1,4 +1,3 @@
-import { FillType, Path, Skia } from '@shopify/react-native-skia'
 import { useEffect, useMemo } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
@@ -9,6 +8,7 @@ import {
 	withTiming,
 	type SharedValue,
 } from 'react-native-reanimated'
+import { FillType, Path, Skia } from 'react-native-skia'
 import { Pie, PolarChart, type PieSliceData } from 'victory-native'
 
 export interface StorageSegment {

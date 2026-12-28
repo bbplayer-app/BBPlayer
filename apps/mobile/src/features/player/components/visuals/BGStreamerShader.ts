@@ -1,5 +1,5 @@
-import type { SkRuntimeEffect } from '@shopify/react-native-skia'
-import { Skia } from '@shopify/react-native-skia'
+import type { SkRuntimeEffect } from 'react-native-skia'
+import { Skia } from 'react-native-skia'
 
 import useAppStore from '@/hooks/stores/useAppStore'
 import { toastAndLogError } from '@/utils/error-handling'

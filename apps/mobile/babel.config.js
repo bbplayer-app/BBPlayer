@@ -8,7 +8,7 @@ const workletsPluginOptions = {
 export default (api) => {
 	api.cache(true)
 	return {
-		presets: [['babel-preset-expo']],
+		presets: [['babel-preset-expo', { worklets: false, reanimated: false }]],
 		env: {
 			production: {
 				plugins: ['react-native-paper/babel'],

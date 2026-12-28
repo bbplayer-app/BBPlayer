@@ -1,11 +1,11 @@
 import { LegendList } from '@legendapp/list/react-native'
-import { Canvas, matchFont } from '@shopify/react-native-skia'
 import { useRouter } from 'expo-router'
 import { SkiaNumberFlow } from 'number-flow-react-native/skia'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Appbar, Surface, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { Canvas, matchFont } from 'react-native-skia'
 
 import { HistoryListItem } from '@/features/history/HistoryListItem'
 import { TrackListItemSkeletonGroup } from '@/features/playlist/skeletons/PlaylistSkeleton'

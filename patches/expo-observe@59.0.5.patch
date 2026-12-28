@@ -1,0 +1,12 @@
+diff --git a/ios/ExpoObserve/IntegrationClient.swift b/ios/ExpoObserve/IntegrationClient.swift
+--- a/ios/ExpoObserve/IntegrationClient.swift
++++ b/ios/ExpoObserve/IntegrationClient.swift
+@@ -151,6 +151,8 @@ extension ObserveAttributeValue {
+       return value
+     case .bool(let value):
+       return value
++    @unknown default:
++      return String(describing: self)
+     }
+   }
+ }

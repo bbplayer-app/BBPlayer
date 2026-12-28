@@ -1,4 +1,5 @@
-import CryptoJS from 'crypto-js'
+import { Buffer } from 'buffer'
+
 import { errAsync, ResultAsync } from 'neverthrow'
 import { fetch } from 'react-native-nitro-fetch'
 
@@ -110,13 +111,9 @@ export class KugouApi {
 					(res) => res.json() as Promise<KugouLyricDownloadResponse>,
 				),
 				(e) => new Error('Failed to download lyric from Kugou', { cause: e }),
-			).map((downloadRes) => {
-				// Decode Base64 content
-				const raw = downloadRes.content
-				const word = CryptoJS.enc.Base64.parse(raw)
-
-				return CryptoJS.enc.Utf8.stringify(word)
-			})
+			).map((downloadRes) =>
+				Buffer.from(downloadRes.content, 'base64').toString('utf8'),
+			)
 		})
 	}
 

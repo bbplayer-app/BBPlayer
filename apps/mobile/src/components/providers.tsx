@@ -7,6 +7,8 @@ import {
 } from '@rozenite/storage-plugin'
 import { useTanStackQueryDevTools } from '@rozenite/tanstack-query-plugin'
 import { QueryClientProvider } from '@tanstack/react-query'
+import { NavigationBar } from 'expo-navigation-bar'
+import { StatusBar } from 'expo-status-bar'
 import type { ReactNode } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -17,7 +19,6 @@ import {
 	useColorScheme,
 	View,
 } from 'react-native'
-import { SystemBars } from 'react-native-edge-to-edge'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { KeyboardProvider } from 'react-native-keyboard-controller'
 import { useMMKVBoolean } from 'react-native-mmkv'
@@ -173,7 +174,8 @@ export default function AppProviders({ children }: { children: ReactNode }) {
 							</QueryClientProvider>
 						</GestureHandlerRootView>
 					</RootErrorBoundary>
-					<SystemBars style={pureWhiteBackground ? 'dark' : 'auto'} />
+					<StatusBar style={pureWhiteBackground ? 'dark' : 'auto'} />
+					<NavigationBar style={pureWhiteBackground ? 'dark' : 'auto'} />
 				</View>
 			</KeyboardProvider>
 		</SafeAreaProvider>

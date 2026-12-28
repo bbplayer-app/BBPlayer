@@ -1,11 +1,3 @@
-import {
-	Canvas,
-	LinearGradient,
-	Path,
-	Skia,
-	vec,
-} from '@shopify/react-native-skia'
-import type { SkPathBuilder } from '@shopify/react-native-skia'
 import Color from 'color'
 import { memo, useCallback, useMemo, useState } from 'react'
 import type { LayoutChangeEvent } from 'react-native'
@@ -16,6 +8,8 @@ import {
 	useSharedValue,
 	type SharedValue,
 } from 'react-native-reanimated'
+import { Canvas, LinearGradient, Path, Skia, vec } from 'react-native-skia'
+import type { SkPathBuilder } from 'react-native-skia'
 import Svg, { Line, Text as SvgText } from 'react-native-svg'
 
 import {

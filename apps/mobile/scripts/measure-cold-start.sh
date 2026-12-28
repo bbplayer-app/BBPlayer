@@ -39,7 +39,7 @@ for ((i = 1; i <= N; i++)); do
 
 	echo "  Cold-starting..."
 	# ponytail: monkey, not `am start` — am start's process start reason isn't
-	# START_REASON_LAUNCHER, so expo-app-metrics classifies it as WARM. monkey
+	# START_REASON_LAUNCHER, so expo-observe classifies it as WARM. monkey
 	# simulates a launcher icon tap → COLD.
 	adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
 

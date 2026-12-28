@@ -4,18 +4,18 @@
 	"main": "src/index.ts",
 	"types": "src/index.ts",
 	"devDependencies": {
-		"@shopify/react-native-skia": "^2.14.0",
 		"@types/react": "19.3.0",
 		"react": "19.3.0",
-		"react-native": "0.88.1",
-		"react-native-svg": "15.16.0",
+		"react-native": "0.89.1",
+		"react-native-skia": "^2.15.7",
+		"react-native-svg": "15.16.2",
 		"typescript": "~6.0.3"
 	},
 	"peerDependencies": {
-		"@shopify/react-native-skia": "^2.14.0",
 		"dayjs": "^1.11.23",
 		"react": "19.3.0",
-		"react-native": "0.88.1",
-		"react-native-svg": "15.16.0"
+		"react-native": "0.89.1",
+		"react-native-skia": "^2.15.7",
+		"react-native-svg": "15.16.2"
 	}
 }

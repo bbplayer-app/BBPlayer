@@ -2,8 +2,8 @@ import type { ExtractedPalette } from '@bbplayer/image-theme-colors'
 import ImageThemeColors from '@bbplayer/image-theme-colors'
 import { Orpheus, useIsPlaying } from '@bbplayer/orpheus'
 import { Computed, useObserveEffect } from '@legendapp/state/react'
-import { Canvas, LinearGradient, Rect, vec } from '@shopify/react-native-skia'
 import { Image, useImage } from 'expo-image'
+import { NavigationBar } from 'expo-navigation-bar'
 import { router, useIsFocused } from 'expo-router'
 import {
 	memo,
@@ -23,7 +23,6 @@ import {
 	useWindowDimensions,
 	View,
 } from 'react-native'
-import { SystemBars } from 'react-native-edge-to-edge'
 import PagerView from 'react-native-pager-view'
 import { useTheme } from 'react-native-paper'
 import Animated, {
@@ -38,6 +37,7 @@ import Animated, {
 	withTiming,
 } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { Canvas, LinearGradient, Rect, vec } from 'react-native-skia'
 
 import {
 	SectionErrorBoundary,
@@ -606,7 +606,12 @@ export default function PlayerPage() {
 			onTouchStart={wakeImmersive}
 			onTouchEnd={wakeImmersive}
 		>
-			<SystemBars hidden={immersive} />
+			{isFocused && immersive && (
+				<>
+					<StatusBar hidden />
+					<NavigationBar hidden />
+				</>
+			)}
 			<View style={styles.fullScreen}>
 				{isFluidBackground && (
 					<SilentErrorBoundary

@@ -1,11 +1,4 @@
 import type { ColorInfo, ExtractedPalette } from '@bbplayer/image-theme-colors'
-import {
-	Canvas,
-	Fill,
-	LinearGradient,
-	Shader,
-	Skia,
-} from '@shopify/react-native-skia'
 import Color from 'color'
 import { memo, useEffect, useMemo, useState } from 'react'
 import type { StyleProp, ViewStyle } from 'react-native'
@@ -27,6 +20,7 @@ import {
 	useSharedValue,
 	withTiming,
 } from 'react-native-reanimated'
+import { Canvas, Fill, LinearGradient, Shader, Skia } from 'react-native-skia'
 import { scheduleOnRN } from 'react-native-worklets'
 
 // 在同一次着色中混合，避免 Mask 的离屏颜色/alpha 图层提前量化。

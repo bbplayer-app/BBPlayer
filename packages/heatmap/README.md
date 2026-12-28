@@ -17,7 +17,7 @@ A customizable heatmap component for React Native. WeeklyHeatMap uses Skia for t
 pnpm add @bbplayer/heatmap
 ```
 
-Note: You must also have `@shopify/react-native-skia`, `react-native-svg` and `dayjs` installed in your project.
+Note: You must also have `react-native-skia`, `react-native-svg` and `dayjs` installed in your project.
 
 ## Usage
 

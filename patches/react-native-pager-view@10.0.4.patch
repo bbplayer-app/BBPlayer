@@ -3,9 +3,10 @@
 # 过程：https://chatgpt.com/s/cx_6aad60b3ccbc81919b9d4845e956880b
 # PR：https://github.com/callstack/react-native-pager-view/pull/1145
 diff --git a/android/src/main/java/com/reactnativepagerview/ComposePagerView.kt b/android/src/main/java/com/reactnativepagerview/ComposePagerView.kt
+index e47503d80c3d39e1cbd06c6d5147013560412bbd..182c546ba266acab2fb53559152e1304e54544d0 100644
 --- a/android/src/main/java/com/reactnativepagerview/ComposePagerView.kt
 +++ b/android/src/main/java/com/reactnativepagerview/ComposePagerView.kt
-@@ -68,6 +68,43 @@
+@@ -85,6 +85,43 @@ class ComposePagerView(context: Context) : FrameLayout(context) {
    private val composeLifecycleOwner = ComposeViewLifecycleOwner()
    private var composeView: ComposeView? = null
    private val pages = mutableStateListOf<View>()
@@ -49,7 +50,7 @@ diff --git a/android/src/main/java/com/reactnativepagerview/ComposePagerView.kt 
    private val scrollEnabledState = mutableStateOf(true)
    private val orientationState = mutableStateOf(Orientation.Horizontal)
    private val layoutDirectionState = mutableStateOf(LayoutDirection.Ltr)
-@@ -150,11 +187,23 @@
+@@ -169,11 +206,23 @@ class ComposePagerView(context: Context) : FrameLayout(context) {
      // dispose the composition, since DisposeOnLifecycleDestroyed only acts
      // on ON_DESTROY.
      composeLifecycleOwner.detach()
@@ -73,7 +74,7 @@ diff --git a/android/src/main/java/com/reactnativepagerview/ComposePagerView.kt 
      composeLifecycleOwner.destroy()
    }
  
-@@ -303,15 +352,15 @@
+@@ -328,15 +377,15 @@ class ComposePagerView(context: Context) : FrameLayout(context) {
        return
      }
      val view = pages.removeAt(index)
@@ -92,15 +93,15 @@ diff --git a/android/src/main/java/com/reactnativepagerview/ComposePagerView.kt 
    }
  
    private fun resetPagerState() {
-@@ -496,6 +545,7 @@
+@@ -525,6 +574,7 @@ class ComposePagerView(context: Context) : FrameLayout(context) {
    }
  
-   private fun dispatchPageSelected(position: Int) {
+   private fun dispatchPageSelected(position: Int, moveFocus: Boolean = true) {
 +    if (dropRequested) return
-     if (lastEmittedPageSelected == position) {
-       return
+     if (moveFocus) {
+       clearFocusOutsidePage(position)
      }
-@@ -528,12 +578,14 @@
+@@ -559,12 +609,14 @@ class ComposePagerView(context: Context) : FrameLayout(context) {
    }
  
    private fun dispatchPageScroll(position: Int, offset: Float) {
@@ -115,7 +116,7 @@ diff --git a/android/src/main/java/com/reactnativepagerview/ComposePagerView.kt 
      if (lastEmittedScrollState == state) {
        return
      }
-@@ -545,13 +597,15 @@
+@@ -576,13 +628,15 @@ class ComposePagerView(context: Context) : FrameLayout(context) {
  
    @Composable
    private fun PagerContent() {
@@ -133,7 +134,7 @@ diff --git a/android/src/main/java/com/reactnativepagerview/ComposePagerView.kt 
      }
  
      LaunchedEffect(pageCount) {
-@@ -634,7 +688,7 @@
+@@ -680,7 +734,7 @@ class ComposePagerView(context: Context) : FrameLayout(context) {
      val beyondViewportPageCount = getBeyondViewportPageCount()
      // Key pages by their React tag, so the visible page stays put and its new index is
      // reported when React inserts or removes pages before it.
@@ -142,21 +143,34 @@ diff --git a/android/src/main/java/com/reactnativepagerview/ComposePagerView.kt 
      val overscrollConfiguration = if (overScrollModeState.value == OverScrollMode.Never) {
        null
      } else {
-@@ -651,7 +705,7 @@
+@@ -697,7 +751,7 @@ class ComposePagerView(context: Context) : FrameLayout(context) {
            beyondViewportPageCount = beyondViewportPageCount,
            key = pageKey
          ) { page ->
--          PageHost(pages[page])
-+          PageHost(displayedPages[page])
+-          Page(page)
++          Page(page, displayedPages)
          }
        } else {
          HorizontalPager(
-@@ -662,7 +716,7 @@
+@@ -708,7 +762,7 @@ class ComposePagerView(context: Context) : FrameLayout(context) {
            beyondViewportPageCount = beyondViewportPageCount,
            key = pageKey
          ) { page ->
--          PageHost(pages[page])
-+          PageHost(displayedPages[page])
+-          Page(page)
++          Page(page, displayedPages)
          }
        }
      }
+@@ -716,10 +770,10 @@ class ComposePagerView(context: Context) : FrameLayout(context) {
+ 
+   // A direct slide moves the page it leaves into its passing page, see slideDirectly.
+   @Composable
+-  private fun Page(page: Int) {
++  private fun Page(page: Int, displayedPages: List<View>) {
+     val transition = pageTransitionState.value
+     // A transition can recompose a slot whose page React has just removed.
+-    val ownPage = pages.getOrNull(page)
++    val ownPage = displayedPages.getOrNull(page)
+     val child = when {
+       transition == null -> ownPage
+       page == transition.passingPage -> transition.leftPage
