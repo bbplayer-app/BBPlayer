@@ -156,6 +156,7 @@ function PlaylistSearchBar({
 	return (
 		<Animated.View style={[styles.searchbarContainer, style]}>
 			<SearchBar
+				mode='view'
 				placeholder='搜索歌曲'
 				onChangeText={store.setQuery}
 				value={query}
