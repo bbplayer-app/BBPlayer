@@ -1,11 +1,15 @@
 import { LegendList } from '@legendapp/list/react-native'
 import { useRouter } from 'expo-router'
-import { SkiaNumberFlow } from 'number-flow-react-native/skia'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { StyleSheet, View, useWindowDimensions } from 'react-native'
 import { Appbar, Surface, Text, useTheme } from 'react-native-paper'
+import Animated, {
+	Easing,
+	useAnimatedStyle,
+	useSharedValue,
+	withTiming,
+} from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Canvas, matchFont } from 'react-native-skia'
 
 import { HistoryListItem } from '@/features/history/HistoryListItem'
 import { TrackListItemSkeletonGroup } from '@/features/playlist/skeletons/PlaylistSkeleton'
@@ -22,113 +26,91 @@ interface HistoryItemData {
 	playCount: number
 }
 
-const DURATION_FORMAT: Intl.NumberFormatOptions = {
-	useGrouping: false,
-	minimumIntegerDigits: 2,
-}
+const DIGIT_STRIP = '0\n1\n2\n3\n4\n5\n6\n7\n8\n9'
 
-function PlaybackDurationFlow({ seconds }: { seconds: number }) {
+function DurationDigit({
+	digit,
+	lineHeight,
+}: {
+	digit: number
+	lineHeight: number
+}) {
 	const { colors, fonts } = useTheme()
-	const [displaySeconds, setDisplaySeconds] = useState(0)
+	const position = useSharedValue(0)
 
 	useEffect(() => {
-		// 先显示零值，再启动首次数字滚动。
-		const timer = setTimeout(() => setDisplaySeconds(seconds), 100)
+		position.value = withTiming(digit, {
+			duration: 850,
+			easing: Easing.inOut(Easing.cubic),
+		})
+	}, [digit, position])
 
-		return () => clearTimeout(timer)
-	}, [seconds])
+	const style = useAnimatedStyle(() => ({
+		transform: [{ translateY: -position.value * lineHeight }],
+	}))
 
-	const hours = Math.floor(displaySeconds / 3600)
-	const minutes = Math.floor((displaySeconds % 3600) / 60)
-	const remainingSeconds = displaySeconds % 60
-	const targetHours = Math.floor(seconds / 3600)
-
-	const font = useMemo(
-		() =>
-			matchFont({
-				fontFamily: fonts.headlineMedium.fontFamily ?? 'System',
-				fontSize: fonts.headlineMedium.fontSize ?? 28,
-				fontWeight: '400',
-			}),
-		[fonts.headlineMedium.fontFamily, fonts.headlineMedium.fontSize],
+	return (
+		<Animated.Text
+			allowFontScaling={false}
+			style={[
+				fonts.headlineMedium,
+				styles.digit,
+				{ color: colors.primary, lineHeight, height: lineHeight * 10 },
+				style,
+			]}
+		>
+			{DIGIT_STRIP}
+		</Animated.Text>
 	)
+}
 
-	const layout = useMemo(() => {
-		const metrics = font.getMetrics()
-		const digitWidths = font.getGlyphWidths(font.getGlyphIDs('0123456789'))
-		const minDigitWidth = Math.min(...digitWidths)
-		const maxDigitWidth = Math.max(...digitWidths)
-		// 与 SkiaNumberFlow 在 tabularNums 下的等宽数字计算保持一致。
-		const digitWidth = minDigitWidth + (maxDigitWidth - minDigitWidth) * 0.75
-		const colonWidth = font.getGlyphWidths(font.getGlyphIDs(':'))[0] ?? 0
+function PlaybackDurationFlow({
+	seconds,
+	ready,
+}: {
+	seconds: number
+	ready: boolean
+}) {
+	const { colors, fonts } = useTheme()
+	const { scale } = useWindowDimensions()
+	const [laidOut, setLaidOut] = useState(false)
+	// 每行对齐物理像素，避免多行文字的取整误差累积到末位。
+	const lineHeight = Math.ceil(fonts.headlineMedium.lineHeight * scale) / scale
+	const hours = Math.floor(seconds / 3600)
+	const minutes = Math.floor((seconds % 3600) / 60)
+	const remainingSeconds = seconds % 60
 
-		const hoursWidth =
-			Math.max(2, String(targetHours).length) * digitWidth + colonWidth
-
-		const minutesWidth = 2 * digitWidth + colonWidth
-		const secondsWidth = 2 * digitWidth
-
-		const totalWidth = hoursWidth + minutesWidth + secondsWidth
-
-		const lineHeight =
-			fonts.headlineMedium.lineHeight ??
-			Math.ceil(metrics.descent - metrics.ascent)
-
-		const baseline =
-			(lineHeight - (metrics.descent - metrics.ascent)) / 2 - metrics.ascent
-
-		return {
-			hoursX: 0,
-			minutesX: hoursWidth,
-			secondsX: hoursWidth + minutesWidth,
-			totalWidth,
-			lineHeight,
-			baseline,
-		}
-	}, [font, targetHours, fonts.headlineMedium.lineHeight])
+	const time = [hours, minutes, remainingSeconds]
+		.map((value) => String(value).padStart(2, '0'))
+		.join(':')
 
 	return (
 		<View
-			style={styles.totalDurationFlow}
+			style={[styles.totalDurationFlow, { height: lineHeight }]}
+			onLayout={() => setLaidOut(true)}
 			accessible
 			accessibilityLabel={`${hours}小时${minutes}分${remainingSeconds}秒`}
 		>
-			<Canvas
-				style={{
-					width: layout.totalWidth,
-					height: layout.lineHeight,
-				}}
-			>
-				<SkiaNumberFlow
-					value={hours}
-					suffix=':'
-					format={DURATION_FORMAT}
-					font={font}
-					color={colors.primary}
-					x={layout.hoursX}
-					y={layout.baseline}
-					tabularNums
-				/>
-				<SkiaNumberFlow
-					value={minutes}
-					suffix=':'
-					format={DURATION_FORMAT}
-					font={font}
-					color={colors.primary}
-					x={layout.minutesX}
-					y={layout.baseline}
-					tabularNums
-				/>
-				<SkiaNumberFlow
-					value={remainingSeconds}
-					format={DURATION_FORMAT}
-					font={font}
-					color={colors.primary}
-					x={layout.secondsX}
-					y={layout.baseline}
-					tabularNums
-				/>
-			</Canvas>
+			{Array.from(time, (char, index) => {
+				const place = time.length - index
+
+				return char === ':' ? (
+					<Text
+						key={place}
+						variant='headlineMedium'
+						allowFontScaling={false}
+						style={{ color: colors.primary, lineHeight }}
+					>
+						:
+					</Text>
+				) : (
+					<DurationDigit
+						key={place}
+						digit={ready && laidOut ? Number(char) : 0}
+						lineHeight={lineHeight}
+					/>
+				)
+			})}
 		</View>
 	)
 }
@@ -255,42 +237,20 @@ export default function OverallHistoryPage() {
 					style={styles.totalDurationSurface}
 					elevation={2}
 				>
-					{showSkeleton ? (
-						<>
-							<View
-								style={[
-									styles.summaryTitleSkeleton,
-									{ backgroundColor: colors.surfaceVariant },
-								]}
-							/>
-							<View
-								style={[
-									styles.summaryDurationSkeleton,
-									{ backgroundColor: colors.surfaceVariant },
-								]}
-							/>
-							<View
-								style={[
-									styles.summarySubtitleSkeleton,
-									{ backgroundColor: colors.surfaceVariant },
-								]}
-							/>
-						</>
-					) : (
-						<>
-							<Text variant='titleMedium'>总计听歌时长</Text>
-							<PlaybackDurationFlow seconds={totalDuration} />
-							<Text
-								variant='bodySmall'
-								style={[
-									styles.totalDurationSubText,
-									{ color: colors.onSurfaceVariant },
-								]}
-							>
-								（仅统计完整播放的歌曲）
-							</Text>
-						</>
-					)}
+					<Text variant='titleMedium'>总计听歌时长</Text>
+					<PlaybackDurationFlow
+						seconds={totalDuration}
+						ready={isListReady}
+					/>
+					<Text
+						variant='bodySmall'
+						style={[
+							styles.totalDurationSubText,
+							{ color: colors.onSurfaceVariant },
+						]}
+					>
+						（仅统计完整播放的歌曲）
+					</Text>
 				</Surface>
 			)}
 
@@ -308,23 +268,6 @@ const styles = StyleSheet.create({
 		justifyContent: 'center',
 		alignItems: 'center',
 	},
-	summaryTitleSkeleton: {
-		width: 112,
-		height: 24,
-		borderRadius: 4,
-	},
-	summaryDurationSkeleton: {
-		width: 180,
-		height: 36,
-		marginTop: 8,
-		borderRadius: 4,
-	},
-	summarySubtitleSkeleton: {
-		width: 196,
-		height: 16,
-		marginTop: 4,
-		borderRadius: 4,
-	},
 	footerText: {
 		textAlign: 'center',
 		paddingTop: 10,
@@ -341,7 +284,13 @@ const styles = StyleSheet.create({
 		marginTop: 8,
 		flexDirection: 'row',
 		justifyContent: 'center',
-		alignItems: 'center',
+		alignItems: 'flex-start',
+		overflow: 'hidden',
+	},
+	digit: {
+		includeFontPadding: false,
+		fontVariant: ['tabular-nums'],
+		flexShrink: 0,
 	},
 	totalDurationSubText: {
 		marginTop: 4,
