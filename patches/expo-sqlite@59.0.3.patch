@@ -1,0 +1,69 @@
+--- a/android/build.gradle
++++ b/android/build.gradle
+@@ -63,7 +63,9 @@
+     externalNativeBuild {
+       cmake {
+         abiFilters (*reactNativeArchitectures())
++        def icuDir = rootProject.file("../../../packages/native/android/src/main/cpp/icu")
+         arguments "-DANDROID_STL=c++_shared",
++          "-DBB_ICU_DIR=${toPlatformIndependentPath(icuDir)}",
+           "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+           "-DSQLITE3_SRC_DIR=${toPlatformIndependentPath(SQLITE3_SRC_DIR)}",
+           "-DSQLITE_BUILDFLAGS=${getSQLiteBuildFlags()}",
+--- a/android/CMakeLists.txt
++++ b/android/CMakeLists.txt
+@@ -58,3 +58,7 @@
+   fbjni::fbjni
+   android
+ )
++
++add_subdirectory("${BB_ICU_DIR}" bb-icu)
++target_sources(${PACKAGE_NAME} PRIVATE "${BB_ICU_DIR}/PlaylistCollation.cpp")
++target_link_libraries(${PACKAGE_NAME} bb_icu)
+--- a/android/src/main/cpp/NativeDatabaseBinding.cpp
++++ b/android/src/main/cpp/NativeDatabaseBinding.cpp
+@@ -94,8 +94,18 @@
+   return ret;
+ }
+ 
++int registerPlaylistCollation(sqlite3 *db);
++
+ int NativeDatabaseBinding::sqlite3_open(const std::string &dbPath) {
+-  return ::exsqlite3_open(dbPath.c_str(), &db);
++  int rc = ::exsqlite3_open(dbPath.c_str(), &db);
++  if (rc != SQLITE_OK) return rc;
++
++  rc = registerPlaylistCollation(db);
++  if (rc != SQLITE_OK) {
++    ::exsqlite3_close(db);
++    db = nullptr;
++  }
++  return rc;
+ }
+ 
+ int NativeDatabaseBinding::sqlite3_prepare_v2(
+--- a/ios/ExpoSQLite/SQLiteModule.swift
++++ b/ios/ExpoSQLite/SQLiteModule.swift
+@@ -138,6 +138,22 @@
+           if exsqlite3_open(path.toFilePath(), &db) != SQLITE_OK {
+             throw DatabaseException()
+           }
++        }
++
++        let result = exsqlite3_create_collation(db, "BB_ZH", SQLITE_UTF16_ALIGNED, nil) { _, n1, s1, n2, s2 in
++          func text(_ bytes: UnsafeRawPointer?, _ count: Int32) -> String {
++            guard let bytes else { return "" }
++            let units = UnsafeBufferPointer(start: bytes.assumingMemoryBound(to: UInt16.self), count: Int(count) / 2)
++            return String(decoding: units, as: UTF16.self).filter { !$0.isPunctuation && !$0.isWhitespace }
++          }
++          let order = text(s1, n1).compare(text(s2, n2),
++            options: [.numeric, .caseInsensitive, .diacriticInsensitive, .widthInsensitive],
++            locale: Locale(identifier: "zh-Hans-CN"))
++          return Int32(order.rawValue)
++        }
++        guard result == SQLITE_OK else {
++          exsqlite3_close(db)
++          throw DatabaseException()
+         }
+ 
+         let database = NativeDatabase(db, databasePath: databasePath, openOptions: options)

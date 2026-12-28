@@ -30,6 +30,7 @@ patchedDependencies:
   '@nandorojo/galeria@3.1.0': patches/@nandorojo__galeria@3.1.0.patch
   '@react-native-masked-view/masked-view': patches/@react-native-masked-view__masked-view.patch
   expo-observe@59.0.5: patches/expo-observe@59.0.5.patch
+  expo-sqlite@59.0.3: patches/expo-sqlite@59.0.3.patch
   expo-updates@59.0.3: patches/expo-updates@59.0.3.patch
   number-flow-react-native@0.5.1: patches/number-flow-react-native@0.5.1.patch
   react-native-gesture-handler@3.5.2: patches/react-native-gesture-handler@3.5.2.patch

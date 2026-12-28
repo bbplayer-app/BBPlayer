@@ -151,6 +151,9 @@
 	},
 	"expo": {
 		"autolinking": {
+			"buildFromSource": [
+				"expo-sqlite"
+			],
 			"android": {
 				"exclude": [
 					"expo-image-picker"

@@ -8,6 +8,7 @@ patchedDependencies:
   '@nandorojo/galeria@3.1.0': ee30da8dad5221898132c30f995ac405833867464557c55fb97b95318f66c8d2
   '@react-native-masked-view/masked-view': b1567c58d6c467647dc295caa57fd2c168940827e013d3e2f53ad0a31f023d68
   expo-observe@59.0.5: 1fbf4eb4ac073b94bd65fbf8b2271dabae31baba992b53eca58226864ac5b0d8
+  expo-sqlite@59.0.3: 1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6
   expo-updates@59.0.3: 73ef4a07be5251ee4a18668f33a0ffaa3db07dd7a9cefe2dd04d0602b0996238
   number-flow-react-native@0.5.1: f5f017a90d3149180e62a89673b4026bf209eff052ad9ff0a3f8298adc4b0732
   react-native-gesture-handler@3.5.2: 227d1607b4c670c34ee89715d10bbda188324f2db5ae64425965fa674b74f1e8
@@ -76,7 +77,7 @@ importers:
         version: 2.2.9
       drizzle-orm:
         specifier: ~0.45.4
-        version: 0.45.4(@neondatabase/serverless@0.10.4)(@types/pg@8.16.0)(expo-sqlite@59.0.3(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(pg@8.19.0)(postgres@3.4.8)
+        version: 0.45.4(@neondatabase/serverless@0.10.4)(@types/pg@8.16.0)(expo-sqlite@59.0.3(patch_hash=1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6)(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(pg@8.19.0)(postgres@3.4.8)
       hono:
         specifier: ~4.13.28
         version: 4.13.28
@@ -183,7 +184,7 @@ importers:
         version: 3.10.0(react-dom@19.3.0(react@19.3.0))(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)
       '@legendapp/state':
         specifier: 3.0.0-beta.48
-        version: 3.0.0-beta.48(expo-sqlite@59.0.3(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(react@19.3.0)
+        version: 3.0.0-beta.48(expo-sqlite@59.0.3(patch_hash=1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6)(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(react@19.3.0)
       '@lodev09/react-native-true-sheet':
         specifier: ^4.2.3
         version: 4.2.3(fc9f86ce554332970130fc6bedc09a8b)
@@ -237,7 +238,7 @@ importers:
         version: 1.11.23
       drizzle-orm:
         specifier: 1.0.0-rc.6
-        version: 1.0.0-rc.6(@cloudflare/workers-types@4.20260304.0)(@neondatabase/serverless@0.10.4)(@sinclair/typebox@0.34.52)(@types/pg@8.16.0)(arktype@2.2.9)(expo-sqlite@59.0.3(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(pg@8.19.0)(postgres@3.4.8)(zod@4.6.7)
+        version: 1.0.0-rc.6(@cloudflare/workers-types@4.20260304.0)(@neondatabase/serverless@0.10.4)(@sinclair/typebox@0.34.52)(@types/pg@8.16.0)(arktype@2.2.9)(expo-sqlite@59.0.3(patch_hash=1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6)(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(pg@8.19.0)(postgres@3.4.8)(zod@4.6.7)
       expo:
         specifier: 59.0.7
         version: 59.0.7(7336b6e362d40e2329a8716af3b07e85)
@@ -306,7 +307,7 @@ importers:
         version: 59.0.4(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)(supports-color@10.2.2)(typescript@6.0.3)
       expo-sqlite:
         specifier: ~59.0.3
-        version: 59.0.3(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)
+        version: 59.0.3(patch_hash=1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6)(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)
       expo-status-bar:
         specifier: ~59.0.0
         version: 59.0.0(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)
@@ -532,7 +533,7 @@ importers:
         version: 6.9.4
       drizzle-kit:
         specifier: 1.0.0-rc.6
-        version: 1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@cloudflare/workers-types@4.20260304.0)(@neondatabase/serverless@0.10.4)(@sinclair/typebox@0.34.52)(@types/pg@8.16.0)(arktype@2.2.9)(expo-sqlite@59.0.3(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(pg@8.19.0)(postgres@3.4.8)(zod@4.6.7))(oxc-parser@0.157.0)
+        version: 1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@cloudflare/workers-types@4.20260304.0)(@neondatabase/serverless@0.10.4)(@sinclair/typebox@0.34.52)(@types/pg@8.16.0)(arktype@2.2.9)(expo-sqlite@59.0.3(patch_hash=1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6)(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(pg@8.19.0)(postgres@3.4.8)(zod@4.6.7))(oxc-parser@0.157.0)
       expo-atlas:
         specifier: ^0.4.3
         version: 0.4.3(expo@59.0.7)(supports-color@10.2.2)
@@ -17999,11 +18000,11 @@ snapshots:
       react-dom: 19.3.0(react@19.3.0)
       react-native: 0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2)
 
-  '@legendapp/state@3.0.0-beta.48(expo-sqlite@59.0.3(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(react@19.3.0)':
+  '@legendapp/state@3.0.0-beta.48(expo-sqlite@59.0.3(patch_hash=1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6)(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(react@19.3.0)':
     dependencies:
       use-sync-external-store: 1.7.0(react@19.3.0)
     optionalDependencies:
-      expo-sqlite: 59.0.3(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)
+      expo-sqlite: 59.0.3(patch_hash=1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6)(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)
     transitivePeerDependencies:
       - react
 
@@ -22741,27 +22742,27 @@ snapshots:
       esbuild: 0.25.12
       tsx: 4.23.15
 
-  drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@cloudflare/workers-types@4.20260304.0)(@neondatabase/serverless@0.10.4)(@sinclair/typebox@0.34.52)(@types/pg@8.16.0)(arktype@2.2.9)(expo-sqlite@59.0.3(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(pg@8.19.0)(postgres@3.4.8)(zod@4.6.7))(oxc-parser@0.157.0):
+  drizzle-kit@1.0.0-rc.6(drizzle-orm@1.0.0-rc.6(@cloudflare/workers-types@4.20260304.0)(@neondatabase/serverless@0.10.4)(@sinclair/typebox@0.34.52)(@types/pg@8.16.0)(arktype@2.2.9)(expo-sqlite@59.0.3(patch_hash=1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6)(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(pg@8.19.0)(postgres@3.4.8)(zod@4.6.7))(oxc-parser@0.157.0):
     optionalDependencies:
-      drizzle-orm: 1.0.0-rc.6(@cloudflare/workers-types@4.20260304.0)(@neondatabase/serverless@0.10.4)(@sinclair/typebox@0.34.52)(@types/pg@8.16.0)(arktype@2.2.9)(expo-sqlite@59.0.3(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(pg@8.19.0)(postgres@3.4.8)(zod@4.6.7)
+      drizzle-orm: 1.0.0-rc.6(@cloudflare/workers-types@4.20260304.0)(@neondatabase/serverless@0.10.4)(@sinclair/typebox@0.34.52)(@types/pg@8.16.0)(arktype@2.2.9)(expo-sqlite@59.0.3(patch_hash=1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6)(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(pg@8.19.0)(postgres@3.4.8)(zod@4.6.7)
       oxc-parser: 0.157.0
 
-  drizzle-orm@0.45.4(@neondatabase/serverless@0.10.4)(@types/pg@8.16.0)(expo-sqlite@59.0.3(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(pg@8.19.0)(postgres@3.4.8):
+  drizzle-orm@0.45.4(@neondatabase/serverless@0.10.4)(@types/pg@8.16.0)(expo-sqlite@59.0.3(patch_hash=1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6)(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(pg@8.19.0)(postgres@3.4.8):
     optionalDependencies:
       '@neondatabase/serverless': 0.10.4
       '@types/pg': 8.16.0
-      expo-sqlite: 59.0.3(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)
+      expo-sqlite: 59.0.3(patch_hash=1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6)(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)
       pg: 8.19.0
       postgres: 3.4.8
 
-  drizzle-orm@1.0.0-rc.6(@cloudflare/workers-types@4.20260304.0)(@neondatabase/serverless@0.10.4)(@sinclair/typebox@0.34.52)(@types/pg@8.16.0)(arktype@2.2.9)(expo-sqlite@59.0.3(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(pg@8.19.0)(postgres@3.4.8)(zod@4.6.7):
+  drizzle-orm@1.0.0-rc.6(@cloudflare/workers-types@4.20260304.0)(@neondatabase/serverless@0.10.4)(@sinclair/typebox@0.34.52)(@types/pg@8.16.0)(arktype@2.2.9)(expo-sqlite@59.0.3(patch_hash=1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6)(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0))(pg@8.19.0)(postgres@3.4.8)(zod@4.6.7):
     optionalDependencies:
       '@cloudflare/workers-types': 4.20260304.0
       '@neondatabase/serverless': 0.10.4
       '@sinclair/typebox': 0.34.52
       '@types/pg': 8.16.0
       arktype: 2.2.9
-      expo-sqlite: 59.0.3(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)
+      expo-sqlite: 59.0.3(patch_hash=1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6)(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0)
       pg: 8.19.0
       postgres: 3.4.8
       zod: 4.6.7
@@ -23817,7 +23818,7 @@ snapshots:
       - supports-color
       - typescript
 
-  expo-sqlite@59.0.3(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0):
+  expo-sqlite@59.0.3(patch_hash=1ce9b03433fc444401643aec2505034c75c4a4943d2492632683866cf48932e6)(expo@59.0.7)(react-native@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(@react-native-community/cli@21.1.2(supports-color@10.2.2)(typescript@6.0.3))(@react-native/metro-config@0.89.1(@babel/core@7.29.13(supports-color@10.2.2))(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.0)(supports-color@10.2.2))(react@19.3.0):
     dependencies:
       await-lock: 2.2.2
       expo: 59.0.7(7336b6e362d40e2329a8716af3b07e85)

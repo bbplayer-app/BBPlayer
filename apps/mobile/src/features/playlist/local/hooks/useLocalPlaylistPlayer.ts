@@ -4,7 +4,7 @@ import type { MMKV } from 'react-native-mmkv'
 import { useMMKVBoolean } from 'react-native-mmkv'
 
 import { alert } from '@/components/modals/AlertModal'
-import { type PlaylistSort, sortTracks } from '@/features/playlist/local/sort'
+import type { PlaylistSort } from '@/features/playlist/local/sort'
 import { playlistService } from '@/lib/services/playlistService'
 import type { Track } from '@/types/core/media'
 import { toastAndLogError } from '@/utils/error-handling'
@@ -26,7 +26,10 @@ export function useLocalPlaylistPlayer(
 
 	const playAll = useCallback(
 		async (startFromId?: string) => {
-			const tracksResult = await playlistService.getPlaylistTracks(playlistId)
+			const tracksResult = await playlistService.getPlaylistTracks(
+				playlistId,
+				sort,
+			)
 
 			if (tracksResult.isErr()) {
 				toastAndLogError('获取播放列表内容失败', tracksResult.error, SCOPE)
@@ -37,9 +40,6 @@ export function useLocalPlaylistPlayer(
 			let tracks = tracksResult.value.filter((item) =>
 				item.source === 'bilibili' ? item.bilibiliMetadata.videoIsValid : true,
 			)
-
-			// 播放队列跟随页面上的展示顺序
-			if (sort) tracks = sortTracks(tracks, sort)
 
 			if (isOffline) {
 				const originalLength = tracks.length

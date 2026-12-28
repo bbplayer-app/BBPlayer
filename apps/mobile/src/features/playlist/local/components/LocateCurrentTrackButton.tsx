@@ -19,8 +19,6 @@ export function LocateCurrentTrackButton({
 	listRef,
 	tracks,
 	pageCount,
-	isSortedPending,
-	isSortedReady,
 	hasNextPage,
 	isFetchingNextPage,
 	fetchNextPage,
@@ -30,8 +28,6 @@ export function LocateCurrentTrackButton({
 	listRef: RefObject<LegendListRef | null>
 	tracks: Track[]
 	pageCount: number
-	isSortedPending: boolean
-	isSortedReady: boolean
 	hasNextPage: boolean
 	isFetchingNextPage: boolean
 	fetchNextPage: ReturnType<typeof usePlaylistContentsInfinite>['fetchNextPage']
@@ -45,13 +41,13 @@ export function LocateCurrentTrackButton({
 	const lastPage = useRef<number | null>(null)
 
 	useEffect(() => {
-		if (!target || target !== key || searching || isSortedPending) {
+		if (!target || target !== key || searching) {
 			lastPage.current = null
 
 			return
 		}
 
-		// 续播需等选中的分 P 成为当前曲目，排序需等完整数据就绪。
+		// 续播需等选中的分 P 成为当前曲目。
 		const index = tracks.findIndex((track) => track.uniqueKey === target)
 
 		if (index !== -1) {
@@ -67,7 +63,7 @@ export function LocateCurrentTrackButton({
 
 		if (isFetchingNextPage) return
 
-		if (isSortedReady || !hasNextPage || lastPage.current === pageCount) {
+		if (!hasNextPage || lastPage.current === pageCount) {
 			state$.locateKey.set(null)
 
 			return
@@ -81,8 +77,6 @@ export function LocateCurrentTrackButton({
 		target,
 		key,
 		searching,
-		isSortedPending,
-		isSortedReady,
 		tracks,
 		listRef,
 		state$,

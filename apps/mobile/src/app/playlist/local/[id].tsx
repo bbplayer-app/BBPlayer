@@ -35,10 +35,12 @@ import {
 	type PlaylistContentsData,
 } from '@/features/playlist/local/hooks/usePlaylistData'
 import { usePlaylistReorder } from '@/features/playlist/local/hooks/usePlaylistReorder'
+import { usePlaylistSort } from '@/features/playlist/local/hooks/usePlaylistSort'
 import {
 	DEFAULT_PLAYLIST_SORT,
 	getPlaylistSortId,
 	getPlaylistSortLabel,
+	isCustomSort,
 	PLAYLIST_SORT_OPTIONS,
 } from '@/features/playlist/local/sort'
 import {
@@ -203,6 +205,7 @@ export default function LocalPlaylistPage() {
 	const isListReady = useScreenTransitionReady()
 	const { id } = useLocalSearchParams<{ id: string }>()
 	const router = useRouter()
+	const [sort, setSort] = usePlaylistSort(Number(id))
 
 	const {
 		data: playlistData,
@@ -211,7 +214,7 @@ export default function LocalPlaylistPage() {
 		fetchNextPage: fetchNextPagePlaylistData,
 		hasNextPage: hasNextPagePlaylistData,
 		isFetchingNextPage: isFetchingNextPagePlaylistData,
-	} = usePlaylistContentsInfinite(Number(id), 30, 15)
+	} = usePlaylistContentsInfinite(Number(id), 30, 15, sort)
 
 	const {
 		data: playlistMetadata,
@@ -249,6 +252,8 @@ export default function LocalPlaylistPage() {
 		<LocalPlaylistContent
 			key={id}
 			id={id}
+			sort={sort}
+			setSort={setSort}
 			playlistData={playlistData}
 			fetchNextPagePlaylistData={fetchNextPagePlaylistData}
 			hasNextPagePlaylistData={hasNextPagePlaylistData}
@@ -260,6 +265,8 @@ export default function LocalPlaylistPage() {
 
 function LocalPlaylistContent({
 	id,
+	sort,
+	setSort,
 	playlistData,
 	fetchNextPagePlaylistData,
 	hasNextPagePlaylistData,
@@ -267,6 +274,8 @@ function LocalPlaylistContent({
 	playlistMetadata,
 }: {
 	id: string
+	sort: ReturnType<typeof usePlaylistSort>[0]
+	setSort: ReturnType<typeof usePlaylistSort>[1]
 	playlistData: PlaylistContentsData
 	fetchNextPagePlaylistData: ReturnType<
 		typeof usePlaylistContentsInfinite
@@ -283,24 +292,19 @@ function LocalPlaylistContent({
 	const [store] = useState(createPlaylistStore)
 	const { state$ } = store
 	const selectMode = useValue(state$.selecting)
+	const isSorted = !isCustomSort(sort)
 	const isMultiPage = playlistMetadata.type === 'multi_page'
 
 	const {
 		startSearch,
 		isStale,
-		sort,
-		setSort,
-		isSorted,
-		isSortedReady,
-		isSortedPending,
-		effectiveSort,
 		allLoadedSortKeys,
 		allPlaylistTracks,
 		isOffline,
 		playableOfflineKeys,
 		downloadStatus,
 		finalPlaylistData,
-	} = usePlaylistData(Number(id), playlistData, isMultiPage, store)
+	} = usePlaylistData(Number(id), playlistData, isMultiPage, store, sort)
 
 	const { listRef, handleDoubleTap } = useDoubleTapScrollToTop()
 
@@ -454,7 +458,7 @@ function LocalPlaylistContent({
 		Number(id),
 		isOffline,
 		playableOfflineKeys,
-		effectiveSort,
+		sort,
 	)
 
 	// 完整歌单是自定义顺序，也就是同步时的分 P 顺序，按它数第几 P、找下一 P，不受页面排序影响
@@ -922,7 +926,6 @@ function LocalPlaylistContent({
 							onEndReached={
 								hasNextPagePlaylistData &&
 								!startSearch &&
-								!isSortedReady &&
 								!isFetchingNextPagePlaylistData
 									? () => fetchNextPagePlaylistData()
 									: undefined
@@ -961,8 +964,6 @@ function LocalPlaylistContent({
 							listRef={listRef}
 							tracks={finalPlaylistData}
 							pageCount={playlistData.pages.length}
-							isSortedPending={isSortedPending}
-							isSortedReady={isSortedReady}
 							hasNextPage={hasNextPagePlaylistData}
 							isFetchingNextPage={isFetchingNextPagePlaylistData}
 							fetchNextPage={fetchNextPagePlaylistData}

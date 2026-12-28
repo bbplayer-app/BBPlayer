@@ -13,6 +13,7 @@ import {
 import { generateKeyBetween } from 'fractional-indexing'
 import { ResultAsync, errAsync, okAsync } from 'neverthrow'
 
+import type { PlaylistSort } from '@/features/playlist/local/sort'
 import defaultDb, { type DatabaseConnection } from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
 import { ServiceError } from '@/lib/errors'
@@ -79,11 +80,35 @@ type DynamicPlaylistStats = {
 	totalDuration: number
 }
 
-export type PlaylistTracksCursor = {
-	lastSortKey: string
-	createdAt: number
-	lastId: number
-	isDynamic: boolean
+type SortedCursor = {
+	orderedIds: number[]
+	offset: number
+}
+
+export type PlaylistTracksCursor =
+	| SortedCursor
+	| {
+			lastSortKey: string
+			createdAt: number
+			lastId: number
+			isDynamic: boolean
+	  }
+
+// 空标题和未知作者始终排在末尾，作者相同时按标题升序。
+function playlistOrder(sort: PlaylistSort) {
+	const direction = sort.order === 'asc' ? sql`ASC` : sql`DESC`
+	const title = sql`coalesce(t.title, '') = '' ASC, t.title COLLATE BB_ZH`
+
+	switch (sort.field) {
+		case 'title':
+			return sql`${title} ${direction}`
+		case 'artist':
+			return sql`coalesce(a.name, '') = '' ASC, nullif(a.name, '') COLLATE BB_ZH ${direction}, ${title} ASC`
+		case 'duration':
+			return sql`coalesce(t.duration, 0) ${direction}`
+		case 'custom':
+			return sql`pt.sort_key DESC`
+	}
 }
 
 /**
@@ -223,6 +248,83 @@ export class PlaylistService {
 				WHERE row_number = 1
 			)
 		`
+	}
+
+	// 只为用户选择的排序生成一次 ID 顺序。分页共享这份快照，避免每翻一页重排全表。
+	private async orderedPlaylistIds(
+		playlistId: number,
+		sort: PlaylistSort,
+		query?: string,
+	) {
+		const playlist = await this.getPlaylistType(playlistId)
+
+		if (!playlist) throw createPlaylistNotFound(playlistId)
+
+		const dynamic = playlist.type === 'dynamic'
+		const search = query?.trim().toLowerCase()
+
+		const result = await this.db.get<{ ids: string }>(sql`
+			${dynamic ? this.dynamicPlaylistRowsCte(playlistId) : sql``}
+			SELECT json_group_array(track_id) AS ids FROM (
+				SELECT pt.track_id
+				FROM ${dynamic ? sql`dynamic_tracks` : schema.playlistTracks} AS pt
+				JOIN ${schema.tracks} AS t ON t.id = pt.track_id
+				${sort.field === 'artist' ? sql`LEFT JOIN ${schema.artists} AS a ON a.id = t.artist_id` : sql``}
+				WHERE ${dynamic ? sql`1` : sql`pt.playlist_id = ${playlistId}`}
+				${search ? sql`AND lower(t.title) LIKE ${'%' + search + '%'}` : sql``}
+				ORDER BY ${playlistOrder(sort)},
+					${dynamic ? sql`pt.source_position ASC, pt.source_sort_key DESC` : sql`pt.sort_key DESC`},
+					pt.created_at DESC, pt.track_id DESC
+			)
+		`)
+
+		// SAFETY: json_group_array 只聚合非空的整数主键 track_id。
+		return JSON.parse(result?.ids ?? '[]') as number[]
+	}
+
+	private async sortedTracks(ids: number[]) {
+		if (!ids.length) return []
+
+		// 播放全部可能超出 SQLite 的绑定参数上限，统一把 ID 作为一个 JSON 参数传入。
+		const rows = await this.db.query.tracks.findMany({
+			where: {
+				RAW: (tracks) =>
+					sql`${tracks.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`,
+			},
+			with: { artist: true, bilibiliMetadata: true, localMetadata: true },
+		})
+
+		const byId = new Map(rows.map((row) => [row.id, row]))
+		const tracks: Track[] = []
+
+		for (const id of ids) {
+			const row = byId.get(id)
+
+			if (!row) continue
+
+			const track = this.trackService.formatTrack(row)
+
+			if (!track) throw new ServiceError(`格式化歌曲 ${id} 失败`)
+			tracks.push(track)
+		}
+
+		return tracks
+	}
+
+	private getSortedTracks(
+		playlistId: number,
+		sort: PlaylistSort,
+		query?: string,
+	) {
+		return ResultAsync.fromPromise(
+			this.orderedPlaylistIds(playlistId, sort, query).then((ids) =>
+				this.sortedTracks(ids),
+			),
+			(error) =>
+				error instanceof ServiceError
+					? error
+					: new DatabaseError('读取排序歌单失败', { cause: error }),
+		)
 	}
 
 	private async queryDynamicPlaylistTrackRows({
@@ -896,7 +998,11 @@ export class PlaylistService {
 	 */
 	public getPlaylistTracks(
 		playlistId: number,
+		sort?: PlaylistSort,
 	): ResultAsync<Track[], DatabaseError | ServiceError> {
+		if (sort && sort.field !== 'custom')
+			return this.getSortedTracks(playlistId, sort)
+
 		return ResultAsync.fromPromise(
 			(async () => {
 				const type = await this.getPlaylistType(playlistId)
@@ -1445,7 +1551,11 @@ export class PlaylistService {
 	public searchTrackInPlaylist(
 		playlistId: number,
 		query: string,
+		sort?: PlaylistSort,
 	): ResultAsync<Track[], DatabaseError | ServiceError> {
+		if (sort && sort.field !== 'custom')
+			return this.getSortedTracks(playlistId, sort, query)
+
 		const q = `%${query.trim().toLowerCase()}%`
 
 		return ResultAsync.fromPromise(
@@ -1542,6 +1652,7 @@ export class PlaylistService {
 	 * @returns ResultAsync 包含歌曲列表和下一个游标
 	 */
 	public getPlaylistTracksPaginated(options: {
+		sort?: PlaylistSort
 		playlistId: number
 		initialLimit?: number
 		limit: number
@@ -1555,9 +1666,44 @@ export class PlaylistService {
 		},
 		DatabaseError | ServiceError
 	> {
-		const { limit, cursor, playlistId, initialLimit } = options
+		const { limit, cursor, playlistId, initialLimit, sort } = options
 
 		const effectiveLimit = cursor ? limit : (initialLimit ?? limit)
+
+		if (sort && sort.field !== 'custom') {
+			const snapshot = cursor && 'orderedIds' in cursor ? cursor : undefined
+
+			return ResultAsync.fromPromise(
+				(async () => {
+					const orderedIds =
+						snapshot?.orderedIds ??
+						(await this.orderedPlaylistIds(playlistId, sort))
+
+					const offset = snapshot?.offset ?? 0
+					const nextOffset = offset + effectiveLimit
+
+					const tracks = await this.sortedTracks(
+						orderedIds.slice(offset, nextOffset),
+					)
+
+					return {
+						tracks,
+						sortKeys: [],
+						nextCursor:
+							nextOffset < orderedIds.length
+								? { orderedIds, offset: nextOffset }
+								: undefined,
+					}
+				})(),
+				(error) =>
+					error instanceof ServiceError
+						? error
+						: new DatabaseError('读取排序歌单失败', { cause: error }),
+			)
+		}
+
+		if (cursor && 'orderedIds' in cursor)
+			return errAsync(new ServiceError('无效的歌单分页游标'))
 
 		return ResultAsync.fromPromise(
 			(async () => {
