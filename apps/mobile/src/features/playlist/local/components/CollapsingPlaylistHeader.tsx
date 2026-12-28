@@ -11,11 +11,13 @@ import { View } from 'react-native'
 import { useTheme } from 'react-native-paper'
 import Animated, {
 	clamp,
+	useAnimatedReaction,
 	useAnimatedStyle,
 	useDerivedValue,
 	useSharedValue,
 } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { scheduleOnRN } from 'react-native-worklets'
 
 import type { PlaylistDetail } from '@/features/playlist/local/hooks/usePlaylistDetail'
 import {
@@ -122,7 +124,7 @@ export function CollapsingPlaylistHeader({
 	const { width, fontScale } = useResponsiveLayout()
 
 	const {
-		fonts: { titleMedium, titleLarge },
+		fonts: { titleMedium },
 	} = useTheme()
 
 	const { left, right } = useSafeAreaInsets()
@@ -162,7 +164,19 @@ export function CollapsingPlaylistHeader({
 			progress.value * (24 + (titleMedium.lineHeight * fontScale) / 2),
 	}))
 
-	const foldedWidth = Math.max(0, bar.width - collapsedSize - 20)
+	const [inBar, setInBar] = useState(false)
+
+	// 小标题仍透明时切换排版，展开返回时复用音乐库的换行，折叠后只显示一行。
+	useAnimatedReaction(
+		() => progress.value > 0.2,
+		(next, previous) => {
+			if (next !== previous) scheduleOnRN(setInBar, next)
+		},
+	)
+
+	const foldedWidth = inBar
+		? Math.max(0, bar.width - collapsedSize - 20)
+		: undefined
 
 	const fade = useDerivedValue(() =>
 		clamp((progress.value - 0.42) / 0.26, 0, 1),
@@ -170,18 +184,6 @@ export function CollapsingPlaylistHeader({
 
 	const folded = useAnimatedStyle(() => ({ opacity: fade.value }))
 	const expanded = useAnimatedStyle(() => ({ opacity: 1 - fade.value }))
-
-	const single = useAnimatedStyle(() => ({
-		fontSize:
-			titleLarge.fontSize +
-			(titleMedium.fontSize - titleLarge.fontSize) * progress.value,
-		// 保持行高固定，字号变化时不改变列表占位。
-		top:
-			(((titleMedium.lineHeight - titleLarge.lineHeight) * fontScale) / 2) *
-			progress.value,
-		width:
-			width - size - 48 + (foldedWidth - (width - size - 48)) * progress.value,
-	}))
 
 	const visibility = useAnimatedStyle(() => ({
 		opacity: selecting ? clamp(1 - progress.value * 2, 0, 1) : 1,
@@ -215,7 +217,7 @@ export function CollapsingPlaylistHeader({
 						variant='titleLarge'
 						id={playlist.id}
 						numberOfLines={showFullTitle ? undefined : 2}
-						motion={{ single, expanded, folded, width: foldedWidth }}
+						motion={{ expanded, folded, width: foldedWidth }}
 					>
 						{playlist.title}
 					</PlaylistTitle>

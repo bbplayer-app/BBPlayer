@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router'
-import { memo, useState } from 'react'
+import { memo } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Touchable } from 'react-native-gesture-handler'
 import { Divider, Icon, Text, useTheme } from 'react-native-paper'
@@ -9,7 +9,6 @@ import {
 	PlaylistCover,
 	PlaylistTitle,
 } from '@/features/playlist/local/PlaylistTransition'
-import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
 import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
 import type { Playlist } from '@/types/core/media'
 
@@ -24,17 +23,6 @@ const LocalPlaylistItem = memo(
 		const { isGrid, coverSize } = useLibraryGrid()
 		const router = useRouter()
 		const { colors } = useTheme()
-		const { width, height, fontScale } = useResponsiveLayout()
-		const titleKey = `${item.id}:${width}:${height}:${fontScale}:${item.title}`
-
-		const [measurement, setMeasurement] = useState<{
-			key: string
-			width: number
-		}>()
-
-		const titleWidth =
-			measurement?.key === titleKey ? measurement.width : undefined
-
 		const isShared = !!item.shareId
 		const isRemote = item.type !== 'local' && item.type !== 'dynamic'
 
@@ -61,8 +49,6 @@ const LocalPlaylistItem = memo(
 							params: {
 								id: String(item.id),
 								fromLibrary: item.isToView ? undefined : '1',
-								titleWidth:
-									titleWidth && !item.isToView ? String(titleWidth) : undefined,
 							},
 						})
 					}}
@@ -94,11 +80,6 @@ const LocalPlaylistItem = memo(
 								<PlaylistTitle
 									id={item.id}
 									variant='titleMedium'
-									wrapWidth={titleWidth}
-									onWrapWidth={(measured) =>
-										setMeasurement({ key: titleKey, width: measured })
-									}
-									numberOfLines={isGrid ? 2 : undefined}
 								>
 									{item.title}
 								</PlaylistTitle>
