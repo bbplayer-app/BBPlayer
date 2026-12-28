@@ -187,6 +187,7 @@ function settleNowPlayingBar(routeName: string) {
 function RootLayout() {
 	startStartupPhase('app.startup.root_mount')
 	const modalRouter = useRouter()
+	const playerFocused = useRef(false)
 	const nativelyPoppingToRef = useRef<string | null>(null)
 	const [isReady, setIsReady] = useState(false)
 
@@ -310,6 +311,10 @@ function RootLayout() {
 							screenOptions={{ headerShown: false }}
 							screenListeners={({ route, navigation }) => ({
 								focus: () => {
+									// 透明播放器收起后底页只恢复焦点，不一定再次触发 transitionEnd。
+									if (playerFocused.current) settleNowPlayingBar(route.name)
+									playerFocused.current = route.name === 'player'
+
 									// 进入隐藏页面时立即隐藏播放条；离开时不在这里恢复，
 									// 而是等到 transitionEnd，行为与 player 页面一致。
 									if (
@@ -383,7 +388,10 @@ function RootLayout() {
 							<Stack.Screen
 								name='player'
 								options={{
-									animation: 'slide_from_bottom',
+									animation: 'none',
+									presentation: 'containedTransparentModal',
+									gestureEnabled: false,
+									contentStyle: { backgroundColor: 'transparent' },
 									headerShown: false,
 								}}
 							/>

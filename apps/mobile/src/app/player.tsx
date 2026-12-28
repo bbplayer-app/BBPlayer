@@ -4,7 +4,7 @@ import { Orpheus, useIsPlaying } from '@bbplayer/orpheus'
 import { Computed, useObserveEffect } from '@legendapp/state/react'
 import { Image, useImage } from 'expo-image'
 import { NavigationBar } from 'expo-navigation-bar'
-import { router, useIsFocused } from 'expo-router'
+import { router, useFocusEffect, useIsFocused } from 'expo-router'
 import {
 	memo,
 	type ReactNode,
@@ -26,9 +26,11 @@ import {
 import PagerView from 'react-native-pager-view'
 import { useTheme } from 'react-native-paper'
 import Animated, {
+	clamp,
 	cancelAnimation,
 	createAnimatedComponent,
 	Easing,
+	useAnimatedReaction,
 	useAnimatedStyle,
 	useDerivedValue,
 	useEvent,
@@ -38,6 +40,7 @@ import Animated, {
 } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Canvas, LinearGradient, Rect, vec } from 'react-native-skia'
+import { scheduleOnRN } from 'react-native-worklets'
 
 import {
 	SectionErrorBoundary,
@@ -55,6 +58,11 @@ import PlayerMainTab from '@/features/player/components/main/PlayerMainTab'
 import { PlayerFunctionalMenu } from '@/features/player/components/menu/PlayerFunctionalMenu'
 import { FluidBackground } from '@/features/player/components/visuals/FluidBackground'
 import { useAutoHideControls } from '@/features/player/hooks/useAutoHideControls'
+import {
+	PlayerDragArea,
+	usePlayerExpansion,
+	settlePlayer,
+} from '@/features/player/PlayerExpansion'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import usePreventRemove from '@/hooks/router/usePreventRemove'
 import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
@@ -218,8 +226,19 @@ export default function PlayerPage() {
 			: null,
 	)
 
+	const {
+		progress,
+		origin,
+		setOrigin,
+		closing,
+		contentRef,
+		mounted,
+		reveal,
+		coverReady,
+	} = usePlayerExpansion()
+
 	const coverRef = useImage(currentTrackCover ?? '', {
-		onError: () => void 0,
+		onError: () => coverReady.set(true),
 	})
 
 	const { width, height } = useWindowDimensions()
@@ -298,13 +317,81 @@ export default function PlayerPage() {
 		}
 	}, [])
 
-	const dismissPlayer = useCallback(() => {
-		setIsPreventingBack(false)
-
-		if (router.canGoBack()) {
-			router.back()
+	// 首次解码时继续显示播放条封面，避免短暂露出首字占位图。
+	useEffect(() => {
+		if (
+			isFocused &&
+			(coverRef || !currentTrackCover || pureWhiteBackground || index !== 0)
+		) {
+			coverReady.set(true)
 		}
-	}, [])
+	}, [
+		isFocused,
+		coverRef,
+		currentTrackCover,
+		pureWhiteBackground,
+		index,
+		coverReady,
+	])
+
+	// 去 UP 主等页面时让出全局播放条；原路返回时恢复播放器的落点和已测量布局。
+	const [entry] = useState(origin)
+	const suspended = useRef(false)
+	useFocusEffect(
+		useCallback(() => {
+			if (suspended.current) {
+				suspended.current = false
+				setOrigin(entry)
+				progress.set(1)
+				mounted.set(true)
+			}
+
+			return () => {
+				suspended.current = true
+				mounted.set(false)
+				coverReady.set(false)
+				progress.set(0)
+				closing.set(false)
+				setOrigin(null)
+			}
+		}, [entry, progress, closing, setOrigin, mounted, coverReady]),
+	)
+
+	useAnimatedReaction(
+		() => isFocused && closing.value && progress.value === 0,
+		(closed, previous) => {
+			if (closed && !previous) scheduleOnRN(setIsPreventingBack, false)
+		},
+	)
+
+	const dismissPlayer = useCallback(() => {
+		if (origin) settlePlayer(progress, closing, false)
+		else setIsPreventingBack(false)
+	}, [origin, progress, closing])
+
+	const sheet = useAnimatedStyle(() => {
+		if (!origin) return {}
+		const remaining = 1 - progress.value
+		const top = height - origin.bottom - origin.height
+
+		return {
+			transform: [{ translateY: top * remaining }],
+			borderRadius: 24 * remaining,
+			marginLeft: origin.left * remaining,
+			marginRight: origin.right * remaining,
+			height: origin.height + (height - origin.height) * progress.value,
+			opacity: progress.value > 0 ? 1 : 0,
+		}
+	})
+
+	const body = useAnimatedStyle(() => ({
+		opacity: origin
+			? reveal.value * clamp((progress.value - 0.42) / 0.53, 0, 1)
+			: 1,
+		transform: [
+			{ translateX: origin ? -origin.left * (1 - progress.value) : 0 },
+		],
+	}))
 
 	useObserveEffect(() => {
 		if (
@@ -323,13 +410,11 @@ export default function PlayerPage() {
 	})
 
 	useEffect(() => {
-		const { ready, context } = playbackContextStore$.peek()
-
-		if (!isPreventingBack && ready && context === null) {
+		if (isFocused && !isPreventingBack) {
 			if (router.canGoBack()) router.back()
 			else router.replace('/')
 		}
-	}, [isPreventingBack])
+	}, [isPreventingBack, isFocused])
 
 	const handleDismiss = useCallback(() => {
 		if (!isTwoPane && index === 1) {
@@ -600,39 +685,74 @@ export default function PlayerPage() {
 	})
 
 	return (
-		<View
-			style={[styles.fullScreen, { backgroundColor: colors.background }]}
-			// 触摸事件会冒泡上来，任何位置的触摸都能退出沉浸模式并重新计时
-			onTouchStart={wakeImmersive}
-			onTouchEnd={wakeImmersive}
+		<Animated.View
+			style={[
+				{
+					overflow: 'hidden',
+					backgroundColor: origin?.color ?? colors.background,
+				},
+				!origin && styles.fullScreen,
+				sheet,
+			]}
 		>
-			{isFocused && immersive && (
-				<>
-					<StatusBar hidden />
-					<NavigationBar hidden />
-				</>
-			)}
-			<View style={styles.fullScreen}>
-				{isFluidBackground && (
-					<SilentErrorBoundary
-						name='player.fluid_background'
-						scope={ProjectScope.Player}
-						resetKeys={[trackKey]}
-					>
-						<FluidBackground
-							palette={palette}
-							fallbackColor={colors.background}
-							colorScheme={colorScheme === 'light' ? 'light' : 'dark'}
-							paused={!isFocused || !isPlaying}
-						/>
-					</SilentErrorBoundary>
+			<Animated.View
+				ref={contentRef}
+				onLayout={() => mounted.set(true)}
+				collapsable={false}
+				style={[
+					{
+						width,
+						height,
+						backgroundColor: colors.background,
+						paddingLeft: insets.left,
+						paddingRight: insets.right,
+					},
+					body,
+				]}
+				// 触摸事件会冒泡上来，任何位置的触摸都能退出沉浸模式并重新计时
+				onTouchStart={wakeImmersive}
+				onTouchEnd={wakeImmersive}
+			>
+				{isFocused && immersive && (
+					<>
+						<StatusBar hidden />
+						<NavigationBar hidden />
+					</>
 				)}
-				{!pureWhiteBackground && (
-					<Canvas
-						style={StyleSheet.absoluteFill}
-						pointerEvents='none'
-					>
-						{!isFluidBackground && (
+				<View style={styles.fullScreen}>
+					{isFluidBackground && (
+						<SilentErrorBoundary
+							name='player.fluid_background'
+							scope={ProjectScope.Player}
+							resetKeys={[trackKey]}
+						>
+							<FluidBackground
+								palette={palette}
+								fallbackColor={colors.background}
+								colorScheme={colorScheme === 'light' ? 'light' : 'dark'}
+								paused={!isFocused || !isPlaying}
+							/>
+						</SilentErrorBoundary>
+					)}
+					{!pureWhiteBackground && (
+						<Canvas
+							style={StyleSheet.absoluteFill}
+							pointerEvents='none'
+						>
+							{!isFluidBackground && (
+								<Rect
+									x={0}
+									y={0}
+									width={width}
+									height={height}
+								>
+									<LinearGradient
+										start={GRADIENT_START}
+										end={gradientEndVec}
+										colors={gradientColors}
+									/>
+								</Rect>
+							)}
 							<Rect
 								x={0}
 								y={0}
@@ -641,153 +761,143 @@ export default function PlayerPage() {
 							>
 								<LinearGradient
 									start={GRADIENT_START}
-									end={gradientEndVec}
-									colors={gradientColors}
+									end={scrimEndVec}
+									colors={scrimColors}
 								/>
 							</Rect>
-						)}
-						<Rect
-							x={0}
-							y={0}
-							width={width}
-							height={height}
-						>
-							<LinearGradient
-								start={GRADIENT_START}
-								end={scrimEndVec}
-								colors={scrimColors}
-							/>
-						</Rect>
-					</Canvas>
-				)}
-
-				<View
-					style={[styles.container, { paddingTop: immersive ? 0 : topInset }]}
-				>
-					<PlayerContentContainer>
-						{/* 沉浸时淡出，并用负 margin 收起占位（不改高度，标题栏本身的布局不受影响） */}
-						<Animated.View
-							style={[
-								headerAnimatedStyle,
-								{
-									marginBottom: immersive ? -headerHeight : 0,
-									pointerEvents: immersive ? 'none' : 'auto',
-								},
-							]}
-							onLayout={({ nativeEvent }) =>
-								setHeaderHeight(Math.round(nativeEvent.layout.height))
-							}
-						>
-							<Computed>
-								<PlayerHeader
-									onMorePress={handleMorePress}
-									onBack={handleDismiss}
-									index={index}
-									scrollX={scrollX}
-								/>
-							</Computed>
-						</Animated.View>
-						<Computed>
-							{() => {
-								const podcast =
-									playbackContextStore$.context.mode.get() === 'podcast'
-
-								const main = (
-									<PlayerMainTab
-										embedded={isTwoPane}
-										jumpTo={jumpTo}
-										imageRef={coverRef}
-										onPresent={NOOP}
-										palette={palette}
-									/>
-								)
-
-								const reader = (
-									<SectionErrorBoundary
-										name={podcast ? 'player.subtitles' : 'player.lyrics'}
-										scope={ProjectScope.Player}
-										resetKeys={[trackKey]}
-										title={podcast ? '字幕显示出错了' : '歌词显示出错了'}
-									>
-										{podcast ? (
-											<PodcastSubtitles
-												active={(isTwoPane || index === 1) && isFocused}
-												embedded={isTwoPane}
-											/>
-										) : (
-											<Lyrics
-												keepAwake={keepAwake}
-												currentIndex={isTwoPane ? 1 : index}
-												embedded={isTwoPane}
-												onPressBackground={isTwoPane ? undefined : jumpToMain}
-												controlsHidden={immersive}
-												controlsVisibility={chromeVisibility}
-												onAutoHideAvailableChange={setLyricsCanAutoHide}
-												immersiveTopExtent={topInset + headerHeight}
-											/>
-										)}
-									</SectionErrorBoundary>
-								)
-
-								return isTwoPane ? (
-									<View
-										style={styles.widePlayer}
-										testID='player-two-pane'
-										collapsable={false}
-									>
-										<View style={styles.playbackPane}>{main}</View>
-										<View
-											style={[
-												styles.readerPane,
-												{ borderLeftColor: colors.outlineVariant },
-											]}
-										>
-											<PlayerCommentsCovered>{reader}</PlayerCommentsCovered>
-											<PlayerCommentsPane bvid={bvid} />
-										</View>
-									</View>
-								) : (
-									<AnimatedPagerView
-										key={podcast ? 'podcast' : 'music'}
-										ref={pagerRef}
-										style={styles.tabView}
-										initialPage={index}
-										onPageScroll={pageScrollHandler}
-										onPageSelected={(e) => setIndex(e.nativeEvent.position)}
-									>
-										<View
-											key='main'
-											style={styles.tabView}
-										>
-											{main}
-										</View>
-										<View
-											key='lyrics'
-											style={styles.tabView}
-										>
-											{reader}
-										</View>
-									</AnimatedPagerView>
-								)
-							}}
-						</Computed>
-					</PlayerContentContainer>
-
-					{chaptersSheetMounted && (
-						<SilentErrorBoundary
-							name='player.chapters'
-							scope={ProjectScope.Player}
-							resetKeys={[trackKey]}
-							// 首次渲染就失败时挂载 effect 不会执行，要在这里结束 open() 的挂载等待
-							onError={unmountChaptersSheet}
-						>
-							<PlayerChaptersSheet />
-						</SilentErrorBoundary>
+						</Canvas>
 					)}
-					<PlayerFunctionalMenu />
+
+					<View
+						style={[styles.container, { paddingTop: immersive ? 0 : topInset }]}
+					>
+						<PlayerContentContainer>
+							{/* 沉浸时淡出，并用负 margin 收起占位（不改高度，标题栏本身的布局不受影响） */}
+							<Animated.View
+								style={[
+									headerAnimatedStyle,
+									{
+										marginBottom: immersive ? -headerHeight : 0,
+										pointerEvents: immersive ? 'none' : 'auto',
+									},
+								]}
+								onLayout={({ nativeEvent }) =>
+									setHeaderHeight(Math.round(nativeEvent.layout.height))
+								}
+							>
+								<PlayerDragArea enabled={index === 0}>
+									<Computed>
+										<PlayerHeader
+											onMorePress={handleMorePress}
+											onBack={handleDismiss}
+											index={index}
+											scrollX={scrollX}
+										/>
+									</Computed>
+								</PlayerDragArea>
+							</Animated.View>
+							<Computed>
+								{() => {
+									const podcast =
+										playbackContextStore$.context.mode.get() === 'podcast'
+
+									const main = (
+										<PlayerMainTab
+											embedded={isTwoPane}
+											jumpTo={jumpTo}
+											imageRef={coverRef}
+											onPresent={NOOP}
+											palette={palette}
+										/>
+									)
+
+									const reader = (
+										<SectionErrorBoundary
+											name={podcast ? 'player.subtitles' : 'player.lyrics'}
+											scope={ProjectScope.Player}
+											resetKeys={[trackKey]}
+											title={podcast ? '字幕显示出错了' : '歌词显示出错了'}
+										>
+											{podcast ? (
+												<PodcastSubtitles
+													active={(isTwoPane || index === 1) && isFocused}
+													embedded={isTwoPane}
+												/>
+											) : (
+												<Lyrics
+													keepAwake={keepAwake}
+													currentIndex={isTwoPane ? 1 : index}
+													embedded={isTwoPane}
+													onPressBackground={isTwoPane ? undefined : jumpToMain}
+													controlsHidden={immersive}
+													controlsVisibility={chromeVisibility}
+													onAutoHideAvailableChange={setLyricsCanAutoHide}
+													immersiveTopExtent={topInset + headerHeight}
+												/>
+											)}
+										</SectionErrorBoundary>
+									)
+
+									return isTwoPane ? (
+										<View
+											style={styles.widePlayer}
+											testID='player-two-pane'
+											collapsable={false}
+										>
+											<View style={styles.playbackPane}>{main}</View>
+											<View
+												style={[
+													styles.readerPane,
+													{ borderLeftColor: colors.outlineVariant },
+												]}
+											>
+												<PlayerCommentsCovered>{reader}</PlayerCommentsCovered>
+												<PlayerCommentsPane bvid={bvid} />
+											</View>
+										</View>
+									) : (
+										<AnimatedPagerView
+											key={podcast ? 'podcast' : 'music'}
+											ref={pagerRef}
+											style={styles.tabView}
+											initialPage={index}
+											onPageScroll={pageScrollHandler}
+											onPageSelected={(e) => setIndex(e.nativeEvent.position)}
+										>
+											<View
+												key='main'
+												style={styles.tabView}
+											>
+												{main}
+											</View>
+											<View
+												key='lyrics'
+												style={styles.tabView}
+											>
+												{reader}
+											</View>
+										</AnimatedPagerView>
+									)
+								}}
+							</Computed>
+						</PlayerContentContainer>
+
+						{chaptersSheetMounted && (
+							<SilentErrorBoundary
+								name='player.chapters'
+								scope={ProjectScope.Player}
+								resetKeys={[trackKey]}
+								// 首次渲染就失败时挂载 effect 不会执行，要在这里结束 open() 的挂载等待
+								onError={unmountChaptersSheet}
+							>
+								<PlayerChaptersSheet />
+							</SilentErrorBoundary>
+						)}
+						<PlayerFunctionalMenu />
+					</View>
 				</View>
-			</View>
-		</View>
+			</Animated.View>
+		</Animated.View>
 	)
 }
 

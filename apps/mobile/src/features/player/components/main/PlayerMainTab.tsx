@@ -18,6 +18,7 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { PlayerControls } from '@/features/player/components/controls/PlayerControls'
+import { PlayerDragArea } from '@/features/player/PlayerExpansion'
 import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
 import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStore'
@@ -147,11 +148,13 @@ const PlayerMainTab = memo(function PlayerMainTab({
 				style={[styles.container, subtitlesHint.animatedStyle]}
 				onLayout={({ nativeEvent }) => setSize(nativeEvent.layout)}
 			>
-				<TrackInfo
-					onArtistPress={handleArtistPress}
-					onPressCover={handlePressCover}
-					coverRef={imageRef}
-				/>
+				<PlayerDragArea style={{ flex: 1, minHeight: 0 }}>
+					<TrackInfo
+						onArtistPress={handleArtistPress}
+						onPressCover={handlePressCover}
+						coverRef={imageRef}
+					/>
+				</PlayerDragArea>
 
 				<View
 					style={[
@@ -182,11 +185,13 @@ const PlayerMainTab = memo(function PlayerMainTab({
 						<TransitionIndicator palette={palette} />
 					</View>
 					<PlayerSlider />
-					<PlayerControls
-						commentsPane={embedded}
-						compact={compact}
-						onOpenQueue={handleOpenQueue}
-					/>
+					<PlayerDragArea>
+						<PlayerControls
+							commentsPane={embedded}
+							compact={compact}
+							onOpenQueue={handleOpenQueue}
+						/>
+					</PlayerDragArea>
 				</View>
 			</Animated.View>
 		</Show>

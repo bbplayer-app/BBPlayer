@@ -3,8 +3,9 @@ import { Computed } from '@legendapp/state/react'
 import type { ImageRef } from 'expo-image'
 import { Image } from 'expo-image'
 import { LinearGradient } from 'expo-linear-gradient'
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useState, useRef, useLayoutEffect } from 'react'
 import {
+	type ViewInstance,
 	Pressable,
 	StyleSheet,
 	TouchableOpacity,
@@ -13,10 +14,12 @@ import {
 } from 'react-native'
 import SquircleView from 'react-native-fast-squircle'
 import { Text, TouchableRipple, useTheme } from 'react-native-paper'
+import Animated, { clamp, useAnimatedStyle } from 'react-native-reanimated'
 
 import IconButton from '@/components/common/IconButton'
 import SkinThumbUpBurst from '@/features/player/components/visuals/SkinThumbUpBurst'
 import { SpectrumVisualizer } from '@/features/player/components/visuals/SpectrumVisualizer'
+import { usePlayerExpansion } from '@/features/player/PlayerExpansion'
 import { useThumbUpVideo } from '@/hooks/mutations/bilibili/video'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import { useGetVideoIsThumbUp } from '@/hooks/queries/bilibili/video'
@@ -39,7 +42,61 @@ export const TrackInfo = memo(function TrackInfo({
 	coverRef: ImageRef | null
 }) {
 	const { colors } = useTheme()
+
+	const { origin, contentRef, progress, cover, title, showPlayerTitle } =
+		usePlayerExpansion()
+
+	const artworkRef = useRef<ViewInstance>(null)
+	const titleRef = useRef<ViewInstance>(null)
+
 	const [coverArea, setCoverArea] = useState({ width: 0, height: 0 })
+
+	const maxCoverHeight = coverArea.width
+		? Math.max(0, coverArea.width - 32)
+		: undefined
+
+	function measureTargets() {
+		const content = contentRef.current
+
+		// 首轮布局还没按可用宽度限制封面高度，标题位置是临时值。
+		if (
+			!origin ||
+			!content ||
+			maxCoverHeight === undefined ||
+			coverArea.height > maxCoverHeight + 1
+		) {
+			return
+		}
+
+		artworkRef.current?.measureLayout(content, (x, y, size) => {
+			if (size > 0) cover.set({ x: x + size / 2, y: y + size / 2, size })
+		})
+		titleRef.current?.measureLayout(content, (x, y, width) =>
+			title.set({ x, y, width }),
+		)
+	}
+
+	useLayoutEffect(measureTargets, [
+		coverArea,
+		maxCoverHeight,
+		origin,
+		contentRef,
+		cover,
+		title,
+	])
+
+	// 先让全屏封面完全可见，再淡出上层播放条封面，避免两层同时半透明。
+	const coverReveal = useAnimatedStyle(() => ({
+		opacity: origin ? clamp((progress.value - 0.99) / 0.005, 0, 1) : 1,
+	}))
+
+	const spectrumReveal = useAnimatedStyle(() => ({
+		opacity: origin ? clamp((progress.value - 0.91) / 0.09, 0, 1) : 1,
+	}))
+
+	const titleReveal = useAnimatedStyle(() => ({
+		opacity: !origin || showPlayerTitle.value ? 1 : 0,
+	}))
 
 	const colorScheme = useColorScheme()
 	const isDark: boolean = colorScheme === 'dark'
@@ -91,6 +148,8 @@ export const TrackInfo = memo(function TrackInfo({
 		setIsTitleExpanded(false)
 	}, [currentTrack?.uniqueKey])
 
+	const [initialTrack] = useState(currentTrack?.uniqueKey)
+
 	if (!currentTrack) return null
 
 	return (
@@ -121,7 +180,7 @@ export const TrackInfo = memo(function TrackInfo({
 							style={[
 								styles.coverContainer,
 								// Keep the original cover block height on roomy screens; shrink on small ones.
-								{ maxHeight: Math.max(0, coverArea.width - 32) },
+								{ maxHeight: maxCoverHeight },
 							]}
 							onLayout={({ nativeEvent }) => setCoverArea(nativeEvent.layout)}
 							onPress={onPressCover}
@@ -130,9 +189,10 @@ export const TrackInfo = memo(function TrackInfo({
 								!podcast &&
 								enableSpectrumVisualizer &&
 								coverSize > 0 && (
-									<View
+									<Animated.View
 										style={[
 											StyleSheet.absoluteFill,
+											spectrumReveal,
 											{ alignItems: 'center', justifyContent: 'center' },
 										]}
 									>
@@ -141,7 +201,7 @@ export const TrackInfo = memo(function TrackInfo({
 											size={coverSize}
 											color={colors.primary}
 										/>
-									</View>
+									</Animated.View>
 								)}
 							{showCover && (
 								<TouchableOpacity
@@ -159,64 +219,75 @@ export const TrackInfo = memo(function TrackInfo({
 									style={{ width: coverSize, height: coverSize }}
 									testID='player-cover'
 								>
-									<SquircleView
-										style={{
-											width: coverSize,
-											height: coverSize,
-											borderRadius: coverBorderRadius,
-											overflow: 'hidden',
-										}}
-										cornerSmoothing={SQUIRCLE_CORNER_SMOOTHING}
+									<Animated.View
+										ref={artworkRef}
+										collapsable={false}
+										onLayout={measureTargets}
+										style={coverReveal}
 									>
-										{pureWhiteBackground ? (
-											<View
-												style={[
-													styles.coverGradient,
-													{ backgroundColor: colors.background },
-												]}
-												testID='player-cover-placeholder'
-											>
-												<Text>
-													{onPressCover
-														? podcast
-															? '查看字幕'
-															: '查看歌词'
-														: '歌曲封面'}
-												</Text>
-											</View>
-										) : !coverRef ? (
-											<LinearGradient
-												colors={[color1, color2]}
-												style={[
-													styles.coverGradient,
-													{ borderRadius: coverBorderRadius },
-												]}
-												start={{ x: 0, y: 0 }}
-												end={{ x: 1, y: 1 }}
-											>
-												<Text
+										<SquircleView
+											style={{
+												width: coverSize,
+												height: coverSize,
+												borderRadius: coverBorderRadius,
+												overflow: 'hidden',
+											}}
+											cornerSmoothing={SQUIRCLE_CORNER_SMOOTHING}
+										>
+											{pureWhiteBackground ? (
+												<View
 													style={[
-														styles.coverPlaceholderText,
-														{ fontSize: Math.max(1, coverSize * 0.45) },
+														styles.coverGradient,
+														{ backgroundColor: colors.background },
 													]}
+													testID='player-cover-placeholder'
 												>
-													{firstChar}
-												</Text>
-											</LinearGradient>
-										) : (
-											<Image
-												source={coverRef}
-												style={{
-													width: coverSize,
-													height: coverSize,
-													borderRadius: coverBorderRadius,
-												}}
-												recyclingKey={currentTrack.uniqueKey}
-												cachePolicy={'disk'}
-												transition={300}
-											/>
-										)}
-									</SquircleView>
+													<Text>
+														{onPressCover
+															? podcast
+																? '查看字幕'
+																: '查看歌词'
+															: '歌曲封面'}
+													</Text>
+												</View>
+											) : !coverRef ? (
+												<LinearGradient
+													colors={[color1, color2]}
+													style={[
+														styles.coverGradient,
+														{ borderRadius: coverBorderRadius },
+													]}
+													start={{ x: 0, y: 0 }}
+													end={{ x: 1, y: 1 }}
+												>
+													<Text
+														style={[
+															styles.coverPlaceholderText,
+															{ fontSize: Math.max(1, coverSize * 0.45) },
+														]}
+													>
+														{firstChar}
+													</Text>
+												</LinearGradient>
+											) : (
+												<Image
+													source={coverRef}
+													style={{
+														width: coverSize,
+														height: coverSize,
+														borderRadius: coverBorderRadius,
+													}}
+													recyclingKey={currentTrack.uniqueKey}
+													cachePolicy={'disk'}
+													transition={
+														origin && initialTrack === currentTrack.uniqueKey
+															? 0
+															: 300
+													}
+												/>
+											)}
+										</SquircleView>
+									</Animated.View>
 								</TouchableOpacity>
 							)}
 						</Pressable>
@@ -226,7 +297,12 @@ export const TrackInfo = memo(function TrackInfo({
 
 			<View style={styles.trackInfoContainer}>
 				<View style={styles.trackTitleContainer}>
-					<View style={styles.trackTitleTextContainer}>
+					<Animated.View
+						ref={titleRef}
+						collapsable={false}
+						onLayout={measureTargets}
+						style={[styles.trackTitleTextContainer, titleReveal]}
+					>
 						<TouchableRipple
 							onPress={() => setIsTitleExpanded((expanded) => !expanded)}
 						>
@@ -253,7 +329,7 @@ export const TrackInfo = memo(function TrackInfo({
 								</Text>
 							</TouchableRipple>
 						)}
-					</View>
+					</Animated.View>
 					{isBilibiliVideo && (
 						<View style={styles.thumbUpButtonContainer}>
 							<SkinThumbUpBurst

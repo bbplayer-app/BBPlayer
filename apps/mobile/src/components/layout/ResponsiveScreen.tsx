@@ -47,9 +47,9 @@ export default function ResponsiveScreen(
 	const railWidth = useContext(NativeTabRailWidthContext)
 
 	// Transparent modals must preserve the page and bounds underneath them.
-	if (props.routeName === 'modal') {
+	if (props.routeName === 'modal' || props.routeName === 'player') {
 		return (
-			<ScreenErrorBoundary routeName='modal'>
+			<ScreenErrorBoundary routeName={props.routeName}>
 				{props.children}
 			</ScreenErrorBoundary>
 		)

@@ -2,7 +2,14 @@ import { Orpheus, useAdjacentTracks } from '@bbplayer/orpheus'
 import { useValue } from '@legendapp/state/react'
 import { Image } from 'expo-image'
 import { useRouter, useSegments } from 'expo-router'
-import { memo, useContext, useEffect, useLayoutEffect, useRef } from 'react'
+import {
+	memo,
+	useCallback,
+	useContext,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+} from 'react'
 import type { ViewInstance } from 'react-native'
 import {
 	Platform,
@@ -13,17 +20,18 @@ import {
 } from 'react-native'
 import { EaseView } from 'react-native-ease'
 import {
-	Directions,
 	useTapGesture,
 	usePanGesture,
-	useFlingGesture,
 	useCompetingGestures,
 	GestureDetector,
 	Touchable,
 } from 'react-native-gesture-handler'
 import { Icon, Text, useTheme } from 'react-native-paper'
 import Animated, {
+	clamp,
+	cancelAnimation,
 	useAnimatedStyle,
+	useDerivedValue,
 	useReducedMotion,
 	useSharedValue,
 	withTiming,
@@ -31,6 +39,10 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { scheduleOnRN } from 'react-native-worklets'
 
+import {
+	settlePlayer,
+	usePlayerExpansion,
+} from '@/features/player/PlayerExpansion'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import useSmoothProgress from '@/hooks/player/useSmoothProgress'
 import useStablePlaybackIndicator from '@/hooks/player/useStablePlaybackIndicator'
@@ -101,17 +113,6 @@ const ProgressBar = memo(function ProgressBar() {
 	)
 })
 
-// iOS 用 CDN 缩略图：和其余封面走同一路径，也避免为 48pt 的封面下载原图。
-// 这对 Android 同样成立，只是移植时没有做 Android 回归测试，所以先只在 iOS 上启用。
-const resolveBarCover = (
-	uniqueKey: string | undefined,
-	coverUrl: string | null | undefined,
-) => {
-	const cover = resolveTrackCover(uniqueKey, coverUrl)
-
-	return Platform.OS === 'ios' ? resolveBilibiliImageUrl(cover, 200) : cover
-}
-
 // 按显示的图标决定操作：短暂缓冲时原生 isPlaying 会变成 false，但图标仍是暂停，点了应该暂停
 const playPause = async (showingPause: boolean) => {
 	void Haptics.performHaptics(Haptics.AndroidHaptics.Context_Click)
@@ -129,8 +130,11 @@ function NowPlayingBar() {
 	// 提前显示；segments 判断则保证进入隐藏页面时立即隐藏。
 	const hiddenScreenActive = useValue(nowPlayingBarStore$.hiddenScreenActive)
 
+	const { origin } = usePlayerExpansion()
+
 	const shouldShow =
-		!hiddenScreenActive && !shouldHideNowPlayingBar(segments.join('/'))
+		origin ||
+		(!hiddenScreenActive && !shouldHideNowPlayingBar(segments.join('/')))
 
 	if (!shouldShow) {
 		return null
@@ -145,7 +149,23 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 	const currentTrack = useCurrentTrack()
 	const router = useRouter()
 	const insets = useSafeAreaInsets()
-	const { width: windowWidth } = useWindowDimensions()
+
+	const {
+		progress,
+		closing,
+		origin,
+		setOrigin,
+		cover,
+		title,
+		titleY: targetTitleY,
+		titleTravel,
+		titleHandoff,
+		showPlayerTitle,
+		reveal,
+		handoff,
+	} = usePlayerExpansion()
+
+	const { width: windowWidth, height } = useWindowDimensions()
 	const isVisible = currentTrack !== null
 	const segments = useSegments()
 	const backgroundColor = useValue(nowPlayingBarStore$.backgroundColor)
@@ -201,10 +221,89 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 		opacity: Math.min(Math.max(-dragOffset.value / 40, 0), 1),
 	}))
 
-	const navigateOnPlayerUpFling = useFlingGesture({
-		direction: Directions.UP,
+	const playerStyle =
+		nowPlayingBarStyle === 'bottom'
+			? [styles.nowPlayingBarBottom]
+			: [styles.nowPlayingBarFloat]
+
+	// 根级覆盖层使用原生 Tab 栏的完整高度，安全区只补一次。
+	const isDocked = nowPlayingBarStyle === 'bottom' && Platform.OS !== 'ios'
+
+	const bottomMargin =
+		origin?.bottom ??
+		(isDocked
+			? bottomBarHeight
+			: Math.max(bottomBarHeight, insets.bottom) + NOW_PLAYING_BAR_MARGIN)
+
+	const bottomPadding =
+		origin?.padding ?? (isDocked && bottomBarHeight === 0 ? insets.bottom : 0)
+
+	const floating = nowPlayingBarStyle === 'float'
+	const left = insets.left + railWidth + (floating ? 20 : 0)
+	const right = insets.right + (floating ? 20 : 0)
+	const barHeight = NOW_PLAYING_BAR_HEIGHT[nowPlayingBarStyle] + bottomPadding
+
+	const barColor =
+		origin?.color ??
+		(pureWhiteBackground
+			? colors.background
+			: (backgroundColor ?? colors.elevation.level2))
+
+	const centerY = height - bottomMargin - (barHeight + bottomPadding) / 2
+	const imageX = left + (floating ? 0 : 20) + 24
+
+	const titleX = imageX + 36
+	const titleY = centerY - 20
+
+	const openPlayer = useCallback(() => {
+		if (origin) return
+		setOrigin({
+			bottom: bottomMargin,
+			padding: bottomPadding,
+			left,
+			right,
+			height: barHeight,
+			color: barColor,
+		})
+		router.navigate('/player')
+	}, [
+		origin,
+		setOrigin,
+		bottomMargin,
+		bottomPadding,
+		left,
+		right,
+		barHeight,
+		barColor,
+		router,
+	])
+
+	const distance = height * 0.72
+	const start = useSharedValue(0)
+
+	const expand = usePanGesture({
+		activeOffsetY: -10,
+		failOffsetX: [-12, 12],
 		onActivate: () => {
-			scheduleOnRN(router.navigate, '/player')
+			'worklet'
+			closing.set(false)
+			cancelAnimation(progress)
+			start.value = progress.value
+			scheduleOnRN(openPlayer)
+		},
+		onUpdate: (event) => {
+			'worklet'
+			progress.set(clamp(start.value - event.translationY / distance, 0, 1))
+		},
+		onDeactivate: (event) => {
+			'worklet'
+			const velocity = event.canceled ? 0 : -event.velocityY / distance
+			settlePlayer(
+				progress,
+				closing,
+				progress.value + velocity * 0.18 > 0.35,
+				velocity,
+			)
 		},
 	})
 
@@ -264,45 +363,110 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 	const outerTap = useTapGesture({
 		onDeactivate: (e) => {
 			if (!e.canceled) {
-				scheduleOnRN(router.navigate, '/player')
+				scheduleOnRN(openPlayer)
+				settlePlayer(progress, closing, true)
 			}
 		},
 	})
 
-	const combinedGesture = useCompetingGestures(
-		navigateOnPlayerUpFling,
-		panGesture,
-		outerTap,
+	const combinedGesture = useCompetingGestures(expand, panGesture, outerTap)
+
+	const miniFade = useAnimatedStyle(() => ({
+		opacity: clamp(1 - progress.value * 5, 0, 1),
+	}))
+
+	// 控件高度固定，只有背景延伸到手势区，避免切换 Tab 栏时先跳动一个安全区高度。
+	const reduceMotion = useReducedMotion()
+	const contentBottom = bottomMargin + bottomPadding
+
+	const surfaceInset = useDerivedValue(() =>
+		reduceMotion ? bottomPadding : withTiming(bottomPadding, { duration: 240 }),
 	)
 
-	const playerStyle =
-		nowPlayingBarStyle === 'bottom'
-			? [styles.nowPlayingBarBottom]
-			: [styles.nowPlayingBarFloat]
+	const surface = useAnimatedStyle(() => {
+		const p = progress.value
 
-	// 根级覆盖层使用原生 Tab 栏的完整高度，安全区只补一次。
-	const isDocked = nowPlayingBarStyle === 'bottom' && Platform.OS !== 'ios'
+		return {
+			backgroundColor: barColor,
+			opacity: 1 - reveal.value * clamp(p * 2, 0, 1),
+			top: -(height - bottomMargin - barHeight) * p,
+			bottom: -surfaceInset.value - bottomMargin * p,
+			left: -left * p,
+			right: -right * p,
+			borderTopLeftRadius: 24 * (1 - p),
+			borderTopRightRadius: 24 * (1 - p),
+			borderBottomLeftRadius: floating ? 24 * (1 - p) : 0,
+			borderBottomRightRadius: floating ? 24 * (1 - p) : 0,
+		}
+	})
 
-	const bottomMargin = isDocked
-		? bottomBarHeight
-		: Math.max(bottomBarHeight, insets.bottom) + NOW_PLAYING_BAR_MARGIN
+	// 按大图布局再缩到播放条尺寸，避免原生图片组件按 48dp 解码后再放大。
+	const artworkSize = Math.min(windowWidth, height, 480)
 
-	const bottomPadding = isDocked && bottomBarHeight === 0 ? insets.bottom : 0
+	const imageStyle = useAnimatedStyle(() => {
+		const p = progress.value
+		const target = cover.value
+		const size = target.size || Math.min(windowWidth - 120, height * 0.34)
+		const x = target.size ? target.x : windowWidth / 2
+		const y = target.size ? target.y : height * 0.32
+		// 起步时先向上移出文字行，再逐渐加快横移和放大。
+		const growth = p * p * (2 - p)
+		const scale = (48 + (size - 48) * growth) / artworkSize
 
-	const reduceMotion = useReducedMotion()
-	// 沉浸模式下播放条瞬时显示/隐藏，不做任何过渡。
-	const disableTransition = reduceMotion
+		return {
+			opacity: 1 - handoff.value,
+			borderRadius:
+				artworkSize * (floating ? 0.5 : 0.25 + 0.25 * clamp(p * 1.6, 0, 1)),
+			borderWidth: clamp(1 - p * 6, 0, 1) / scale,
+			transform: [
+				{ translateX: (x - imageX) * growth },
+				{ translateY: (y - centerY) * p },
+				{ scale },
+			],
+		}
+	})
+
+	const textStyle = useAnimatedStyle(() => {
+		const travel = titleTravel.value
+		const x = title.value.x || 24
+		const y = targetTitleY.value
+
+		return {
+			transform: [
+				{ translateX: (x - titleX) * travel },
+				{ translateY: (y - titleY) * travel },
+			],
+		}
+	})
+
+	const miniTitle = useAnimatedStyle(() => ({
+		opacity: 1 - titleHandoff.value,
+		transform: [{ scale: 1 + (22 / 14 - 1) * titleTravel.value }],
+	}))
+
+	// 点击展开时路由可能还在挂载。先在播放条内按全屏排版绘制，等页面可见后再交接。
+	const hasLikeButton = currentTrack?.source === 'bilibili'
+
+	const previewTitle = useAnimatedStyle(() => ({
+		width:
+			title.value.width ||
+			windowWidth - insets.left - insets.right - 56 - (hasLikeButton ? 52 : 0),
+		opacity: showPlayerTitle.value ? 0 : titleHandoff.value,
+		// 两种排版交叠时保持标题字高一致。
+		transform: [{ scale: (14 + 8 * titleTravel.value) / 22 }],
+	}))
 
 	return (
 		<EaseView
-			initialAnimate={{ translateY: -bottomMargin }}
-			animate={{ translateY: -bottomMargin }}
+			initialAnimate={{ translateY: -contentBottom }}
+			animate={{ translateY: -contentBottom }}
 			transition={
-				disableTransition
+				reduceMotion
 					? { type: 'none' }
 					: { type: 'timing', duration: 240, easing: 'easeOut' }
 			}
-			pointerEvents='box-none'
+			pointerEvents={segments[0] === 'player' ? 'none' : 'box-none'}
+			aria-hidden={segments[0] === 'player'}
 			style={[
 				styles.nowPlayingBarContainer,
 				{ paddingLeft: insets.left + railWidth, paddingRight: insets.right },
@@ -321,21 +485,22 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 									railWidth -
 									(nowPlayingBarStyle === 'bottom' ? 0 : 40),
 							},
-							{
-								backgroundColor: pureWhiteBackground
-									? colors.background
-									: (backgroundColor ?? colors.elevation.level2),
-								borderColor: colors.outlineVariant,
-								borderWidth: pureWhiteBackground ? StyleSheet.hairlineWidth : 0,
-								paddingBottom: bottomPadding,
-								height:
-									nowPlayingBarStyle === 'bottom'
-										? NOW_PLAYING_BAR_HEIGHT.bottom + bottomPadding
-										: undefined,
-							},
 						]}
 						testID='now-playing-bar'
 					>
+						<Animated.View
+							style={[
+								StyleSheet.absoluteFill,
+								floating ? styles.floatSurface : styles.bottomSurface,
+								{
+									borderColor: colors.outlineVariant,
+									borderWidth: pureWhiteBackground
+										? StyleSheet.hairlineWidth
+										: 0,
+								},
+								surface,
+							]}
+						/>
 						<View
 							style={[
 								styles.nowPlayingBarContent,
@@ -349,34 +514,53 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 								style={styles.nowPlayingBarOpener}
 								pointerEvents={Platform.isTV ? 'auto' : 'none'}
 								testID='now-playing-open-player'
-								onPress={() => router.navigate('/player')}
+								onPress={() => {
+									openPlayer()
+									settlePlayer(progress, closing, true)
+								}}
 								accessibilityRole='button'
 								accessibilityLabel='打开播放器'
 							>
-								<Image
-									source={{
-										uri:
-											resolveBarCover(
-												currentTrack.uniqueKey,
-												currentTrack.coverUrl,
-											) ?? undefined,
-									}}
-									style={[
-										styles.nowPlayingBarImage,
-										{
-											borderColor: colors.primary,
-											borderRadius: nowPlayingBarStyle === 'bottom' ? 12 : 24,
-										},
-										Platform.OS === 'ios' && {
-											backgroundColor: colors.surfaceVariant,
-										},
-									]}
-									recyclingKey={currentTrack.uniqueKey}
-									cachePolicy={'disk'}
-								/>
+								<View style={{ width: 48, height: 48 }}>
+									<Animated.View
+										style={[
+											{
+												position: 'absolute',
+												top: (48 - artworkSize) / 2,
+												left: (48 - artworkSize) / 2,
+												width: artworkSize,
+												height: artworkSize,
+												overflow: 'hidden',
+												borderColor: colors.primary,
+											},
+											imageStyle,
+										]}
+									>
+										<Image
+											source={{
+												uri:
+													resolveBilibiliImageUrl(
+														resolveTrackCover(
+															currentTrack.uniqueKey,
+															currentTrack.coverUrl,
+														),
+													) ?? undefined,
+											}}
+											style={[
+												StyleSheet.absoluteFill,
+												Platform.OS === 'ios' && {
+													backgroundColor: colors.surfaceVariant,
+												},
+											]}
+											recyclingKey={currentTrack.uniqueKey}
+											cachePolicy={'memory-disk'}
+										/>
+									</Animated.View>
+								</View>
 
-								<View
+								<Animated.View
 									style={[
+										textStyle,
 										styles.nowPlayingBarTextContainer,
 										{ position: 'relative' },
 									]}
@@ -389,20 +573,55 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 										]}
 										pointerEvents='none'
 									>
-										<Text
-											variant='titleSmall'
-											numberOfLines={1}
-											style={{ color: colors.onSurface }}
+										<Animated.View
+											style={[{ transformOrigin: 'left top' }, miniTitle]}
 										>
-											{currentTrack.title ?? '未知曲目'}
-										</Text>
-										<Text
-											variant='bodySmall'
-											numberOfLines={1}
-											style={{ color: colors.onSurfaceVariant }}
-										>
-											{currentTrack.artist?.name ?? '未知'}
-										</Text>
+											<Text
+												variant='titleSmall'
+												numberOfLines={1}
+												style={{ color: colors.onSurface }}
+											>
+												{currentTrack.title ?? '未知曲目'}
+											</Text>
+											<Text
+												variant='bodySmall'
+												numberOfLines={1}
+												style={{ color: colors.onSurfaceVariant }}
+											>
+												{currentTrack.artist?.name ?? '未知'}
+											</Text>
+										</Animated.View>
+										{origin && (
+											<Animated.View
+												aria-hidden
+												style={[
+													{
+														position: 'absolute',
+														left: 0,
+														top: 4,
+														transformOrigin: 'left top',
+													},
+													previewTitle,
+												]}
+											>
+												<Text
+													variant='titleLarge'
+													style={{ fontWeight: 'bold' }}
+													numberOfLines={1}
+												>
+													{currentTrack.title}
+												</Text>
+												{currentTrack.artist?.name && (
+													<Text
+														variant='bodyMedium'
+														style={{ color: colors.onSurfaceVariant }}
+														numberOfLines={1}
+													>
+														{currentTrack.artist.name}
+													</Text>
+												)}
+											</Animated.View>
+										)}
 									</Animated.View>
 
 									{/* Prev/next indicators: absolutely positioned on top */}
@@ -453,10 +672,10 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 											{nextTrack?.title ?? ''}
 										</Text>
 									</Animated.View>
-								</View>
+								</Animated.View>
 							</Pressable>
 
-							<View style={styles.nowPlayingBarControls}>
+							<Animated.View style={[styles.nowPlayingBarControls, miniFade]}>
 								<Touchable
 									testID='now-playing-play-pause'
 									style={styles.nowPlayingBarControlButton}
@@ -484,18 +703,19 @@ const NowPlayingBarContent = memo(function NowPlayingBarContent() {
 										color={colors.onSurface}
 									/>
 								</Touchable>
-							</View>
+							</Animated.View>
 						</View>
-						<View
+						<Animated.View
 							style={[
+								miniFade,
 								styles.nowPlayingBarProgressContainer,
 								nowPlayingBarStyle === 'bottom'
-									? { left: 0, right: 0, bottom: bottomPadding }
+									? { left: 0, right: 0, bottom: 0 }
 									: { width: '88%', left: 26, right: 0 },
 							]}
 						>
 							<ProgressBar />
-						</View>
+						</Animated.View>
 					</View>
 				</GestureDetector>
 			)}
@@ -545,6 +765,14 @@ const styles = StyleSheet.create({
 		marginHorizontal: 20,
 		position: 'relative',
 		height: NOW_PLAYING_BAR_HEIGHT.float,
+	},
+	bottomSurface: {
+		borderTopLeftRadius: 24,
+		borderTopRightRadius: 24,
+		boxShadow: '0 -3px 10px rgba(0, 0, 0, 0.28)',
+	},
+	floatSurface: {
+		borderRadius: 24,
 		shadowColor: '#000',
 		shadowOffset: {
 			width: 0,
@@ -566,12 +794,6 @@ const styles = StyleSheet.create({
 		flex: 1,
 		flexDirection: 'row',
 		alignItems: 'center',
-	},
-	nowPlayingBarImage: {
-		height: 48,
-		width: 48,
-		borderWidth: 1,
-		zIndex: 2,
 	},
 	nowPlayingBarTextContainer: {
 		marginLeft: 12,
