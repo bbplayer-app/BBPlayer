@@ -293,6 +293,31 @@ function incomingChartTime(plan: TransitionPlan, mediaMs: number) {
 /** 冲刷收完后上一首整体关掉的时长，和原生 WASH_CLOSE_FRAMES 一致 */
 const WASH_CLOSE_MS = 30
 
+/** 与 MixRouting 一致，在基础淡化上叠加输出时钟的增益曲线。 */
+function gainTrim(plan: TransitionPlan, side: 'out' | 'in', t: number) {
+	const points = plan.program?.lanes.find(
+		(lane) => lane.side === side && lane.target === 'gain',
+	)?.points
+
+	if (!points?.length) return 1
+	let prev = points[0]
+
+	if (t <= prev.ms) return prev.value
+
+	for (let i = 1; i < points.length; i++) {
+		const next = points[i]
+
+		if (t <= next.ms)
+			return (
+				prev.value +
+				((next.value - prev.value) * (t - prev.ms)) / (next.ms - prev.ms)
+			)
+		prev = next
+	}
+
+	return prev.value
+}
+
 function outgoingGain(plan: TransitionPlan, t: number) {
 	const times = transitionTimes(plan)
 	let g: number
@@ -310,7 +335,7 @@ function outgoingGain(plan: TransitionPlan, t: number) {
 		g *= Math.max(0, 1 - (t - times.washEnd) / WASH_CLOSE_MS)
 	}
 
-	return g
+	return g * gainTrim(plan, 'out', t)
 }
 
 function incomingGain(plan: TransitionPlan, t: number) {
@@ -318,10 +343,12 @@ function incomingGain(plan: TransitionPlan, t: number) {
 
 	if (t < inOffset) return 0
 
-	if (plan.inFadeMs <= 0) return 1
+	const trim = gainTrim(plan, 'in', t)
+
+	if (plan.inFadeMs <= 0) return trim
 	const x = (t - inOffset) / plan.inFadeMs
 
-	return x >= 1 ? 1 : Math.sin((x * Math.PI) / 2)
+	return trim * (x >= 1 ? 1 : Math.sin((x * Math.PI) / 2))
 }
 
 /** 回声返回的增益；不是回声收尾时为 null */
@@ -609,7 +636,7 @@ function TransitionMixWaveImpl({
 				(g) => laneTopCenter + (1 - g) * laneSpan,
 			),
 			echoCurve:
-				plan.mode === 'echo_out'
+				plan.echoDelayMs != null
 					? mixCurvePath(
 							plotWidth,
 							range,

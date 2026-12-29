@@ -1,6 +1,7 @@
 package expo.modules.orpheus.service
 
 import androidx.media3.common.util.UnstableApi
+import expo.modules.orpheus.mixer.MixProgram
 import kotlin.math.abs
 import kotlin.math.PI
 import kotlin.math.ceil
@@ -120,7 +121,13 @@ object TransitionPlanner {
         val vocalClash: Double? = null,
         /** [Mode.FADE_THEN_CUT] 用滤波冲刷：上一首还没淡完下一首就进，上一首先变薄再收掉（时长见 [WASH_BEFORE_MS]、[WASH_AFTER_MS]） */
         val wash: Boolean = false,
+        /** Gen 8 的完整自动化已在选点时编译。空轨道也表示已编排。 */
+        val automation: MixProgram? = null,
     ) {
+        /** 按媒体位置安排变速或对齐的交接 */
+        val scheduleByMedia: Boolean
+            get() = if (automation != null) auxSpeed != 1.0 || beats != null else mode == Mode.BEAT_MIX
+
         /** 上一首从切点到放完一共多长 */
         val outTotalMs: Long get() = outHoldMs + outFadeMs
     }
@@ -285,9 +292,6 @@ object TransitionPlanner {
         val meterClash =
             tailBar != null && headBar != null && maxOf(tailBar, headBar) % minOf(tailBar, headBar) != 0
         val bar = if (tailBar != null && headBar != null) maxOf(tailBar, headBar) else tailBar ?: headBar ?: BeatTracker.BAR
-        // 交接拍数取整小节：4/4 是 16 和 8，3/4 是 15 和 9，6/8 是 18 和 6
-        val longBeats = barMultiple(MIX_BEATS_LONG, bar)
-        val shortBeats = barMultiple(MIX_BEATS_SHORT, bar)
         val ratio = listOf(0.5, 1.0, 2.0).minBy { abs(next.bpm * it / tail.bpm - 1) }
         val diff = abs(next.bpm * ratio / tail.bpm - 1)
         if (diff > MAX_STRETCH) return echoOut(plan, tail, bar, tailVocal, "tempo_diff")
@@ -298,7 +302,7 @@ object TransitionPlanner {
             skips.add("meter_clash")
         } else {
             best = mixCandidates(
-                plan, tail, next, ratio, bar, longBeats, shortBeats, skips, tailKey, headKey, tailVocal, headVocal,
+                plan, tail, next, ratio, bar, skips, tailKey, headKey, tailVocal, headVocal,
             ).minByOrNull { it.cost!! }
         }
         best?.let { return it }
@@ -365,14 +369,15 @@ object TransitionPlanner {
         next: Beats,
         ratio: Double,
         bar: Int,
-        longBeats: Int,
-        shortBeats: Int,
         skips: MutableList<String>,
         tailKey: KeyDetector.Key?,
         headKey: KeyDetector.Key?,
         tailVocal: VocalCurve?,
         headVocal: VocalCurve?,
     ): List<Plan> {
+        // 三拍子用四小节和两小节，避免 15/9 拍平分时丢一拍。六拍子的 18/6 拍已经能平分。
+        val longBeats = if (bar == 3) 4 * bar else barMultiple(MIX_BEATS_LONG, bar)
+        val shortBeats = if (bar == 3) 2 * bar else barMultiple(MIX_BEATS_SHORT, bar)
         val matched = next.bpm * ratio / tail.bpm
         val clash = keyClash(tailKey, headKey)
         if (clash) skips.add("key_clash")
@@ -458,8 +463,7 @@ object TransitionPlanner {
             if (!meterClash && diff <= MAX_STRETCH) {
                 val skips = ArrayList<String>()
                 val mix = mixCandidates(
-                    plan, tail, next, ratio, bar, barMultiple(MIX_BEATS_LONG, bar), barMultiple(MIX_BEATS_SHORT, bar),
-                    skips, tailKey, headKey, tailVocal, headVocal,
+                    plan, tail, next, ratio, bar, skips, tailKey, headKey, tailVocal, headVocal,
                 )
                 for (p in mix) beat += if (halved == null) p else p.copy(halved = halved)
             }
@@ -777,7 +781,7 @@ object TransitionPlanner {
         val entryUs = midA - speed * (midB - h)
         val entryMs = (entryUs / 1000).roundToLong()
         val midMs = (midA / 1000).roundToLong()
-        val inFade = ((midB - h) / 1000).roundToLong()
+        val inFadeUs = midB - h
         val lead = if (speed == 1.0) CROSSFADE_ENTRY_LEAD_MS else TEMPO_RAMP_LEAD_MS
         val cut = entryMs - lead
         if (cut <= 0) {
@@ -785,7 +789,7 @@ object TransitionPlanner {
             return null
         }
         // 快歌的拍子短，8 拍交接的前一半不到 1.5 秒；按下一首的拍子算也够 4 拍就行
-        if (inFade < minOf(MIN_MIX_FADE_IN_MS.toDouble(), MIN_MIX_FADE_IN_BEATS * next.periodUs / 1000)) {
+        if (inFadeUs < minOf(MIN_MIX_FADE_IN_MS * 1000.0, MIN_MIX_FADE_IN_BEATS * next.periodUs)) {
             skips += "short_in_fade"
             return null
         }
@@ -806,7 +810,7 @@ object TransitionPlanner {
             outHoldMs = midMs - cut,
             outFadeMs = outFade,
             inOffsetMs = entryMs - cut,
-            inFadeMs = inFade,
+            inFadeMs = (inFadeUs / 1000).roundToLong(),
             mode = Mode.BEAT_MIX,
             wash = false,
             beats = BeatMatch(0, abs(next.bpm * ratio / tail.bpm - 1) * 100, midMs, (midB / 1000).roundToLong()),
@@ -968,23 +972,22 @@ object TransitionPlanner {
         )
     }
 
-    private class GridUnit(val label: String, val snapped: Long)
+    internal class GridUnit(val label: String, val snapped: Long)
 
     /**
      * 把拍序号 [k] 对到乐句或小节的边界上（[floor] 往前，否则往后）。
-     * 乐句可信、交接够长（16 拍）用整句，8 拍用半句；退得太远（超过交接一半）或乐句不可信时用小节；都不可信返回 null。
+     * 只对整句或半句长度使用对应的乐句网格。其他长度、移动超过交接一半或乐句不可信时用小节。
      */
-    private fun gridUnit(s: BeatTracker.Structure?, beats: Int, k: Long, floor: Boolean): GridUnit? {
+    internal fun gridUnit(s: BeatTracker.Structure?, beats: Int, k: Long, floor: Boolean): GridUnit? {
         if (s == null) return null
         fun snap(mod: Int, offset: Int): Long {
             val r = Math.floorMod(k - offset, mod.toLong())
             return if (floor) k - r else if (r == 0L) k else k + (mod - r)
         }
-        if (s.phraseConfidence >= MIN_PHRASE_CONFIDENCE) {
-            val phrase = s.phraseBeats
-            val mod = if (beats >= phrase) phrase else beats
-            val label = if (mod == phrase) "phrase" else "half_phrase"
-            val snapped = snap(mod, s.phraseStart % mod)
+        val phrase = s.phraseBeats
+        if (s.phraseConfidence >= MIN_PHRASE_CONFIDENCE && (beats == phrase || beats == phrase / 2)) {
+            val label = if (beats == phrase) "phrase" else "half_phrase"
+            val snapped = snap(beats, s.phraseStart % beats)
             if (abs(snapped - k) <= beats / 2) return GridUnit(label, snapped)
         }
         if (s.downbeatConfidence >= MIN_DOWNBEAT_CONFIDENCE) return GridUnit("bar", snap(s.barBeats, s.downbeat))
@@ -1074,7 +1077,7 @@ object TransitionPlanner {
     private const val ALT_CROSSFADE_MS = 3000L
 
     /** 两首直接接上时防爆音的极短交叉 */
-    private const val MICRO_FADE_MS = 10L
+    internal const val MICRO_FADE_MS = 10L
 
     /** 格点切：切点离 A 结尾至少留这么久，最多可以提前这么久（再早就是把结尾整段扔了） */
     private const val BEAT_CUT_MIN_TAIL_MS = 200L
@@ -1093,16 +1096,16 @@ object TransitionPlanner {
     const val MIN_BEAT_CONFIDENCE = 0.25
 
     /** 让上一首变速去对下一首的最大速度差。变速不变调（Signalsmith Stretch），8% 以内听不出毛病 */
-    private const val MAX_STRETCH = 0.08
+    internal const val MAX_STRETCH = 0.08
 
     /** 速度差小于这个不值得变速 */
-    private const val MIN_STRETCH = 0.002
+    internal const val MIN_STRETCH = 0.002
 
     /** 变速的交接里，切点比下一首进来早这么久（上一首的媒体时间），变速在这段里做完 */
     const val TEMPO_RAMP_LEAD_MS = 3000L
 
     /** 交接期间两首拍子最多错开这么多：超过就缩短交叉/不做长交接，0～45ms 交给模型判断 */
-    private const val MAX_DRIFT_MS = 45.0
+    internal const val MAX_DRIFT_MS = 45.0
     private const val MIN_ALIGNED_OVERLAP_MS = 1500L
 
     /** 下一首进来至少比切点晚这么久，给主播放器切歌留时间 */
@@ -1118,7 +1121,7 @@ object TransitionPlanner {
     private const val BACK_COST = 0.3
 
     /** 跳过下一首没拍子的前奏：最多跳这么长，代价 */
-    private const val MAX_INTRO_SKIP_MS = 16_000L
+    internal const val MAX_INTRO_SKIP_MS = 16_000L
     private const val INTRO_SKIP_COST = 0.5
     private const val DENSITY_COST = 0.5
 
@@ -1188,7 +1191,7 @@ object TransitionPlanner {
     /** 看人声时回声那一拍前后各多看多久 */
     private const val ECHO_VOCAL_MARGIN_US = 300_000.0
 
-    /** DJ 式交接的拍数（4/4 时；其他拍号取最近的整小节），先试长的，速度差太大时退到短的 */
+    /** DJ 式交接的目标拍数，三拍子单独按小节数计算 */
     private const val MIX_BEATS_LONG = 16
     private const val MIX_BEATS_SHORT = 8
 
@@ -1209,7 +1212,7 @@ object TransitionPlanner {
     /** 认出的速度不低于这个时，才怀疑是没鼓的慢歌被认成了两倍快（一半是 57 BPM 以上的慢歌） */
     private const val DOUBLED_SUSPECT_BPM = 115.0
 
-    private fun suspectDoubled(b: Beats) = b.bpm >= DOUBLED_SUSPECT_BPM && b.grid.percussion < MIN_PERCUSSION
+    internal fun suspectDoubled(b: Beats) = b.bpm >= DOUBLED_SUSPECT_BPM && b.grid.percussion < MIN_PERCUSSION
 
     /** 小节、乐句检测的置信度要到这个才用 */
     const val MIN_DOWNBEAT_CONFIDENCE = 0.5

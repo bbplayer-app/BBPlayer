@@ -26,7 +26,9 @@ import {
 	formatMediaTime,
 	halvedLabel,
 	transitionOverlapMs,
-	TRANSITION_MODE_LABELS,
+	effectLabels,
+	programStats,
+	transitionLabel,
 	transitionTimes,
 } from '@/features/player/utils/transition'
 import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
@@ -34,14 +36,19 @@ import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
 /** 产品态里图表之外那些固定块的高度：一行曲目、控制条和间距 */
 const PRODUCT_FIXED_HEIGHT = 96
 
-/** 非对拍过渡多一行“没有对拍 · 原因” */
+function deckNote(plan: TransitionPlan) {
+	const effects = effectLabels(plan)
+
+	if (effects.length) return effects.join(' · ')
+	const skip = plan.mode === 'beat_mix' ? null : beatSkipLabel(plan.beatSkip)
+
+	return skip ? '没有对拍 · ' + skip : null
+}
+
 const PRODUCT_NOTE_HEIGHT = 26
 
 function productFixedHeight(plan: TransitionPlan) {
-	const note =
-		plan.mode !== 'beat_mix' && beatSkipLabel(plan.beatSkip)
-			? PRODUCT_NOTE_HEIGHT
-			: 0
+	const note = deckNote(plan) ? PRODUCT_NOTE_HEIGHT : 0
 
 	return PRODUCT_FIXED_HEIGHT + note
 }
@@ -101,7 +108,7 @@ function planStats(info: TransitionInfo, plan: TransitionPlan) {
 	const swapBeat = bassSwapBeat(plan, info.tailBeats)
 
 	const rows: { label: string; value: string }[] = [
-		{ label: '模式', value: TRANSITION_MODE_LABELS[plan.mode] },
+		{ label: '模式', value: transitionLabel(plan) },
 		{ label: '切点', value: formatMediaTime(plan.cutMs) },
 		{
 			label: '淡出',
@@ -134,6 +141,7 @@ function planStats(info: TransitionInfo, plan: TransitionPlan) {
 					: '无',
 		},
 		{ label: '分频', value: bandsLabel(plan) },
+		...programStats(plan),
 	)
 
 	if (plan.wash && times.washStart !== null && times.washEnd !== null) {
@@ -143,7 +151,7 @@ function planStats(info: TransitionInfo, plan: TransitionPlan) {
 		})
 	}
 
-	if (plan.mode === 'echo_out') {
+	if (plan.echoDelayMs != null) {
 		rows.push(
 			{
 				label: '回声间隔',
@@ -410,7 +418,7 @@ function ProductView({
 	const overlap = transitionOverlapMs(plan)
 	const swapBeat = bassSwapBeat(plan, info.tailBeats)
 
-	const skip = plan.mode === 'beat_mix' ? null : beatSkipLabel(plan.beatSkip)
+	const note = deckNote(plan)
 	const density = pickMixDensity(plan, height - productFixedHeight(plan))
 
 	return (
@@ -429,12 +437,12 @@ function ProductView({
 					bpm={roundedBpm(info.headBeats)}
 					deck={deck}
 				/>
-				{skip && (
+				{note && (
 					<Text
 						numberOfLines={1}
 						style={[styles.deckNote, { color: deck.muted }]}
 					>
-						没有对拍 · {skip}
+						{note}
 					</Text>
 				)}
 				<View style={[styles.controls, { borderColor: deck.divider }]}>
@@ -448,14 +456,11 @@ function ProductView({
 						value={overlap > 0 ? `${(overlap / 1000).toFixed(1)}s` : '—'}
 						deck={deck}
 					/>
-					{plan.mode === 'echo_out' ? (
+					{plan.echoDelayMs != null ||
+					(plan.program?.delayMs != null && swapBeat === null) ? (
 						<DeckControl
-							label='回声'
-							value={
-								plan.echoDelayMs !== null
-									? `${(plan.echoDelayMs / 1000).toFixed(2)}s`
-									: '—'
-							}
+							label={plan.program ? '延迟' : '回声'}
+							value={fmtSec(plan.echoDelayMs ?? plan.program?.delayMs ?? 0, 2)}
 							deck={deck}
 						/>
 					) : (
@@ -514,7 +519,8 @@ function DebugView({
 					numberOfLines={1}
 					style={[styles.legendHint, { color: deck.muted }]}
 				>
-					浅色原始 · 实色实际听到 · 菱形换低音
+					浅色原始 · 实色增益估算
+					{plan.bassSwapMs != null ? ' · 菱形换低音' : ''}
 				</Text>
 			</View>
 			<View style={styles.stats}>
@@ -529,10 +535,7 @@ function DebugView({
 						>
 							{row.label}
 						</Text>
-						<Text
-							numberOfLines={1}
-							style={[styles.statValue, { color: deck.text }]}
-						>
+						<Text style={[styles.statValue, { color: deck.text }]}>
 							{row.value}
 						</Text>
 					</View>
