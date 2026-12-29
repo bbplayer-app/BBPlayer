@@ -1,5 +1,9 @@
-import type { DownloadState, Track as OrpheusTrack } from '@bbplayer/orpheus'
-import { Orpheus } from '@bbplayer/orpheus'
+import {
+	DownloadState,
+	type DownloadTask,
+	Orpheus,
+	type Track as OrpheusTrack,
+} from '@bbplayer/orpheus'
 
 import {
 	tracedQueryOptions,
@@ -29,6 +33,36 @@ queryClient.setQueryDefaults(orpheusQueryKeys.all, {
 	gcTime: 0,
 	staleTime: 0,
 	retry: false,
+})
+
+// Android 删除是异步的。按原曲 ID 更新所有已挂载列表，避免删除后仍显示已缓存。
+Orpheus.addListener('onDownloadUpdated', ({ id, state }) => {
+	if (
+		state !== DownloadState.COMPLETED &&
+		state !== DownloadState.REMOVING &&
+		state !== DownloadState.FAILED
+	)
+		return
+
+	queryClient.setQueriesData<Record<string, DownloadState>>(
+		{
+			queryKey: [...orpheusQueryKeys.all, 'batchDownloadStatus'],
+			predicate: ({ queryKey }) =>
+				Array.isArray(queryKey[2]) && queryKey[2].includes(id),
+		},
+		(previous) => previous && { ...previous, [id]: state },
+	)
+
+	if (state === DownloadState.COMPLETED) {
+		void queryClient.invalidateQueries({
+			queryKey: orpheusQueryKeys.completedDownloads(),
+		})
+	} else if (state === DownloadState.REMOVING) {
+		queryClient.setQueryData<DownloadTask[]>(
+			orpheusQueryKeys.completedDownloads(),
+			(tasks) => tasks?.filter((task) => task.id !== id),
+		)
+	}
 })
 
 export function useBatchDownloadStatus(ids: string[]) {

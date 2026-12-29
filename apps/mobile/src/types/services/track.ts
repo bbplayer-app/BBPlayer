@@ -1,3 +1,5 @@
+import type { PlaybackRange } from '@/types/core/media'
+
 export interface BilibiliMetadataPayload {
 	bvid: string
 	isMultiPage: boolean
@@ -11,6 +13,7 @@ export interface LocalMetadataPayload {
 }
 
 export interface CreateTrackPayloadBase {
+	playbackRange?: PlaybackRange | null
 	title: string
 	artistId?: number | null
 	coverUrl?: string | null
@@ -43,6 +46,7 @@ export type CreateTrackPayload =
 // }
 
 export interface UpdateTrackPayloadBase {
+	playbackRange?: PlaybackRange | null
 	id: number
 	title?: string | null
 	coverUrl?: string | null
@@ -66,10 +70,12 @@ export type UpdateTrackPayload =
 
 export type TrackSourceData =
 	| {
+			playbackRange?: PlaybackRange | null
 			source: 'bilibili'
 			bilibiliMetadata: BilibiliMetadataPayload
 	  }
 	| {
+			playbackRange?: PlaybackRange | null
 			source: 'local'
 			localMetadata: LocalMetadataPayload
 	  }

@@ -34,6 +34,11 @@ export enum ResumeStrategy {
 export interface Track {
 	id: string
 	url: string
+	/** 原始音频的缓存和下载标识，默认使用 id。 */
+	sourceKey?: string
+	/** 原始音频上的绝对毫秒区间 [startMs, endMs)，播放进度从 0 开始。 */
+	startMs?: number
+	endMs?: number
 	title?: string
 	artist?: string
 	artwork?: string
@@ -412,9 +417,10 @@ export interface TransitionHistoryCounts {
 
 export type OrpheusEvents = {
 	onPlaybackStateChanged(event: { state: PlaybackState }): void
-	onTrackStarted(event: { trackId: string; reason: number }): void
+	onTrackStarted(event: { trackId: string; reason: TransitionReason }): void
 	onTrackFinished(event: {
 		trackId: string
+		startMs?: number
 		finalPosition: number
 		duration: number
 	}): void
@@ -462,6 +468,8 @@ export interface OrpheusHeadlessTrackStartedEvent {
 export interface OrpheusHeadlessTrackFinishedEvent {
 	eventName: 'onTrackFinished'
 	trackId: string
+	/** 已结束播放项在源音频内的起点，完整曲目为 0。 */
+	startMs?: number
 	finalPosition: number
 	duration: number
 }
@@ -575,6 +583,8 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	getCurrentIndex(): Promise<number>
 	/** 返回当前曲目元数据；没有选中媒体项时返回 `null`。 */
 	getCurrentTrack(): Promise<Track | null>
+	/** 原位替换队列中同 id 的项。返回当前项是否匹配，匹配时回到起点并保留播放或暂停状态。 */
+	replaceCurrentTrack(track: Track): Promise<boolean>
 	/** 返回 Android 随机播放管理器维护的已持久化随机播放偏好。 */
 	getShuffleMode(): Promise<boolean>
 	/**

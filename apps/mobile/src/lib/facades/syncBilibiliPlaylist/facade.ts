@@ -96,6 +96,25 @@ export class SyncBilibiliPlaylistFacade {
 	 * @param track Track 对象
 	 */
 	public addTrackToLocal(track: Track) {
+		if (track.playbackRange?.segmentId || track.source === 'local') {
+			if (track.artist?.remoteId) {
+				return this.artistService
+					.findOrCreateArtist({
+						name: track.artist.name,
+						source: track.artist.source,
+						remoteId: track.artist.remoteId,
+					})
+					.andThen((artist) =>
+						this.trackService.findOrCreateTrack({
+							...track,
+							artistId: artist.id,
+						}),
+					)
+			}
+
+			return this.trackService.findOrCreateTrack(track)
+		}
+
 		// 共享歌单可能只提供歌手名。优先复用本地关联，缺失时只补 UP 主信息。
 		if (track.source === 'bilibili' && !track.artist?.remoteId?.trim()) {
 			return this.trackService

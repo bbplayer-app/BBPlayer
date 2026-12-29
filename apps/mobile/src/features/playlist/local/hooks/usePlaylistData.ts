@@ -1,4 +1,3 @@
-import { DownloadState, Orpheus } from '@bbplayer/orpheus'
 import { useValue } from '@legendapp/state/react'
 import { useDeferredValue, useMemo, useEffect } from 'react'
 
@@ -10,8 +9,9 @@ import {
 } from '@/hooks/queries/db/playlist'
 import { useChunkedDownloadStatus } from '@/hooks/queries/orpheus'
 import { useIsActuallyOffline } from '@/hooks/utils/useIsActuallyOffline'
+import { playableOfflineKeysFor } from '@/lib/player/downloads'
+import { downloadKey } from '@/utils/downloadKey'
 import { toastAndLogError } from '@/utils/error-handling'
-import { getInternalPlayUri } from '@/utils/player'
 
 const SCOPE = 'UI.Playlist.Local'
 
@@ -55,19 +55,13 @@ export function usePlaylistData(
 	// 搜索结果可能包含还没分页加载的曲目。把它们追加在已加载曲目之后，
 	// 已加载部分的分块保持不变，缓存不会因为搜索失效
 	const downloadStatusKeys = useMemo(() => {
-		const keys = allLoadedTracks.map((t) => t.uniqueKey)
+		const keys = new Set(allLoadedTracks.map(downloadKey))
 
-		if (!startSearch || !deferredQuery.trim() || !searchData?.length) {
-			return keys
+		if (startSearch && deferredQuery.trim() && searchData) {
+			for (const track of searchData) keys.add(downloadKey(track))
 		}
 
-		const loaded = new Set(keys)
-
-		for (const track of searchData) {
-			if (!loaded.has(track.uniqueKey)) keys.push(track.uniqueKey)
-		}
-
-		return keys
+		return [...keys]
 	}, [allLoadedTracks, startSearch, deferredQuery, searchData])
 
 	const hasQuery = startSearch && !!deferredQuery.trim()
@@ -100,36 +94,7 @@ export function usePlaylistDownloadStatus(
 	const playableOfflineKeys = useMemo(() => {
 		if (!isOffline) return undefined
 
-		const keys = new Set<string>()
-		const urisToCheck: { uniqueKey: string; uri: string }[] = []
-
-		for (const track of finalPlaylistData) {
-			if (track.source === 'local') {
-				keys.add(track.uniqueKey)
-				continue
-			}
-
-			const uri = getInternalPlayUri(track)
-
-			if (uri) {
-				urisToCheck.push({ uniqueKey: track.uniqueKey, uri })
-			}
-		}
-
-		const validUris = new Set(
-			Orpheus.getLruCachedUris(urisToCheck.map((u) => u.uri)),
-		)
-
-		for (const item of urisToCheck) {
-			if (
-				validUris.has(item.uri) ||
-				downloadStatus?.[item.uniqueKey] === DownloadState.COMPLETED
-			) {
-				keys.add(item.uniqueKey)
-			}
-		}
-
-		return keys
+		return playableOfflineKeysFor(finalPlaylistData, downloadStatus)
 	}, [isOffline, finalPlaylistData, downloadStatus])
 
 	return { downloadStatus, playableOfflineKeys }

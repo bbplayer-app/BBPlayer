@@ -14,7 +14,7 @@ import { SongShareCard } from '@/features/player/components/sharing/SongShareCar
 import { useCurrentTrack } from '@/hooks/player/useCurrentTrack'
 import { useGetMultiPageList } from '@/hooks/queries/bilibili/video'
 import { useModalStore } from '@/hooks/stores/useModalStore'
-import { resolveTrackCover } from '@/utils/imageUrl'
+import { resolveSourceCover } from '@/utils/imageUrl'
 import log, { reportErrorToSentry } from '@/utils/log'
 import toast from '@/utils/toast'
 
@@ -118,10 +118,9 @@ const SongShareModal = () => {
 
 	const isPageListPending = !!cid && isPageListQueryPending
 
-	const resolvedCoverUrl = resolveTrackCover(
-		currentTrack?.uniqueKey,
-		currentTrack?.coverUrl,
-	)
+	const resolvedCoverUrl = currentTrack
+		? resolveSourceCover(currentTrack)
+		: undefined
 
 	const imageRef = useImage(
 		{ uri: resolvedCoverUrl ?? '' },

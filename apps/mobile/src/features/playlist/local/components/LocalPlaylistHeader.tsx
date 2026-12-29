@@ -26,12 +26,12 @@ import { PlaylistHeaderInfo } from '@/features/playlist/shared/PlaylistHeaderInf
 import { usePlaylistContents } from '@/hooks/queries/db/playlist'
 import type { SharedPlaylistMember } from '@/hooks/queries/sharedPlaylistMembers'
 import { useModalStore } from '@/hooks/stores/useModalStore'
+import { buildDownloads } from '@/lib/player/downloads'
 import { playlistService } from '@/lib/services/playlistService'
 import type { Playlist } from '@/types/core/media'
 import { toastAndLogError } from '@/utils/error-handling'
-import { resolveTrackCover } from '@/utils/imageUrl'
-import { getInternalPlayUri } from '@/utils/player'
 import { formatDurationToText, formatRelativeTime } from '@/utils/time'
+import toast from '@/utils/toast'
 
 const showDetails = FadeIn.delay(220).duration(160)
 
@@ -214,29 +214,22 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 			return
 		}
 
-		void Orpheus.multiDownload(
-			tracksResult.value
-				.filter((item) =>
-					item.source === 'bilibili'
-						? item.bilibiliMetadata.videoIsValid
-						: true,
-				)
-				.map((t) => {
-					const url = getInternalPlayUri(t)
+		try {
+			const downloads = await buildDownloads(tracksResult.value)
 
-					if (!url) return
+			if (!downloads.length) {
+				toast.show('没有可下载的在线歌曲')
 
-					return {
-						id: t.uniqueKey,
-						title: t.title,
-						url: url,
-						artist: t.artist?.name,
-						artwork: resolveTrackCover(t.uniqueKey, t.coverUrl) ?? undefined,
-						duration: t.duration,
-					}
-				})
-				.filter((t) => !!t),
-		)
+				return
+			}
+
+			await Orpheus.multiDownload(downloads)
+		} catch (error) {
+			toastAndLogError('批量下载失败', error, 'UI.Playlist.Local.Header')
+
+			return
+		}
+
 		useModalStore.getState().doAfterModalHostClosed(() => {
 			router.navigate('/download')
 		})
@@ -462,7 +455,7 @@ export const PlaylistHeader = memo(function PlaylistHeader({
 						onPress={() =>
 							alert(
 								'下载全部？',
-								'是否要下载该播放列表内的全部歌曲？（已下载过的不会重新下载）',
+								'下载歌单中的全部在线歌曲？片段会下载整首原曲，同一首歌只下载一次。',
 								[
 									{
 										text: '取消',

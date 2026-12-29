@@ -1,5 +1,8 @@
 import { Orpheus } from '@bbplayer/orpheus'
 
+import type { Track } from '@/types/core/media'
+import { downloadKey } from '@/utils/downloadKey'
+
 const BILIBILI_IMAGE_CDN = /^https?:\/\/i[0-2]\.hdslb\.com\/bfs\//
 
 /**
@@ -32,4 +35,8 @@ export function resolveTrackCover(
 	if (!uniqueKey) return remoteCoverUrl
 
 	return Orpheus.getDownloadedCoverUri(uniqueKey) ?? remoteCoverUrl
+}
+
+export function resolveSourceCover(track: Track) {
+	return resolveTrackCover(downloadKey(track), track.coverUrl)
 }

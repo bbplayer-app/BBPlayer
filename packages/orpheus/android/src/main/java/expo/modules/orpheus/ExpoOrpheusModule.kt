@@ -63,6 +63,10 @@ import expo.modules.orpheus.util.LoudnessStorage
 import expo.modules.orpheus.util.TrackResumeStorage
 import expo.modules.orpheus.util.runExportDownloads
 import expo.modules.orpheus.util.toJsMap
+import expo.modules.orpheus.util.boundPositionMs
+import expo.modules.orpheus.util.downloadId
+import expo.modules.orpheus.util.playbackDurationMs
+import expo.modules.orpheus.util.segmentDurationMs
 import expo.modules.orpheus.util.toMediaItem
 import expo.modules.orpheus.telemetry.PlaybackTracer
 import kotlinx.coroutines.CoroutineScope
@@ -124,9 +128,6 @@ class ExpoOrpheusModule : Module() {
 
     private lateinit var directoryPickerLauncher: AppContextActivityResultLauncher<String, String?>
 
-    // 记录上一首歌曲的 ID，用于在切歌时发送给 JS
-    private var lastMediaId: String? = null
-
     private var audioQualityListener: OrpheusMusicService.AudioQualityEventListener? = null
     private var transitionListener: ((String, Map<String, Any?>) -> Unit)? = null
 
@@ -134,18 +135,8 @@ class ExpoOrpheusModule : Module() {
 
     private val playerListener = object : Player.Listener {
 
-        /**
-         * 核心：处理切歌、播放结束逻辑
-         */
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            val newId = mediaItem?.mediaId ?: ""
-
-            // Headless task is handled by Service, no need to send event here if removed from API
-            lastMediaId = newId
-            saveCurrentPosition()
-        }
-
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            if (OrpheusMusicService.instance?.replacingTracks == true) return
             sendEvent("onQueueChanged", emptyMap())
         }
 
@@ -383,13 +374,15 @@ class ExpoOrpheusModule : Module() {
                         override fun onTrackFinished(
                             trackId: String,
                             finalPosition: Double,
-                            duration: Double
+                            duration: Double,
+                            startMs: Double
                         ) {
                             sendEvent(
                                 "onTrackFinished", mapOf(
                                     "trackId" to trackId,
                                     "finalPosition" to finalPosition,
-                                    "duration" to duration
+                                    "duration" to duration,
+                                    "startMs" to startMs
                                 )
                             )
                         }
@@ -447,7 +440,6 @@ class ExpoOrpheusModule : Module() {
         OnDestroy {
             mainHandler.post {
                 mainHandler.removeCallbacks(progressSendEventRunnable)
-                mainHandler.removeCallbacks(progressSaveRunnable)
                 mainHandler.removeCallbacks(downloadProgressRunnable)
                 controllerFuture?.let { MediaController.releaseFuture(it) }
                 downloadManager?.removeListener(downloadListener)
@@ -711,7 +703,7 @@ class ExpoOrpheusModule : Module() {
         }
 
         AsyncFunction("getDuration") Coroutine { ->
-            val d = withPlayerOnMainThread { it.duration }
+            val d = withPlayerOnMainThread { it.playbackDurationMs }
             if (d == C.TIME_UNSET) 0.0 else d.toDouble() / 1000.0
         }
 
@@ -844,7 +836,7 @@ class ExpoOrpheusModule : Module() {
 
         AsyncFunction("seekTo") Coroutine { seconds: Double ->
             val ms = (seconds * 1000).toLong()
-            withPlayerOnMainThread { it.seekTo(ms) }
+            withPlayerOnMainThread { it.seekTo(it.currentMediaItem?.boundPositionMs(ms) ?: ms) }
         }
 
         AsyncFunction("setRepeatMode") Coroutine { mode: Int ->
@@ -1032,6 +1024,16 @@ class ExpoOrpheusModule : Module() {
             addTracksToEnd(json.decodeFromString<List<TrackRecord>>(tracksJson), startFromId, clearQueue)
         }
 
+        AsyncFunction("replaceCurrentTrack") Coroutine { track: TrackRecord ->
+            withServiceAndPlayerOnMainThread { service, currentPlayer ->
+                val currentMatched = service.replaceCurrentTrack(track)
+                    ?: return@withServiceAndPlayerOnMainThread false
+                sendEvent("onQueueChanged", emptyMap())
+                if (currentMatched) sendPositionUpdate(currentPlayer)
+                currentMatched
+            }
+        }
+
         AsyncFunction("playNext") Coroutine { track: TrackRecord ->
             val context = appContext.reactContext
             val mediaItem = track.toMediaItem(context)
@@ -1083,7 +1085,7 @@ class ExpoOrpheusModule : Module() {
         AsyncFunction("downloadTrack") { track: TrackRecord ->
             val context = appContext.reactContext ?: return@AsyncFunction
             val downloadRequest = DownloadRequest.Builder(
-                track.id,
+                track.downloadId,
                 DownloadUtil.downloadRequestUriOf(track.url)
             )
                 .setCustomCacheKey(DownloadUtil.downloadCacheKeyOf(track.url))
@@ -1100,9 +1102,9 @@ class ExpoOrpheusModule : Module() {
 
         AsyncFunction("multiDownload") { tracks: List<TrackRecord> ->
             val context = appContext.reactContext ?: return@AsyncFunction
-            tracks.forEach { track ->
+            tracks.distinctBy { it.downloadId }.forEach { track ->
                 val downloadRequest = DownloadRequest.Builder(
-                    track.id,
+                    track.downloadId,
                     DownloadUtil.downloadRequestUriOf(track.url)
                 )
                     .setCustomCacheKey(DownloadUtil.downloadCacheKeyOf(track.url))
@@ -1134,7 +1136,7 @@ class ExpoOrpheusModule : Module() {
             // 沿用原下载的档位，否则续传会把两档的字节拼进同一个下载缓存
             // 读索引失败时不能当成「没有旧任务」去用当前音质，直接报错，旧缓存原样留着
             val previousDownload = try {
-                DownloadUtil.getDownloadManager(context).downloadIndex.getDownload(track.id)
+                DownloadUtil.getDownloadManager(context).downloadIndex.getDownload(track.downloadId)
             } catch (e: IOException) {
                 throw CodedException("ERR_DOWNLOAD_INDEX", "读取原下载任务失败，请稍后重试", e)
             }
@@ -1154,7 +1156,7 @@ class ExpoOrpheusModule : Module() {
             } else {
                 DownloadUtil.downloadRequestUriOf(track.url)
             }
-            val downloadRequest = DownloadRequest.Builder(track.id, requestUri)
+            val downloadRequest = DownloadRequest.Builder(track.downloadId, requestUri)
                 .setCustomCacheKey(DownloadUtil.downloadCacheKeyOf(track.url))
                 .setData(json.encodeToString(track).toByteArray())
                 .build()
@@ -1779,7 +1781,7 @@ class ExpoOrpheusModule : Module() {
                     val artwork = track.artwork
                     if (!artwork.isNullOrEmpty()) {
                         ioScope.launch {
-                            CoverDownloadManager.downloadCover(context, track.id, artwork)
+                            CoverDownloadManager.downloadCover(context, download.request.id, artwork)
                         }
                     }
                 } catch (e: Exception) {
@@ -1867,31 +1869,23 @@ class ExpoOrpheusModule : Module() {
         }
     }
 
+    private fun sendPositionUpdate(p: Player) {
+        val durationMs = p.playbackDurationMs
+        sendEvent(
+            "onPositionUpdate", mapOf(
+                "position" to p.currentPosition / 1000.0,
+                "duration" to if (durationMs == C.TIME_UNSET) 0.0 else durationMs / 1000.0,
+                "buffered" to p.bufferedPosition / 1000.0
+            )
+        )
+    }
+
     private val progressSendEventRunnable = object : Runnable {
         override fun run() {
             val p = player ?: return
-
-            if (p.isPlaying) {
-                val currentMs = p.currentPosition
-                val durationMs = p.duration
-
-                sendEvent(
-                    "onPositionUpdate", mapOf(
-                        "position" to currentMs / 1000.0,
-                        "duration" to if (durationMs == C.TIME_UNSET) 0.0 else durationMs / 1000.0,
-                        "buffered" to p.bufferedPosition / 1000.0
-                    )
-                )
-            }
+            if (p.isPlaying) sendPositionUpdate(p)
 
             mainHandler.postDelayed(this, 200)
-        }
-    }
-
-    private val progressSaveRunnable = object : Runnable {
-        override fun run() {
-            saveCurrentPosition()
-            mainHandler.postDelayed(this, 5000)
         }
     }
 
@@ -1900,14 +1894,11 @@ class ExpoOrpheusModule : Module() {
         // 如果正在播放且状态是 READY，则开始轮询
         if (p != null && p.isPlaying && p.playbackState == Player.STATE_READY) {
             mainHandler.removeCallbacks(progressSendEventRunnable)
-            mainHandler.removeCallbacks(progressSaveRunnable)
-            mainHandler.post(progressSaveRunnable)
             if (isAppInForeground) {
                 mainHandler.post(progressSendEventRunnable)
             }
         } else {
             mainHandler.removeCallbacks(progressSendEventRunnable)
-            mainHandler.removeCallbacks(progressSaveRunnable)
         }
     }
 
@@ -1925,22 +1916,17 @@ class ExpoOrpheusModule : Module() {
 
         val track = TrackRecord()
         track.id = item.mediaId
+        item.segmentDurationMs?.let {
+            track.startMs = item.clippingConfiguration.startPositionMs
+            track.endMs = item.clippingConfiguration.endPositionMs
+            track.duration = it / 1000.0
+        }
         track.url = item.localConfiguration?.uri?.toString() ?: ""
         track.title = item.mediaMetadata.title?.toString()
         track.artist = item.mediaMetadata.artist?.toString()
         track.artwork = item.mediaMetadata.artworkUri?.toString()
 
         return track
-    }
-
-    private fun saveCurrentPosition() {
-        val p = player ?: return
-        if (p.playbackState != Player.STATE_IDLE) {
-            GeneralStorage.savePosition(
-                p.currentMediaItemIndex,
-                p.currentPosition
-            )
-        }
     }
 
     private fun ensurePlayer() {

@@ -64,7 +64,7 @@ import {
 	SQUIRCLE_RADIUS_RATIO,
 } from '@/theme/dimensions'
 import * as Haptics from '@/utils/haptics'
-import { resolveBilibiliImageUrl, resolveTrackCover } from '@/utils/imageUrl'
+import { resolveBilibiliImageUrl, resolveSourceCover } from '@/utils/imageUrl'
 
 const ProgressBar = memo(function ProgressBar() {
 	const { position: sharedProgress, duration: sharedDuration } =
@@ -166,12 +166,14 @@ const PlayerContent = memo(function PlayerContent() {
 	const { width: windowWidth, height } = useWindowDimensions()
 
 	const currentTrackCover = resolveBilibiliImageUrl(
-		currentTrack
-			? resolveTrackCover(currentTrack.uniqueKey, currentTrack.coverUrl)
-			: null,
+		currentTrack ? resolveSourceCover(currentTrack) : null,
 	)
 
-	const coverRef = useImage(currentTrackCover ?? '')
+	const loadedCover = useImage(
+		currentTrackCover || require('../../../assets/images/icon.png'),
+	)
+
+	const coverRef = currentTrackCover ? loadedCover : null
 	const podcast = useValue(playbackContextStore$.context.mode) === 'podcast'
 	const hiddenScreenActive = useValue(nowPlayingBarStore$.hiddenScreenActive)
 	const segments = useSegments()

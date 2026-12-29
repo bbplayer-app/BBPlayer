@@ -14,12 +14,13 @@ import ActivityIndicator from '@/components/common/ActivityIndicator'
 import Button from '@/components/common/Button'
 import UniversalCheckbox from '@/components/common/UniversalCheckbox'
 import { LyricsShareCard } from '@/features/player/components/sharing/LyricsShareCard'
+import { clipPlaybackLyrics } from '@/features/player/utils/lyricTimeline'
 import { useCurrentTrack } from '@/hooks/player/useCurrentTrack'
 import { useGetMultiPageList } from '@/hooks/queries/bilibili/video'
 import { useSmartFetchLyrics } from '@/hooks/queries/lyrics'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import type { ModalPropsMap } from '@/types/navigation'
-import { resolveTrackCover } from '@/utils/imageUrl'
+import { resolveSourceCover } from '@/utils/imageUrl'
 import log, { reportErrorToSentry } from '@/utils/log'
 import toast from '@/utils/toast'
 
@@ -189,11 +190,15 @@ const LyricsSelectionModal = () => {
 				})
 			}
 
-			return parsedLines
+			return clipPlaybackLyrics(
+				parsedLines,
+				currentTrack?.playbackRange,
+				lyricsData.misc?.userOffset,
+			)
 		} catch {
 			return []
 		}
-	}, [lyricsData])
+	}, [lyricsData, currentTrack])
 
 	const [selectedIndices, setSelectedIndices] = useState<Set<number>>(
 		() => new Set(),
@@ -207,7 +212,7 @@ const LyricsSelectionModal = () => {
 	const [cardColor, setCardColor] = useState(theme.colors.elevation.level3)
 
 	const currentTrackCover = currentTrack
-		? resolveTrackCover(currentTrack.uniqueKey, currentTrack.coverUrl)
+		? resolveSourceCover(currentTrack)
 		: null
 
 	const imageRef = useImage(

@@ -73,6 +73,9 @@ class PlayerSideEffects {
 	 */
 	private registerHeadlessTask() {
 		registerOrpheusHeadlessTask(async (event) => {
+			if ('trackId' in event && event.trackId.startsWith('segment-preview::'))
+				return
+
 			if (event.eventName === 'onTrackStarted') {
 				await getLyricService().pushLyricsToOverlays(event.trackId)
 			} else if (event.eventName === 'onTrackFinished') {
@@ -80,6 +83,7 @@ class PlayerSideEffects {
 					event.trackId,
 					event.duration,
 					event.finalPosition,
+					event.startMs,
 				)
 			} else if (event.eventName === 'onRequestClearLyrics') {
 				// 桌面歌词面板「清空歌词」按钮被点击时，标记该曲目跳过歌词

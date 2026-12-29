@@ -1,3 +1,4 @@
+import type { ChangeOperation } from '@bbplayer/backend'
 import { and, asc, eq, inArray } from 'drizzle-orm'
 
 import useAppStore from '@/hooks/stores/useAppStore'
@@ -19,6 +20,7 @@ type TrackMeta = {
 	artistId?: string | null
 	coverUrl?: string | null
 	duration?: number | null
+	playbackRange: typeof schema.tracks.$inferSelect.playbackRange
 	bvid?: string | null
 	cid?: number | null
 	sortKey?: string | null
@@ -271,42 +273,14 @@ class PlaylistSyncWorker {
 		rows: QueueRow[],
 		metaMap: Map<number, TrackMeta>,
 	) {
-		type SyncChange =
-			| {
-					op: 'upsert'
-					track: {
-						unique_key: string
-						title: string
-						artist_name?: string
-						artist_id?: string
-						cover_url?: string
-						duration?: number
-						bilibili_bvid: string
-						bilibili_cid?: string
-					}
-					sort_key: string
-					operation_at: number
-			  }
-			| {
-					op: 'remove'
-					track_unique_key: string
-					operation_at: number
-			  }
-			| {
-					op: 'reorder'
-					track_unique_key: string
-					sort_key: string
-					operation_at: number
-			  }
-
 		const invalidRowIds: number[] = []
 		const validRowIds = new Set<number>()
-		const changes: SyncChange[] = []
+		const changes: ChangeOperation[] = []
 
 		for (const row of rows) {
 			const payload = this.parsePayload(row.payload)
 			let rowValid = true
-			const rowChanges: SyncChange[] = []
+			const rowChanges: ChangeOperation[] = []
 
 			if (row.operation === 'add_tracks') {
 				const ids = (payload.trackIds as number[]) || []
@@ -330,6 +304,7 @@ class PlaylistSyncWorker {
 							artist_id: meta.artistId ?? undefined,
 							cover_url: meta.coverUrl ?? undefined,
 							duration: meta.duration ?? undefined,
+							playback_range: meta.playbackRange ?? undefined,
 							bilibili_bvid: meta.bvid,
 							bilibili_cid: meta.cid?.toString(),
 						},
@@ -439,6 +414,7 @@ class PlaylistSyncWorker {
 				artistId: schema.artists.remoteId,
 				coverUrl: schema.tracks.coverUrl,
 				duration: schema.tracks.duration,
+				playbackRange: schema.tracks.playbackRange,
 				bvid: schema.bilibiliMetadata.bvid,
 				cid: schema.bilibiliMetadata.cid,
 			})
@@ -480,6 +456,7 @@ class PlaylistSyncWorker {
 				artistId: row.artistId,
 				coverUrl: row.coverUrl,
 				duration: row.duration,
+				playbackRange: row.playbackRange,
 				bvid: row.bvid,
 				cid: row.cid,
 				sortKey: sortMap.get(row.trackId),

@@ -60,18 +60,23 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 			])
 
 			if (revision !== syncRevision) return
-			const currentInternalTrackId = get().internalTrack?.uniqueKey
+			const internalTrack = get().internalTrack
+			const range = internalTrack?.playbackRange
 			const newTrackId = currentTrack?.id
 
 			set({ orpheusTrack: currentTrack, currentIndex })
 
-			if (!currentTrack) {
+			if (!currentTrack || currentTrack.id.startsWith('segment-preview::')) {
 				set({ internalTrack: null })
 
 				return
 			}
 
-			if (newTrackId !== currentInternalTrackId) {
+			if (
+				newTrackId !== internalTrack?.uniqueKey ||
+				(currentTrack.startMs ?? undefined) !== range?.startMs ||
+				(currentTrack.endMs ?? undefined) !== range?.endMs
+			) {
 				const result = await trackService.getTrackByUniqueKey(currentTrack.id)
 
 				if (revision !== syncRevision || get().orpheusTrack?.id !== newTrackId)

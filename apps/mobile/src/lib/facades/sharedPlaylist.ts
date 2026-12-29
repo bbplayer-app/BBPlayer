@@ -8,6 +8,7 @@
  *   - pullChanges        增量拉取单个歌单的最新变更并应用到本地 DB
  *   - unsubscribeFromPlaylist 解除订阅/断开共享连接
  */
+import type { ChangeEvent, TrackInput } from '@bbplayer/backend'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { ResultAsync } from 'neverthrow'
 
@@ -54,18 +55,21 @@ export interface SharedPlaylistPreview {
 		name: string
 		avatarUrl?: string | null
 	} | null
-	tracks: Array<{
-		unique_key: string
-		title: string
-		artist_name?: string
-		artist_id?: string
-		cover_url?: string
-		duration?: number
-		bilibili_bvid: string
-		bilibili_cid?: string
-		sort_key: string
-	}>
+	tracks: Array<TrackInput & { sort_key: string }>
 	previewLimit: number
+}
+
+export function sharedTrackMetadata(track: TrackInput) {
+	// 单 P 也可能携带 cid，按原曲键还原分 P 标记。
+	const sourceKey = track.playback_range?.sourceKey ?? track.unique_key
+
+	return {
+		bvid: track.bilibili_bvid,
+		cid: track.bilibili_cid ? Number(track.bilibili_cid) : null,
+		isMultiPage:
+			sourceKey !== `bilibili::${track.bilibili_bvid}` && !!track.bilibili_cid,
+		videoIsValid: true,
+	}
 }
 
 export class SharedPlaylistFacade {
@@ -114,6 +118,7 @@ export class SharedPlaylistFacade {
 						title: schema.tracks.title,
 						coverUrl: schema.tracks.coverUrl,
 						duration: schema.tracks.duration,
+						playbackRange: schema.tracks.playbackRange,
 						artistName: schema.artists.name,
 						artistRemoteId: schema.artists.remoteId,
 						bvid: schema.bilibiliMetadata.bvid,
@@ -152,6 +157,7 @@ export class SharedPlaylistFacade {
 							title: t.title,
 							cover_url: t.coverUrl ?? undefined,
 							duration: t.duration ?? undefined,
+							playback_range: t.playbackRange ?? undefined,
 							artist_name: t.artistName ?? undefined,
 							artist_id: t.artistRemoteId ?? undefined,
 							bilibili_bvid: t.bvid!,
@@ -830,28 +836,7 @@ export class SharedPlaylistFacade {
 				avatar_url?: string | null
 				role: 'owner' | 'editor' | 'subscriber'
 			}>
-			tracks: Array<
-				| {
-						op: 'upsert'
-						track: {
-							unique_key: string
-							title: string
-							artist_name?: string
-							artist_id?: string
-							cover_url?: string
-							duration?: number
-							bilibili_bvid: string
-							bilibili_cid?: string
-						}
-						sort_key: string
-						updated_at: number
-				  }
-				| {
-						op: 'delete'
-						track_unique_key: string
-						deleted_at: number
-				  }
-			>
+			tracks: ChangeEvent[]
 			server_time?: number
 		},
 		conn: DatabaseConnection,
@@ -955,29 +940,27 @@ export class SharedPlaylistFacade {
 			}
 
 			// 批量找或创建 track
-			const trackPayloads = upsertChanges.map((c) => {
-				const cidNum = c.track.bilibili_cid
-					? Number(c.track.bilibili_cid)
-					: undefined
+			const localArtists = await artSvc.localArtistIds(
+				upsertChanges.flatMap(({ track }) =>
+					track.playback_range?.segmentId &&
+					track.artist_name &&
+					!track.artist_id
+						? [track.artist_name]
+						: [],
+				),
+			)
 
-				const isMultiPage = !!c.track.bilibili_cid
-
-				return {
-					title: c.track.title,
-					coverUrl: c.track.cover_url,
-					duration: c.track.duration ?? 0,
-					source: 'bilibili' as const,
-					artistId: c.track.artist_id
-						? artistMap.get(c.track.artist_id)
-						: undefined,
-					bilibiliMetadata: {
-						bvid: c.track.bilibili_bvid,
-						cid: cidNum ?? null,
-						isMultiPage,
-						videoIsValid: true,
-					},
-				}
-			})
+			const trackPayloads = upsertChanges.map(({ track }) => ({
+				title: track.title,
+				coverUrl: track.cover_url,
+				duration: track.duration ?? 0,
+				playbackRange: track.playback_range,
+				source: 'bilibili' as const,
+				artistId: track.artist_id
+					? artistMap.get(track.artist_id)
+					: localArtists.get(track.artist_name ?? ''),
+				bilibiliMetadata: sharedTrackMetadata(track),
+			}))
 
 			const trackIdsResult = await trkSvc.findOrCreateManyTracks(
 				trackPayloads,
@@ -990,6 +973,29 @@ export class SharedPlaylistFacade {
 
 			// 用服务端 sort_key 直接 upsert playlist_tracks（conn 已是 tx 作用域）
 			const trackIdMap = trackIdsResult.value
+
+			// findOrCreateManyTracks 遇到已有曲目会跳过写入。只同步明确携带的区间，
+			// 避免旧客户端的歌单覆盖本地 AB 设置。
+			const ranges = upsertChanges
+				.filter(({ track }) => track.playback_range)
+				.map(({ track }) => ({
+					id: trackIdMap.get(track.unique_key),
+					duration: track.duration,
+					range: track.playback_range,
+				}))
+
+			if (ranges.length > 0) {
+				await conn.run(sql`
+					UPDATE ${schema.tracks}
+					SET playback_range = json_extract(incoming.value, '$.range'),
+						duration = json_extract(incoming.value, '$.duration'),
+						updated_at = ${Date.now()}
+					FROM json_each(${JSON.stringify(ranges)}) AS incoming
+					WHERE tracks.id = json_extract(incoming.value, '$.id')
+						AND (tracks.playback_range IS NOT json_extract(incoming.value, '$.range')
+							OR tracks.duration IS NOT json_extract(incoming.value, '$.duration'))
+				`)
+			}
 
 			const rows = upsertChanges
 				.map((c) => {

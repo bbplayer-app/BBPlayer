@@ -48,10 +48,11 @@ public class ExpoOrpheusModule: Module {
             ])
         }
 
-        manager.onTrackFinished = { [weak self] trackId, finalPosition, duration in
+        manager.onTrackFinished = { [weak self] trackId, finalPosition, duration, startMs in
             self?.sendEvent("onTrackFinished", [
                 "trackId": trackId,
                 "finalPosition": finalPosition,
+                "startMs": startMs,
                 "duration": duration
             ])
         }
@@ -188,6 +189,10 @@ public class ExpoOrpheusModule: Module {
 
     AsyncFunction("getCurrentTrack") { () -> Track? in
         return OrpheusPlayerManager.shared.getCurrentTrack()
+    }.runOnQueue(.main)
+
+    AsyncFunction("replaceCurrentTrack") { (track: Track) -> Bool in
+        return OrpheusPlayerManager.shared.replaceCurrentTrack(track)
     }.runOnQueue(.main)
 
     AsyncFunction("getQueue") { () -> [Track] in

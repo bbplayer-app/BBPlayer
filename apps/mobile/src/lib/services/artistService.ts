@@ -327,6 +327,25 @@ export class ArtistService {
 		)
 	}
 
+	/** User-entered names are independent of the uploader's Bilibili identity. */
+	public async localArtistIds(names: string[]) {
+		const distinct = [...new Set(names)]
+
+		if (!distinct.length) return new Map<string, number>()
+
+		await this.db
+			.insert(schema.artists)
+			.values(distinct.map((name) => ({ name, source: 'local' as const })))
+			.onConflictDoNothing()
+
+		const rows = await this.db.query.artists.findMany({
+			where: { source: 'local', name: { in: distinct } },
+			columns: { name: true, id: true },
+		})
+
+		return new Map(rows.map((row) => [row.name, row.id]))
+	}
+
 	/**
 	 * 批量查找或创建 remote artist。
 	 * 接收一个 artist 数据数组，返回一个 remoteId -> artist 对象的映射。

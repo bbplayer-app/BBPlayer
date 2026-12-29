@@ -1,14 +1,45 @@
 import { type as arkType } from 'arktype'
 
-const trackInputSchema = arkType({
+const playbackRangeSchema = arkType({
+	startMs: 'number >= 0',
+	endMs: 'number > 0',
+	sourceDuration: 'number > 0',
+	sourceKey: 'string > 0',
+	'segmentId?': 'string > 0',
+})
+
+export const trackInputSchema = arkType({
 	unique_key: 'string',
 	title: 'string',
 	'artist_name?': 'string',
 	'artist_id?': 'string',
 	'cover_url?': 'string',
 	'duration?': 'number',
+	'playback_range?': playbackRangeSchema.or('null'),
 	bilibili_bvid: 'string',
 	'bilibili_cid?': 'string',
+}).narrow((track) => {
+	const range = track.playback_range
+
+	if (!range) return !track.unique_key.startsWith('segment::')
+
+	const source = `bilibili::${track.bilibili_bvid}`
+
+	const sourceMatches =
+		range.sourceKey === source ||
+		(!!track.bilibili_cid &&
+			range.sourceKey === `${source}::${track.bilibili_cid}`)
+
+	const key = range.segmentId ? `segment::${range.segmentId}` : range.sourceKey
+
+	return (
+		sourceMatches &&
+		track.unique_key === key &&
+		Number.isSafeInteger(range.startMs) &&
+		Number.isSafeInteger(range.endMs) &&
+		range.startMs < range.endMs &&
+		range.endMs <= Math.round(range.sourceDuration * 1000)
+	)
 })
 
 const trackWithSortSchema = arkType({

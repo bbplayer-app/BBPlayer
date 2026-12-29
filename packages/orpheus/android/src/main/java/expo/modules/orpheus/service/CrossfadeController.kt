@@ -15,6 +15,7 @@ import expo.modules.bbplayernative.telemetry.NativeLog
 import expo.modules.orpheus.mixer.OrpheusMixer
 import expo.modules.orpheus.telemetry.LogTags
 import expo.modules.orpheus.util.GeneralStorage
+import expo.modules.orpheus.util.isSegment
 import expo.modules.orpheus.util.LoudnessStorage
 import kotlin.math.abs
 import kotlin.math.log10
@@ -195,11 +196,13 @@ class CrossfadeController(
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
             // 还没拼接时下一首换了：过渡方式是按原来那首的开头定的，取消重新规划（来不及就按 late 跳过）
-            if (state != State.ARMED) return
+            if (state != State.ARMED && state != State.SPLICED) return
             val p = mainPlayer
             val next = p.nextMediaItemIndex
-            val nextId = if (next != C.INDEX_UNSET) p.getMediaItemAt(next).mediaId else null
-            if (nextId == armedNextId) return
+            val nextItem = if (next != C.INDEX_UNSET) p.getMediaItemAt(next) else null
+            if (p.currentMediaItem?.isSegment != true && nextItem?.isSegment != true &&
+                (state == State.SPLICED || nextItem?.mediaId == armedNextId)
+            ) return
             interrupt("queue_changed")
             decidedFor = null
         }
@@ -274,6 +277,10 @@ class CrossfadeController(
         val positionMs = p.currentPosition
         val nextIndex = p.nextMediaItemIndex
         val nextItem = if (nextIndex != C.INDEX_UNSET) p.getMediaItemAt(nextIndex) else null
+        if (item.isSegment || nextItem?.isSegment == true) {
+            publish("idle")
+            return
+        }
         val nextDurationMs = durationOf(nextIndex)
 
         if (positionMs >= durationMs - ANALYZE_LEAD_MS) {
@@ -537,6 +544,10 @@ class CrossfadeController(
         state = State.SWITCHED
         val p = mainPlayer
         val next = p.nextMediaItemIndex
+        if (next != C.INDEX_UNSET && p.getMediaItemAt(next).isSegment) {
+            interrupt("queue_changed")
+            return
+        }
         isSeekingForCrossfade = true
         try {
             if (next != C.INDEX_UNSET) {

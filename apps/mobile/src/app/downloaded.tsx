@@ -26,21 +26,40 @@ import { alert } from '@/components/modals/AlertModal'
 import ExportDownloadsProgressModal from '@/components/modals/settings/ExportDownloadsProgressModal'
 import { useTrackSelection } from '@/features/playlist/local/hooks/useTrackSelection'
 import { useRemoveDownloadsMutation } from '@/hooks/mutations/orpheus'
-import {
-	useCompletedDownloads,
-	orpheusQueryKeys,
-} from '@/hooks/queries/orpheus'
+import { useCompletedDownloads } from '@/hooks/queries/orpheus'
 import { useMenuActions } from '@/hooks/ui/useMenuActions'
-import { queryClient } from '@/lib/config/queryClient'
 import { enqueueTracks } from '@/lib/player/playbackSession'
+import { trackService } from '@/lib/services/trackService'
 import {
 	LIST_ITEM_COVER_SIZE,
 	LIST_ITEM_BORDER_RADIUS,
 } from '@/theme/dimensions'
 import { toastAndLogError } from '@/utils/error-handling'
 import * as Haptics from '@/utils/haptics'
+import { resolveTrackCover } from '@/utils/imageUrl'
+import { convertToOrpheusTrack } from '@/utils/player'
 import { formatDurationToHHMMSS } from '@/utils/time'
 import toast from '@/utils/toast'
+
+// 下载任务保存完整原曲。重新入队时读取最新的 AB 区间，兼容已从曲库移除的下载。
+async function enqueueDownload(task: DownloadTask, playNext = false) {
+	if (!task.track) {
+		toast.error('当前下载项缺少歌曲信息，无法播放')
+
+		return
+	}
+
+	const result = await trackService.getTrackByUniqueKey(task.id)
+
+	const track = result.isOk()
+		? convertToOrpheusTrack(result.value).unwrapOr(task.track)
+		: task.track
+
+	await enqueueTracks({
+		tracks: [track],
+		...(playNext ? { playNext: true } : { startFromKey: track.id }),
+	})
+}
 
 const EXPORT_ICON = Icon.select({
 	ios: 'square.and.arrow.up',
@@ -194,7 +213,7 @@ function DownloadedItem({
 
 					<CoverWithPlaceHolder
 						id={item.id}
-						cover={track?.artwork}
+						cover={resolveTrackCover(item.id, track?.artwork)}
 						title={track?.title ?? '未知曲目'}
 						size={LIST_ITEM_COVER_SIZE}
 					/>
@@ -289,19 +308,10 @@ export default function DownloadedPage() {
 		setSelected,
 	} = useTrackSelection<string>()
 
-	const removeDownloadsMutation = useRemoveDownloadsMutation()
+	const { mutate: removeDownloads } = useRemoveDownloadsMutation()
 
 	const handlePlayItem = useCallback((item: DownloadTask) => {
-		if (!item.track) {
-			toast.error('当前下载项缺少歌曲信息，无法播放')
-
-			return
-		}
-
-		void enqueueTracks({
-			tracks: [item.track],
-			startFromKey: item.track.id,
-		}).catch((error: unknown) =>
+		void enqueueDownload(item).catch((error: unknown) =>
 			toastAndLogError('播放失败', error, 'Downloaded.Page'),
 		)
 	}, [])
@@ -367,34 +377,29 @@ export default function DownloadedPage() {
 			const title = task?.track?.title ?? id
 			alert(
 				'删除下载',
-				`确定要删除「${title}」的下载记录及缓存文件吗？`,
+				`确定要删除「${title}」的下载记录及缓存文件吗？原曲和所有片段都会失去这份离线缓存。`,
 				[
 					{ text: '取消' },
 					{
 						text: '删除',
-						onPress: async () => {
-							try {
-								await Orpheus.removeDownload(id)
-								await queryClient.invalidateQueries({
-									queryKey: orpheusQueryKeys.completedDownloads(),
-								})
-							} catch (e) {
-								toastAndLogError('删除下载失败', e, 'Downloaded.Page')
-							}
-						},
+						onPress: () =>
+							removeDownloads([id], {
+								onError: (error) =>
+									toastAndLogError('删除下载失败', error, 'Downloaded.Page'),
+							}),
 					},
 				],
 				{ cancelable: true },
 			)
 		},
-		[completedTasks],
+		[completedTasks, removeDownloads],
 	)
 
 	const handlePlayNext = useCallback(async (task: DownloadTask) => {
 		if (!task.track) return
 
 		try {
-			await enqueueTracks({ tracks: [task.track], playNext: true })
+			await enqueueDownload(task, true)
 			toast.success('添加到下一首播放成功')
 		} catch (error) {
 			toastAndLogError('添加到下一首播放失败', error, 'Download')
@@ -443,13 +448,13 @@ export default function DownloadedPage() {
 		if (idsToDelete.length === 0) return
 		alert(
 			'批量删除',
-			`确定要删除选中的 ${idsToDelete.length} 首歌曲的下载记录及缓存文件吗？`,
+			`确定要删除选中的 ${idsToDelete.length} 首歌曲的下载记录及缓存文件吗？原曲和所有片段都会失去这份离线缓存。`,
 			[
 				{ text: '取消' },
 				{
 					text: '删除',
 					onPress: () => {
-						removeDownloadsMutation.mutate(idsToDelete, {
+						removeDownloads(idsToDelete, {
 							onSuccess: () => exitSelectMode(),
 							onError: (e) =>
 								toastAndLogError('批量删除失败', e, 'Downloaded.Page'),
@@ -459,7 +464,7 @@ export default function DownloadedPage() {
 			],
 			{ cancelable: true },
 		)
-	}, [selected, exitSelectMode, removeDownloadsMutation])
+	}, [selected, exitSelectMode, removeDownloads])
 
 	const invertSelection = useCallback(() => {
 		const allIds = filteredTasks.map((t) => t.id)

@@ -7,7 +7,7 @@ import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import useIsCurrentTrack from '@/hooks/player/useIsCurrentTrack'
 import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
 import type { Track } from '@/types/core/media'
-import { resolveTrackCover } from '@/utils/imageUrl'
+import { resolveSourceCover } from '@/utils/imageUrl'
 import { addToQueue } from '@/utils/player'
 import { formatDurationToHHMMSS } from '@/utils/time'
 
@@ -78,7 +78,7 @@ export const HistoryListItem = memo(function HistoryListItem({
 				<CoverWithPlaceHolder
 					id={item.track.uniqueKey}
 					title={item.track.title}
-					cover={resolveTrackCover(item.track.uniqueKey, item.track.coverUrl)}
+					cover={resolveSourceCover(item.track)}
 					size={LIST_ITEM_COVER_SIZE}
 				/>
 

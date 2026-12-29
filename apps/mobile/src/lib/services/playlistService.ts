@@ -53,6 +53,7 @@ type DynamicPlaylistTrackSqlRow = {
 	trackArtistId: number | null
 	trackCoverUrl: string | null
 	trackDuration: number
+	trackPlaybackRange: string | null
 	trackCreatedAt: number
 	trackSource: 'bilibili' | 'local'
 	trackUpdatedAt: number
@@ -186,6 +187,9 @@ export class PlaylistService {
 				artistId: row.trackArtistId,
 				coverUrl: row.trackCoverUrl,
 				duration: row.trackDuration,
+				playbackRange: row.trackPlaybackRange
+					? JSON.parse(row.trackPlaybackRange)
+					: null,
 				createdAt: new Date(row.trackCreatedAt),
 				source: row.trackSource,
 				updatedAt: new Date(row.trackUpdatedAt),
@@ -359,6 +363,7 @@ export class PlaylistService {
 				t.artist_id AS trackArtistId,
 				t.cover_url AS trackCoverUrl,
 				t.duration AS trackDuration,
+				t.playback_range AS trackPlaybackRange,
 				t.created_at AS trackCreatedAt,
 				t.source AS trackSource,
 				t.updated_at AS trackUpdatedAt,

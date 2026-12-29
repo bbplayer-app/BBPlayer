@@ -9,6 +9,7 @@ import IconButton from '@/components/common/IconButton'
 import { usePlayerHeaderAnimation } from '@/features/player/hooks/usePlayerHeaderAnimation'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import { useBatchDownloadStatus } from '@/hooks/queries/orpheus'
+import { downloadKey } from '@/utils/downloadKey'
 
 export const PlayerHeader = memo(function PlayerHeader({
 	onMorePress,
@@ -23,14 +24,13 @@ export const PlayerHeader = memo(function PlayerHeader({
 }) {
 	const currentTrack = useCurrentTrack()
 
-	const { data: downloadStatus } = useBatchDownloadStatus(
-		currentTrack?.uniqueKey ? [currentTrack.uniqueKey] : [],
-	)
+	const key = currentTrack ? downloadKey(currentTrack) : undefined
+	const { data: downloadStatus } = useBatchDownloadStatus(key ? [key] : [])
 
 	const title = currentTrack?.title ?? '正在播放'
 
 	const statusText =
-		downloadStatus?.[currentTrack?.uniqueKey ?? ''] === DownloadState.COMPLETED
+		downloadStatus?.[key ?? ''] === DownloadState.COMPLETED
 			? '正在播放 (已缓存)'
 			: '正在播放'
 

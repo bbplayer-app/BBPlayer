@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.source.SampleStream
 import expo.modules.bbplayernative.telemetry.NativeLog
 import expo.modules.orpheus.telemetry.LogTags
 import expo.modules.orpheus.util.GeneralStorage
+import expo.modules.orpheus.util.isSegment
 import expo.modules.orpheus.util.LoudnessStorage
 import expo.modules.orpheus.util.calculateLoudnessGainDb
 import expo.modules.orpheus.util.dbToLinear
@@ -74,6 +75,8 @@ class LoudnessStreamTracker {
         if (periodIndex == C.INDEX_UNSET) return null
         val windowIndex = timeline.getPeriod(periodIndex, Timeline.Period()).windowIndex
         val window = timeline.getWindow(windowIndex, Timeline.Window())
+        // 片段的时间轴不能写进整曲分析缓存。
+        if (window.mediaItem.isSegment) return null
         val mediaId = window.mediaItem.mediaId.takeIf { it.isNotEmpty() } ?: return null
         return mediaId to window.durationMs
     }

@@ -21,6 +21,7 @@ import m0019 from './20260502031159_icy_mandarin/migration.sql'
 import m0020 from './20260502044210_ambitious_sheva_callister/migration.sql'
 import m0021 from './20260617135505_heavy_next_avengers/migration.sql'
 import m0022 from './20260909033119_player_preference/migration.sql'
+import m0023 from './20261229011751_track_playback_range/migration.sql'
 
 export default {
 	migrations: {
@@ -47,5 +48,6 @@ export default {
 		'20260502044210_ambitious_sheva_callister': m0020,
 		'20260617135505_heavy_next_avengers': m0021,
 		'20260909033119_player_preference': m0022,
+		'20261229011751_track_playback_range': m0023,
 	},
 }

@@ -35,10 +35,10 @@ class OrpheusDownloadManager: NSObject, URLSessionDownloadDelegate {
     func multiDownload(tracks: [Track]) {
         let queued: [Track] = stateQueue.sync {
             var queued: [Track] = []
-            for track in tracks where canQueueLocked(id: track.id) {
-                trackMap[track.id] = track
-                downloadTasks[track.id] = .queued
-                pendingIds.append(track.id)
+            for track in tracks where canQueueLocked(id: track.downloadKey) {
+                trackMap[track.downloadKey] = track
+                downloadTasks[track.downloadKey] = .queued
+                pendingIds.append(track.downloadKey)
                 queued.append(track)
             }
             saveTasksLocked()
@@ -46,7 +46,7 @@ class OrpheusDownloadManager: NSObject, URLSessionDownloadDelegate {
         }
 
         for track in queued {
-            notifyUpdate(id: track.id, state: .queued, track: track)
+            notifyUpdate(id: track.downloadKey, state: .queued, track: track)
         }
         startPendingDownloads()
     }
@@ -137,7 +137,7 @@ class OrpheusDownloadManager: NSObject, URLSessionDownloadDelegate {
                 if let measured = stream.measuredLoudness {
                     GeneralStorage.shared.saveLoudness(uri: track.url, measured: measured)
                 }
-                self.stateQueue.sync { self.mirrorUrls[track.id] = Array(stream.urls.dropFirst()) }
+                self.stateQueue.sync { self.mirrorUrls[track.downloadKey] = Array(stream.urls.dropFirst()) }
                 self.startDownload(url: url, track: track, token: token)
             case .failure(let error):
                 self?.failDownload(track: track, token: token, reason: error.localizedDescription)
@@ -147,17 +147,17 @@ class OrpheusDownloadManager: NSObject, URLSessionDownloadDelegate {
 
     /// Fails a task that has not reached URLSession yet.
     private func failDownload(track: Track, token: UUID, reason: String) {
-        NSLog("[OrpheusDownload] %@ failed: %@", track.id, reason)
+        NSLog("[OrpheusDownload] %@ failed: %@", track.downloadKey, reason)
 
         let failed: Bool = stateQueue.sync {
-            guard finishResolvingLocked(id: track.id, token: token) else { return false }
-            downloadTasks[track.id] = .failed
+            guard finishResolvingLocked(id: track.downloadKey, token: token) else { return false }
+            downloadTasks[track.downloadKey] = .failed
             saveTasksLocked()
             return true
         }
 
         if failed {
-            notifyUpdate(id: track.id, state: .failed, track: track)
+            notifyUpdate(id: track.downloadKey, state: .failed, track: track)
         }
         startPendingDownloads()
     }
@@ -209,13 +209,13 @@ class OrpheusDownloadManager: NSObject, URLSessionDownloadDelegate {
         }
 
         let started: Bool = stateQueue.sync {
-            guard finishResolvingLocked(id: track.id, token: token) else { return false }
+            guard finishResolvingLocked(id: track.downloadKey, token: token) else { return false }
 
             let task = urlSession.downloadTask(with: request)
-            task.taskDescription = track.id
+            task.taskDescription = track.downloadKey
 
-            activeTasks[track.id] = task
-            downloadTasks[track.id] = .downloading
+            activeTasks[track.downloadKey] = task
+            downloadTasks[track.downloadKey] = .downloading
 
             task.resume()
 
@@ -224,7 +224,7 @@ class OrpheusDownloadManager: NSObject, URLSessionDownloadDelegate {
         }
 
         if started {
-            notifyUpdate(id: track.id, state: .downloading, track: track)
+            notifyUpdate(id: track.downloadKey, state: .downloading, track: track)
         }
     }
 
@@ -294,6 +294,9 @@ class OrpheusDownloadManager: NSObject, URLSessionDownloadDelegate {
     
     private struct SavedTrack: Codable {
         let id: String
+        let sourceKey: String?
+        let startMs: Double?
+        let endMs: Double?
         let url: String
         let title: String?
         let artist: String?
@@ -310,6 +313,9 @@ class OrpheusDownloadManager: NSObject, URLSessionDownloadDelegate {
     private func toSavedTrack(_ track: Track) -> SavedTrack {
         return SavedTrack(
             id: track.id,
+            sourceKey: track.sourceKey,
+            startMs: track.startMs,
+            endMs: track.endMs,
             url: track.url,
             title: track.title,
             artist: track.artist,
@@ -321,6 +327,9 @@ class OrpheusDownloadManager: NSObject, URLSessionDownloadDelegate {
     private func fromSavedTrack(_ saved: SavedTrack) -> Track {
         let t = Track()
         t.id = saved.id
+        t.sourceKey = saved.sourceKey
+        t.startMs = saved.startMs
+        t.endMs = saved.endMs
         t.url = saved.url
         t.title = saved.title
         t.artist = saved.artist
@@ -533,7 +542,7 @@ class OrpheusDownloadManager: NSObject, URLSessionDownloadDelegate {
             completion?(false)
             return
         }
-        let dest = coverFile(id: track.id)
+        let dest = coverFile(id: track.downloadKey)
         URLSession.shared.dataTask(with: url) { data, response, error in
             guard error == nil, let data = data,
                   let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
@@ -545,7 +554,7 @@ class OrpheusDownloadManager: NSObject, URLSessionDownloadDelegate {
                 try data.write(to: dest, options: .atomic)
                 completion?(true)
             } catch {
-                NSLog("[OrpheusDownload] %@ cover failed: %@", track.id, error.localizedDescription)
+                NSLog("[OrpheusDownload] %@ cover failed: %@", track.downloadKey, error.localizedDescription)
                 completion?(false)
             }
         }.resume()
@@ -556,7 +565,7 @@ class OrpheusDownloadManager: NSObject, URLSessionDownloadDelegate {
         let finished: [Track] = stateQueue.sync {
             downloadTasks.filter { $0.value == .completed }.compactMap { trackMap[$0.key] }
         }
-        let missing = finished.filter { getDownloadedCoverUri(id: $0.id) == nil && !($0.artwork ?? "").isEmpty }
+        let missing = finished.filter { getDownloadedCoverUri(id: $0.downloadKey) == nil && !($0.artwork ?? "").isEmpty }
         downloadCovers(missing, from: 0)
         return missing.count
     }
@@ -565,7 +574,7 @@ class OrpheusDownloadManager: NSObject, URLSessionDownloadDelegate {
         guard index < tracks.count else { return }
         let track = tracks[index]
         downloadCover(track: track) { [weak self] succeeded in
-            self?.onCoverDownloadProgress?(index + 1, tracks.count, track.id, succeeded ? "success" : "failed")
+            self?.onCoverDownloadProgress?(index + 1, tracks.count, track.downloadKey, succeeded ? "success" : "failed")
             self?.downloadCovers(tracks, from: index + 1)
         }
     }

@@ -100,6 +100,8 @@ const playlistsRoute = new Hono<HonoEnv>()
 			.select({
 				trackUniqueKey: sharedPlaylistTracks.trackUniqueKey,
 				sortKey: sharedPlaylistTracks.sortKey,
+				playbackRange: sharedPlaylistTracks.playbackRange,
+				rangeDuration: sharedPlaylistTracks.rangeDuration,
 				track: sharedTracks,
 			})
 			.from(sharedPlaylistTracks)
@@ -127,7 +129,8 @@ const playlistsRoute = new Hono<HonoEnv>()
 					artist_name: t.artistName ?? undefined,
 					artist_id: t.artistId ?? undefined,
 					cover_url: t.coverUrl ?? undefined,
-					duration: t.duration ?? undefined,
+					duration: row.rangeDuration ?? t.duration ?? undefined,
+					playback_range: row.playbackRange ?? undefined,
 					bilibili_bvid: t.bilibiliBvid,
 					bilibili_cid: t.bilibiliCid ?? undefined,
 					sort_key: row.sortKey,
@@ -271,7 +274,7 @@ const playlistsRoute = new Hono<HonoEnv>()
 								artistName: ch.track.artist_name,
 								artistId: ch.track.artist_id,
 								coverUrl: ch.track.cover_url,
-								duration: ch.track.duration,
+								duration: sourceDuration(ch.track),
 								bilibiliBvid: ch.track.bilibili_bvid,
 								bilibiliCid: ch.track.bilibili_cid,
 							})),
@@ -293,6 +296,7 @@ const playlistsRoute = new Hono<HonoEnv>()
 							upsertChanges.map((ch) => ({
 								playlistId,
 								trackUniqueKey: ch.track.unique_key,
+								...rangeValues(ch.track),
 								sortKey: ch.sort_key,
 								addedByUserId: userId,
 								updatedAt: new Date(ch.operation_at),
@@ -306,6 +310,8 @@ const playlistsRoute = new Hono<HonoEnv>()
 							],
 							set: {
 								sortKey: sql`excluded.sort_key`,
+								playbackRange: sql`excluded.playback_range`,
+								rangeDuration: sql`excluded.range_duration`,
 								updatedAt: sql`excluded.updated_at`,
 								deletedAt: null,
 							},
@@ -433,6 +439,8 @@ const playlistsRoute = new Hono<HonoEnv>()
 					sortKey: sharedPlaylistTracks.sortKey,
 					updatedAt: sharedPlaylistTracks.updatedAt,
 					deletedAt: sharedPlaylistTracks.deletedAt,
+					playbackRange: sharedPlaylistTracks.playbackRange,
+					rangeDuration: sharedPlaylistTracks.rangeDuration,
 					track: sharedTracks,
 				})
 				.from(sharedPlaylistTracks)
@@ -472,7 +480,8 @@ const playlistsRoute = new Hono<HonoEnv>()
 						artist_name: t.artistName ?? undefined,
 						artist_id: t.artistId ?? undefined,
 						cover_url: t.coverUrl ?? undefined,
-						duration: t.duration ?? undefined,
+						duration: row.rangeDuration ?? t.duration ?? undefined,
+						playback_range: row.playbackRange ?? undefined,
 						bilibili_bvid: t.bilibiliBvid,
 						bilibili_cid: t.bilibiliCid ?? undefined,
 					},
@@ -789,6 +798,21 @@ async function getMember(db: DrizzleDb, playlistId: string, userId: string) {
 	return member ?? null
 }
 
+function sourceDuration(track: TrackInput) {
+	const seconds = track.playback_range?.sourceDuration ?? track.duration
+
+	return seconds == null ? null : Math.round(seconds)
+}
+
+function rangeValues(track: TrackInput) {
+	const range = track.playback_range
+
+	return {
+		playbackRange: range ?? null,
+		rangeDuration: range ? (range.endMs - range.startMs) / 1000 : null,
+	}
+}
+
 async function upsertTracks(
 	db: DrizzleDb,
 	playlistId: string,
@@ -804,7 +828,7 @@ async function upsertTracks(
 				artistName: track.artist_name,
 				artistId: track.artist_id,
 				coverUrl: track.cover_url,
-				duration: track.duration,
+				duration: sourceDuration(track),
 				bilibiliBvid: track.bilibili_bvid,
 				bilibiliCid: track.bilibili_cid,
 			})),
@@ -817,6 +841,7 @@ async function upsertTracks(
 			tracks.map(({ track, sort_key }) => ({
 				playlistId,
 				trackUniqueKey: track.unique_key,
+				...rangeValues(track),
 				sortKey: sort_key,
 				addedByUserId: userId,
 			})),

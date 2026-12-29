@@ -47,7 +47,7 @@ import {
 	type PlaybackStatus,
 	type StatusAlert,
 } from '@/lib/player/playbackStatus'
-import { resolveTrackCover } from '@/utils/imageUrl'
+import { resolveSourceCover } from '@/utils/imageUrl'
 import { formatDurationToHHMMSS } from '@/utils/time'
 import toast from '@/utils/toast'
 
@@ -580,9 +580,7 @@ export default function PlaybackStatusScreen() {
 	const hasTrack = track !== null && track !== undefined
 	const isUnsupported = loaded && !error && sections.length === 0
 
-	const cover = hasTrack
-		? resolveTrackCover(track.uniqueKey, track.coverUrl)
-		: undefined
+	const cover = hasTrack ? resolveSourceCover(track) : undefined
 
 	const renderBody = () => {
 		if (error) {

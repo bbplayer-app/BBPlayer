@@ -10,6 +10,7 @@ import {
 	artistService as artistServiceInstance,
 	type ArtistService,
 } from '@/lib/services/artistService'
+import generateUniqueTrackKey from '@/lib/services/genKey'
 import {
 	playlistService as playlistServiceInstance,
 	type PlaylistService,
@@ -373,6 +374,10 @@ export class PlaylistFacade {
 						)
 					}
 
+					if (pl.shareId && trackPayload.source === 'local') {
+						throw createValidationError('本地文件无法添加到共享歌单')
+					}
+
 					targetPlaylists.set(pid, pl)
 				}
 
@@ -380,7 +385,7 @@ export class PlaylistFacade {
 				let finalArtistId: number | undefined =
 					trackPayload.artistId ?? undefined
 
-				if (finalArtistId === undefined && artistPayload) {
+				if (finalArtistId === undefined && artistPayload?.remoteId) {
 					const artistIdRes = await artistSvc.findOrCreateArtist(artistPayload)
 
 					if (artistIdRes.isErr()) throw artistIdRes.error
@@ -476,7 +481,7 @@ export class PlaylistFacade {
 	 * 批量添加 tracks 到本地播放列表。
 	 * 若歌单参与共享（owner/editor），在同一事务内将操作写入 playlistSyncQueue。
 	 * @param playlistId
-	 * @param payloads 应包含 track 和 artist，**artist 只能为 remote 来源**
+	 * @param payloads 本地曲目沿用已入库的标识，远端曲目批量入库
 	 */
 	public async batchAddTracksToLocalPlaylist(
 		playlistId: number,
@@ -486,16 +491,6 @@ export class PlaylistFacade {
 			'playlist.id': playlistId,
 			'playlist.count': payloads.length,
 		})
-
-		for (const payload of payloads) {
-			if (payload.artist.source === 'local') {
-				return errAsync(
-					createValidationError(
-						'批量添加 tracks 到本地播放列表时，artist 只能为 remote 来源',
-					),
-				)
-			}
-		}
 
 		return ResultAsync.fromPromise(
 			this.db.transaction(async (tx) => {
@@ -523,24 +518,50 @@ export class PlaylistFacade {
 					)
 				}
 
+				if (shareId && payloads.some(({ track }) => track.source === 'local')) {
+					throw createValidationError('本地文件无法添加到共享歌单')
+				}
+
 				const artistResult = await artistSvc.findOrCreateManyRemoteArtists(
-					payloads.map((p) => p.artist),
+					payloads.flatMap(({ artist }) => (artist?.remoteId ? [artist] : [])),
 				)
 
 				if (artistResult.isErr()) throw artistResult.error
 				const artistMap = artistResult.value
-				logger.debug('playlist.batch_add.artists_created')
 
-				const trackResult = await trackSvc.findOrCreateManyTracks(
-					payloads.map((p) => ({
-						...p.track,
-						artistId: artistMap.get(p.artist.remoteId!)?.id,
-					})),
-					'bilibili',
-				)
+				const tracks = payloads.map(({ track, artist }) => ({
+					...track,
+					artistId: artist?.remoteId
+						? artistMap.get(artist.remoteId)?.id
+						: track.artistId,
+				}))
 
-				if (trackResult.isErr()) throw trackResult.error
-				const trackIds = Array.from(trackResult.value.values())
+				const ids = new Map<string, number>()
+
+				for (const source of ['bilibili', 'local'] as const) {
+					const group = tracks.filter((track) => track.source === source)
+
+					if (!group.length) continue
+					// oxlint-disable-next-line no-await-in-loop
+					const result = await trackSvc.findOrCreateManyTracks(group, source)
+
+					if (result.isErr()) throw result.error
+
+					for (const [key, id] of result.value) ids.set(key, id)
+				}
+
+				const trackIds = [
+					...new Set(
+						tracks.map((track) => {
+							const key = generateUniqueTrackKey(track)
+
+							if (key.isErr()) throw key.error
+
+							return ids.get(key.value)!
+						}),
+					),
+				]
+
 				logger.debug('playlist.batch_add.tracks_created')
 
 				const addResult = await playlistSvc.addManyTracksToLocalPlaylist(

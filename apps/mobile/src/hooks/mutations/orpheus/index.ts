@@ -17,9 +17,14 @@ export function useRemoveDownloadsMutation() {
 		},
 		mutationKey: ['orpheus', 'removeDownloads'],
 		onSuccess: async () => {
-			await queryClient.invalidateQueries({
-				queryKey: orpheusQueryKeys.completedDownloads(),
-			})
+			await Promise.all([
+				queryClient.invalidateQueries({
+					queryKey: orpheusQueryKeys.completedDownloads(),
+				}),
+				queryClient.invalidateQueries({
+					queryKey: [...orpheusQueryKeys.all, 'batchDownloadStatus'],
+				}),
+			])
 		},
 	})
 }

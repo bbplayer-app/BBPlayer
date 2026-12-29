@@ -8,6 +8,13 @@
 			"when": 1779246857185,
 			"tag": "0000_bouncy_shooting_star",
 			"breakpoints": true
+		},
+		{
+			"idx": 1,
+			"version": "7",
+			"when": 1798507087485,
+			"tag": "0001_shared_playback_range",
+			"breakpoints": true
 		}
 	]
 }

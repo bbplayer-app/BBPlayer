@@ -9,6 +9,8 @@ import {
 	uniqueIndex,
 } from 'drizzle-orm/sqlite-core'
 
+import type { PlaybackRange } from '@/types/core/media'
+
 export const artists = sqliteTable(
 	'artists',
 	{
@@ -58,6 +60,9 @@ export const tracks = sqliteTable(
 		}),
 		coverUrl: text('cover_url'),
 		duration: integer('duration'),
+		playbackRange: text('playback_range', {
+			mode: 'json',
+		}).$type<PlaybackRange>(),
 		createdAt: integer('created_at', { mode: 'timestamp_ms' })
 			.notNull()
 			.default(sql`(unixepoch() * 1000)`),

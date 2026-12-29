@@ -19,7 +19,7 @@ import {
 	LIST_ITEM_BORDER_RADIUS,
 } from '@/theme/dimensions'
 import type { Playlist, Track } from '@/types/core/media'
-import { resolveTrackCover } from '@/utils/imageUrl'
+import { resolveSourceCover } from '@/utils/imageUrl'
 import { formatDurationToHHMMSS } from '@/utils/time'
 
 export interface TrackMenuItem {
@@ -96,7 +96,8 @@ export const TrackListItem = memo(function TrackListItem({
 	})
 
 	const renderDownloadStatus = useCallback(() => {
-		if (!downloadState) return null
+		if (downloadState === undefined || downloadState === DownloadState.REMOVING)
+			return null
 		let iconConfig
 
 		switch (downloadState) {
@@ -198,7 +199,7 @@ export const TrackListItem = memo(function TrackListItem({
 							id={data.id}
 							cover={
 								downloadState === DownloadState.COMPLETED
-									? resolveTrackCover(data.uniqueKey, data.coverUrl)
+									? resolveSourceCover(data)
 									: data.coverUrl
 							}
 							title={data.title}

@@ -1,7 +1,9 @@
 import { sql } from 'drizzle-orm'
 import {
+	doublePrecision,
 	index,
 	integer,
+	jsonb,
 	pgTable,
 	primaryKey,
 	text,
@@ -9,6 +11,8 @@ import {
 	uniqueIndex,
 	uuid,
 } from 'drizzle-orm/pg-core'
+
+import type { TrackInput } from '../types'
 
 export const users = pgTable('users', {
 	id: text('id').primaryKey(),
@@ -97,6 +101,12 @@ export const sharedPlaylistTracks = pgTable(
 			.notNull()
 			.references(() => sharedTracks.uniqueKey, { onDelete: 'cascade' }),
 		sortKey: text('sort_key').notNull(),
+		// 普通 AB 和原曲共用资源键，区间和片段时长由各歌单独立保存。
+		playbackRange:
+			jsonb('playback_range').$type<
+				NonNullable<TrackInput['playback_range']>
+			>(),
+		rangeDuration: doublePrecision('range_duration'),
 		addedByUserId: text('added_by_user_id').references(() => users.id, {
 			onDelete: 'set null',
 		}),

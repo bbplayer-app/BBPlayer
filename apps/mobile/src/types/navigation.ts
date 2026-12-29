@@ -18,12 +18,20 @@ export interface ModalPropsMap {
 	EditPlaylistMetadata: { playlist: Playlist }
 	EditTrackMetadata: { track: Track }
 	CookieLogin: undefined
-	CreatePlaylist: { redirectToNewPlaylist?: boolean }
+	CreatePlaylist: {
+		redirectToNewPlaylist?: boolean
+		onCreated?: (id: number) => void
+	}
 	UpdateApp: { version: string; notes: string; url: string; forced?: boolean }
 	UpdateTrackLocalPlaylists: { track: Track }
-	BatchAddTracksToLocalPlaylist: {
-		payloads: { track: CreateTrackPayload; artist: CreateArtistPayload }[]
-	}
+	BatchAddTracksToLocalPlaylist:
+		| {
+				onSelect: (id: number) => void
+				localOnly: boolean
+		  }
+		| {
+				payloads: { track: CreateTrackPayload; artist: CreateArtistPayload }[]
+		  }
 	DuplicateLocalPlaylist: { sourcePlaylistId: number; rawName: string }
 	ManualSearchLyrics: { uniqueKey: string; initialQuery: string }
 	InputExternalPlaylistInfo: undefined

@@ -15,7 +15,17 @@ export interface PlayRecord {
 	completed: boolean // 是否完整播放
 }
 
+/** Absolute bounds in the original medium. All UI playback times are relative. */
+export interface PlaybackRange {
+	startMs: number
+	endMs: number
+	sourceDuration: number // seconds
+	sourceKey: string
+	segmentId?: string // only independent tracks have a new identity
+}
+
 interface BaseTrack {
+	playbackRange?: PlaybackRange | null
 	id: number
 	uniqueKey: string
 	title: string
