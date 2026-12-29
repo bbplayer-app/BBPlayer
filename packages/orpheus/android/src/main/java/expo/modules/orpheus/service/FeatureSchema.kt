@@ -5,8 +5,11 @@ package expo.modules.orpheus.service
  * 任何增删、重排或语义变化都必须递增 [VERSION]。
  */
 object FeatureSchema {
-    const val VERSION = 3
-    const val COUNT = 37
+    const val LEGACY_VERSION = 3
+    const val LEGACY_COUNT = 37
+    const val PROGRAM_VERSION = 5
+    const val VERSION = 4
+    const val COUNT = 38
 
     const val IS_BEAT_MIX = 0
     const val IS_ECHO_OUT = 1
@@ -46,7 +49,16 @@ object FeatureSchema {
     const val A_BLOCK_MS = 35
     const val B_BLOCK_MS = 36
 
-    val NAMES = arrayOf(
+    // v4 沿用公共槽位，替换未计增益的重叠、固定为零的误差和分析块大小。
+    const val ROUTED_VOCAL_OVERLAP_SEC = 12
+    const val FADED_ENERGY_BUMP_DB = 16
+    const val MAX_BEAT_DRIFT_MS = 17
+    const val TAIL_GRID_LEVEL = 18
+    const val HEAD_GRID_LEVEL = 35
+    const val DENSITY_OVERLAP = 36
+    const val ROUTED_VOCAL_OVERLAP_MEAN = 37
+
+    val LEGACY_NAMES = arrayOf(
         "is_beat_mix",
         "is_echo_out",
         "is_fade_then_cut",
@@ -86,10 +98,19 @@ object FeatureSchema {
         "b_block_ms",
     )
 
-    fun blank(): DoubleArray = DoubleArray(COUNT) { Double.NaN }
+    val NAMES = (LEGACY_NAMES + "routed_vocal_overlap_mean").apply {
+        this[ROUTED_VOCAL_OVERLAP_SEC] = "routed_vocal_overlap_sec"
+        this[FADED_ENERGY_BUMP_DB] = "faded_energy_bump_db"
+        this[MAX_BEAT_DRIFT_MS] = "max_beat_drift_ms"
+        this[TAIL_GRID_LEVEL] = "tail_grid_level"
+        this[HEAD_GRID_LEVEL] = "head_grid_level"
+        this[DENSITY_OVERLAP] = "density_overlap"
+    }
 
-    fun check(features: DoubleArray): DoubleArray {
-        require(features.size == COUNT) { "feature size ${features.size}, expected $COUNT" }
-        return features
+    fun names(version: Int): Array<String> = when (version) {
+        LEGACY_VERSION -> LEGACY_NAMES
+        VERSION -> NAMES
+        PROGRAM_VERSION -> ProgramFeatures.names
+        else -> error("Unknown AutoMix feature version $version")
     }
 }
