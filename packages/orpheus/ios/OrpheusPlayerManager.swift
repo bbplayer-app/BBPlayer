@@ -2,6 +2,11 @@ import AVFoundation
 import ExpoModulesCore
 import MediaPlayer
 
+protocol OrpheusPreviewSession: AnyObject {
+    func pauseForInterruption()
+    func stopForMainPlayback()
+}
+
 class OrpheusPlayerManager: NSObject {
     static let shared = OrpheusPlayerManager()
     
@@ -88,6 +93,9 @@ class OrpheusPlayerManager: NSObject {
     /// Whether playback is meant to be running: set by play and by track changes, cleared by
     /// pause. A stream that arrives later only starts playing if this still holds.
     private var wantsPlayback = true
+    private weak var preview: OrpheusPreviewSession?
+    private var resumeAfterPreview = false
+    private var interrupted = false
     /// The stream lookup the current entry is waiting on, or nil when none is in flight. A
     /// lookup that returns after the queue has moved on no longer matches, and is dropped.
     private var pendingLookup: UUID?
@@ -480,6 +488,7 @@ class OrpheusPlayerManager: NSObject {
     }
     
     private func stopPlayback() {
+        resumeAfterPreview = false
         cancelSleepTimer()
         loadedTrack = nil
         pendingStartPosition = nil
@@ -537,7 +546,38 @@ class OrpheusPlayerManager: NSObject {
     
     // MARK: - Playback Control
     
+    func beginPreview(_ session: OrpheusPreviewSession) {
+        guard preview !== session else { return }
+        if let previous = preview {
+            previous.stopForMainPlayback()
+        } else {
+            let resume = isPlaying() || (wantsPlayback && pendingLookup != nil)
+            pause()
+            resumeAfterPreview = resume
+        }
+        preview = session
+    }
+
+    func endPreview(_ session: OrpheusPreviewSession) {
+        guard preview === session else { return }
+        preview = nil
+        let resume = resumeAfterPreview
+        resumeAfterPreview = false
+        if interrupted {
+            stayPausedAfterInterruption = !resume
+        } else if resume {
+            play()
+        }
+    }
+
+    private func takeOverFromPreview() {
+        preview?.stopForMainPlayback()
+        preview = nil
+        resumeAfterPreview = false
+    }
+
     func play() {
+        takeOverFromPreview()
         wantsPlayback = true
         let currentIndex = queueManager.getCurrentIndex()
         guard currentIndex >= 0 else { return }
@@ -570,6 +610,7 @@ class OrpheusPlayerManager: NSObject {
     }
 
     func pause() {
+        resumeAfterPreview = false
         wantsPlayback = false
         player.pause()
         // The player has nothing to report while a stream is still on the way.
@@ -659,6 +700,7 @@ class OrpheusPlayerManager: NSObject {
         // Natural ends have already settled, and a retry stays on the same track. Neither of
         // them is a request to play, so a pause that came just before still holds.
         if reason != .auto {
+            takeOverFromPreview()
             finishLoadedTrack()
             wantsPlayback = true
         }
@@ -872,7 +914,7 @@ class OrpheusPlayerManager: NSObject {
     /// The asset for a stream: a generated HLS playlist for a DASH audio file, the URL itself
     /// otherwise. AVAssetResourceLoader only keeps a weak reference to its delegate, so whoever
     /// keeps the asset keeps the loader too.
-    private static func makeAsset(url: URL, mediaUrl: String, headers: [String: String]?,
+    static func makeAsset(url: URL, mediaUrl: String, headers: [String: String]?,
                                   segmentBase: BilibiliPlayUrlResponse.SegmentBase?) -> (asset: AVURLAsset, loader: DashAudioPlaylistLoader?) {
         var options: [String: Any] = [:]
         if let headers = headers {
@@ -1306,15 +1348,21 @@ class OrpheusPlayerManager: NSObject {
               let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
         
         if type == .began {
-            // Audio interrupted (phone call, etc.), pause player
-             stayPausedAfterInterruption = false
-             pause()
+            interrupted = true
+            if let preview {
+                stayPausedAfterInterruption = true
+                preview.pauseForInterruption()
+            } else {
+                stayPausedAfterInterruption = false
+                pause()
+            }
         } else if type == .ended {
-            if let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt {
-                let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
-                if options.contains(.shouldResume) && !stayPausedAfterInterruption {
-                    play()
-                }
+            interrupted = false
+            let options = AVAudioSession.InterruptionOptions(rawValue: userInfo[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            if preview != nil {
+                if !options.contains(.shouldResume) { resumeAfterPreview = false }
+            } else if options.contains(.shouldResume) && !stayPausedAfterInterruption {
+                play()
             }
         }
     }

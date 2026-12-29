@@ -1,10 +1,4 @@
-import {
-	useEffect,
-	useLayoutEffect,
-	useMemo,
-	useState,
-	type ReactNode,
-} from 'react'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import AnimateableText from 'react-native-animateable-text'
 import {
@@ -13,54 +7,62 @@ import {
 	usePinchGesture,
 	useSimultaneousGestures,
 } from 'react-native-gesture-handler'
-import { Icon, IconButton, Text, useTheme } from 'react-native-paper'
+import { Icon, Text, useTheme } from 'react-native-paper'
 import Animated, {
 	createAnimatedComponent,
 	useAnimatedProps,
 	useAnimatedStyle,
 	useSharedValue,
+	useDerivedValue,
 	withTiming,
 	type SharedValue,
 } from 'react-native-reanimated'
-import Svg, { Path, Rect } from 'react-native-svg'
+import Svg, { Path, Rect, Text as SvgText } from 'react-native-svg'
 import { scheduleOnRN } from 'react-native-worklets'
 import { useStore } from 'zustand'
 
+import { MenuView } from '@/components/common/FunctionalMenu'
+import { useMenuActions } from '@/hooks/ui/useMenuActions'
 import * as Haptics from '@/utils/haptics'
 import { formatDurationToHHMMSS } from '@/utils/time'
 
 import { formatTimestamp, type SegmentRange } from './timeline'
+import { clamp, MAX_ZOOM } from './timelineGeometry'
 import type { CutCursor } from './useCuts'
-import {
-	clamp,
-	HEIGHT,
-	MAX_ZOOM,
-	snapBoundary,
-	waveformPath,
-} from './waveformGeometry'
 
 export interface CutControls {
 	pieces: SegmentRange[]
+	gaps: SegmentRange[]
 	overlaps: SegmentRange[]
 	positionStore: CutCursor
 	selectedIndex: SharedValue<number>
 	focus?: SegmentRange
-	previewActive: boolean
+
 	previewMs: SharedValue<number>
 	onPoint: (index: number, ms: number) => void
-	onJoin: (right: number, ms: number) => void
+	onJoin?: (right: number, ms: number) => void
 	onEditTime: () => void
 	onStart: () => void
+	auto: boolean
+	onToggleAuto: () => void
+	following?: boolean
+	limits?: SegmentRange
+	removeFrom?: number
 }
 
 interface Props extends CutControls {
 	duration: number
-	peaks?: number[]
-	maximum: number
-	loading?: string
 }
 
-const handle = 36
+const zoomWindows = [
+	{ ms: 600000, label: '10 分钟' },
+	{ ms: 60000, label: '1 分钟' },
+	{ ms: 10000, label: '10 秒' },
+]
+
+const ZOOM_DURATION = 190
+const HEIGHT = 32
+const TOUCH_HEIGHT = 52
 
 function JoinHandle({
 	x,
@@ -112,11 +114,19 @@ function JoinHandle({
 function TimeButton({
 	positionStore,
 	onEditTime,
-	children,
+	display,
+	duration,
 }: Pick<CutControls, 'positionStore' | 'onEditTime'> & {
-	children: ReactNode
+	display: SharedValue<number>
+	duration: number
 }) {
+	const { colors } = useTheme()
+
 	const point = useStore(positionStore, (state) => state.point)
+
+	const time = useAnimatedProps(() => ({
+		text: formatTimestamp(clamp(Math.round(display.get()), 0, duration)),
+	}))
 
 	return (
 		<Pressable
@@ -125,7 +135,28 @@ function TimeButton({
 			onPress={onEditTime}
 			style={styles.time}
 		>
-			{children}
+			<View
+				pointerEvents='none'
+				style={{ flexShrink: 1 }}
+			>
+				<AnimateableText
+					animatedProps={time}
+					numberOfLines={1}
+					adjustsFontSizeToFit
+					style={{
+						fontSize: 21,
+						flexShrink: 1,
+						color: colors.primary,
+						fontWeight: '600',
+						fontVariant: ['tabular-nums'],
+					}}
+				/>
+			</View>
+			<Icon
+				source='pencil-outline'
+				size={16}
+				color={colors.primary}
+			/>
 		</Pressable>
 	)
 }
@@ -148,51 +179,69 @@ const SelectedBand = createAnimatedComponent(Rect)
 
 export default function CutTimeline({
 	pieces,
+	gaps,
 	overlaps,
 	positionStore,
 	selectedIndex,
 	focus,
-	previewActive,
+
 	previewMs,
 	onPoint,
 	onJoin,
 	onEditTime,
 	onStart,
+	following,
+	auto,
+	onToggleAuto,
+	limits,
+	removeFrom,
 	duration,
-	peaks,
-	maximum,
-	loading,
 }: Props) {
 	const { colors } = useTheme()
 	const [width, setWidth] = useState(0)
 	const [view, setView] = useState({ left: 0, zoom: 1 })
 	const { zoom, left } = view
 	const span = duration / zoom
+	const transition = useSharedValue(0)
+	const scaleDelta = useSharedValue(0)
+	const offset = useSharedValue(0)
+	const pivot = useSharedValue(0)
+	const maxZoom = Math.max(MAX_ZOOM, duration / 10000)
+
+	const options = [
+		{ ms: duration, label: '全曲' },
+		...zoomWindows.filter((option) => option.ms < duration),
+	]
+
+	if (duration <= 10000) options.push({ ms: duration / 4, label: '局部' })
+
+	const preset = options.find((option) => Math.abs(option.ms - span) < 0.5)
+	const windowLabel = preset?.label ?? formatTimestamp(span)
+	const indicatorWidth = Math.min(width, Math.max(4, width / zoom))
+
 	const committed = useSharedValue(positionStore.getInitialState().point)
 	const cursor = useSharedValue(positionStore.getInitialState().point)
 	const join = useSharedValue(-1)
-	const original = useSharedValue(0)
+	const active = useSharedValue(false)
+	const previousX = useSharedValue(0)
+	const speed = useSharedValue(1)
+	const fine = useSharedValue(false)
+
+	const display = useDerivedValue(() =>
+		following && !active.get() && !fine.get() && previewMs.get() >= 0
+			? previewMs.get()
+			: cursor.get(),
+	)
+
 	const pinching = useSharedValue(false)
 	const pinchScale = useSharedValue(1)
 	const focal = useSharedValue(0)
-	const lastTick = useSharedValue(0)
-	const snapped = useSharedValue(false)
-	const active = useSharedValue(false)
 
 	const ranges = useMemo(
 		() => pieces.map(({ startMs, endMs }) => ({ startMs, endMs })),
 		[pieces],
 	)
 
-	const path = useMemo(
-		() =>
-			peaks && width
-				? waveformPath(peaks, maximum, width, left / duration, zoom)
-				: '',
-		[peaks, maximum, width, left, duration, zoom],
-	)
-
-	// Keep gesture state on the UI thread. Recenter only when a jump leaves the viewport.
 	useLayoutEffect(() => {
 		function sync({ point }: { point: number }) {
 			committed.set(point)
@@ -228,18 +277,51 @@ export default function CutTimeline({
 		const point = positionStore.getState().point
 		const size = duration / next
 		const origin = clamp((ms ?? point) - size / 2, 0, duration - size)
-		setView({ zoom: next, left: clamp(origin, point - size, point) })
+		const nextLeft = clamp(origin, point - size, point)
+
+		if (ms === undefined && width > 0 && next !== zoom) {
+			const before = clamp((point - left) / span, 0, 1)
+			const after = clamp((point - nextLeft) / size, 0, 1)
+			// Limit stretching on large jumps so text and handles stay legible.
+			scaleDelta.set(clamp(zoom / next, 0.8, 1.2) - 1)
+			pivot.set((after - 0.5) * width)
+			offset.set((before - after) * width)
+			transition.set(1)
+			transition.set(withTiming(0, { duration: ZOOM_DURATION }))
+		}
+
+		setView({ zoom: next, left: nextLeft })
 	}
+
+	const zoomMenu = useMenuActions((menu) => {
+		for (const option of options) {
+			menu.add({
+				title: option.label,
+				state: option === preset ? 'on' : 'off',
+				onPress: () => zoomAt(duration / option.ms),
+			})
+		}
+	})
+
+	const overview = useAnimatedStyle(() => ({
+		width: withTiming(indicatorWidth, { duration: ZOOM_DURATION }),
+		left: withTiming(
+			Math.min(width - indicatorWidth, (width * left) / duration),
+			{ duration: ZOOM_DURATION },
+		),
+		opacity: withTiming(zoom > 1 ? 1 : 0, { duration: ZOOM_DURATION }),
+	}))
 
 	const pinch = usePinchGesture({
 		onActivate: () => {
+			transition.set(0)
 			pinching.set(true)
 			cursor.set(committed.get())
 			join.set(-1)
 		},
 		onUpdate: (event) => {
 			focal.set(event.focalX)
-			pinchScale.set(clamp(event.scale, 1 / zoom, MAX_ZOOM / zoom))
+			pinchScale.set(clamp(event.scale, 1 / zoom, maxZoom / zoom))
 		},
 		onFinalize: (event) => {
 			if (!event.canceled && pinching.get())
@@ -253,48 +335,61 @@ export default function CutTimeline({
 	})
 
 	// Only the moving handle and time label update during a drag.
-	function update(ms: number) {
+	function precision(translationY: number) {
 		'worklet'
-		const right = join.get()
-		const proposed = clamp(Math.round(ms), 0, duration)
+		const next = translationY < -85 ? 0.05 : translationY < -36 ? 0.2 : 1
 
-		const quiet = snapBoundary(
-			proposed,
-			peaks,
-			duration,
-			Math.min(150, (span * 6) / width),
-		)
-
-		const hit = quiet !== proposed
-
-		if (hit && !snapped.get() && Date.now() - lastTick.get() > 100) {
-			lastTick.set(Date.now())
+		if (speed.get() !== next) {
+			speed.set(next)
 			scheduleOnRN(Haptics.performHaptics, Haptics.AndroidHaptics.Clock_Tick)
 		}
 
-		snapped.set(hit)
+		return next
+	}
+
+	function update(ms: number) {
+		'worklet'
+		const right = join.get()
+
+		const proposed = clamp(
+			Math.round(ms),
+			limits?.startMs ?? 0,
+			limits?.endMs ?? duration,
+		)
 
 		if (right > 0) {
 			cursor.set(
-				clamp(quiet, ranges[right - 1].startMs + 1, ranges[right].endMs - 1),
+				clamp(proposed, ranges[right - 1].startMs + 1, ranges[right].endMs - 1),
 			)
 
 			return
 		}
 
-		cursor.set(quiet)
+		cursor.set(proposed)
 	}
 
 	function finish(right: number, ms: number) {
 		if (right > 0) {
-			onJoin(right, ms)
+			onJoin?.(right, ms)
 			cursor.set(committed.get())
 
 			return
 		}
 
 		const selected = positionStore.getState().index
-		const contains = (r: SegmentRange) => ms >= r.startMs && ms < r.endMs
+
+		if (limits) {
+			const point = clamp(ms, limits.startMs, limits.endMs)
+			cursor.set(point)
+			onPoint(selected, point)
+
+			return
+		}
+
+		const contains = (r: SegmentRange) =>
+			ms >= r.startMs &&
+			(ms < r.endMs || (ms === duration && r.endMs === duration))
+
 		const i = contains(ranges[selected]) ? selected : ranges.findIndex(contains)
 
 		if (i < 0) {
@@ -308,7 +403,7 @@ export default function CutTimeline({
 		const next =
 			range.endMs - range.startMs < 2
 				? range.startMs
-				: clamp(ms, range.startMs + 1, range.endMs - 1)
+				: clamp(ms, range.startMs, range.endMs - 1)
 
 		cursor.set(next)
 		onPoint(i, next)
@@ -319,13 +414,13 @@ export default function CutTimeline({
 		minDistance: 0,
 		shouldCancelWhenOutside: false,
 		onBegin: (event) => {
+			transition.set(0)
 			pinching.set(false)
 			active.set(false)
-			snapped.set(false)
 			let target = -1
 			let nearest = 17
 
-			if (event.y < 40) {
+			if (!limits && event.y < 29) {
 				for (let i = 1; i < ranges.length; i++) {
 					if (ranges[i - 1].endMs !== ranges[i].startMs) continue
 
@@ -343,13 +438,23 @@ export default function CutTimeline({
 			join.set(target)
 			const at = left + (event.x / width) * span
 
-			const point = committed.get()
+			previousX.set(0)
+
+			// Preserve the grab offset when the finger lands near the playhead.
+			const current = display.get()
 
 			const grab =
-				(Math.abs(at - point) * width) / span < 22 && event.y > HEIGHT - 20
+				current >= left &&
+				current <= left + span &&
+				(Math.abs(current - at) * width) / span <= 12
 
-			original.set(target > 0 ? ranges[target].startMs : grab ? point : at)
-			cursor.set(original.get())
+			cursor.set(
+				target > 0
+					? ranges[target].startMs
+					: grab
+						? current
+						: clamp(at, limits?.startMs ?? 0, limits?.endMs ?? duration),
+			)
 			scheduleOnRN(onStart)
 		},
 		onActivate: () => {
@@ -358,62 +463,155 @@ export default function CutTimeline({
 		},
 		onUpdate: (event) => {
 			if (event.numberOfPointers > 1) {
+				transition.set(0)
 				pinching.set(true)
 
 				return
 			}
 
-			if (!pinching.get())
-				update(original.get() + (event.translationX / width) * span)
+			if (!pinching.get()) {
+				const scale = precision(event.translationY)
+				const delta = event.translationX - previousX.get()
+				previousX.set(event.translationX)
+				update(cursor.get() + (delta / width) * span * scale)
+			}
 		},
 		onFinalize: (event) => {
 			if (pinching.get() || (event.canceled && active.get()))
 				cursor.set(committed.get())
 			else scheduleOnRN(finish, join.get(), Math.round(cursor.get()))
 			join.set(-1)
+			speed.set(1)
 			active.set(false)
 		},
 	})
 
 	const gesture = useSimultaneousGestures(pan, pinch)
 
-	const time = useAnimatedProps(() => ({
-		text: formatTimestamp(clamp(Math.round(cursor.get()), 0, duration)),
-	}))
+	// The overview handles long jumps. The centred ruler moves at 40 dp/s,
+	// with incremental deltas so changing precision never moves the cut.
+	const ruler = usePanGesture({
+		enabled: width > 0,
+		activeOffsetX: [-3, 3],
+		failOffsetY: [-12, 12],
+		shouldCancelWhenOutside: false,
+		onActivate: () => {
+			cursor.set(display.get())
+			fine.set(true)
+			previousX.set(0)
+			scheduleOnRN(onStart)
+			scheduleOnRN(Haptics.performHaptics, Haptics.AndroidHaptics.Drag_Start)
+		},
+		onUpdate: (event) => {
+			const next = precision(event.translationY)
+			const delta = event.translationX - previousX.get()
+			previousX.set(event.translationX)
+			cursor.set(
+				clamp(
+					cursor.get() + delta * 25 * next,
+					limits?.startMs ?? 0,
+					limits?.endMs ?? duration,
+				),
+			)
+		},
+		onFinalize: (event) => {
+			if (!fine.get()) return
+
+			if (event.canceled) cursor.set(committed.get())
+			else scheduleOnRN(finish, -1, Math.round(cursor.get()))
+			fine.set(false)
+			speed.set(1)
+		},
+	})
+
+	const hint = useAnimatedProps(() => {
+		const right = join.get()
+
+		if (right > 0 && right < ranges.length) {
+			const point = Math.round(cursor.get())
+
+			return {
+				text:
+					'左段 ' +
+					formatTimestamp(point - ranges[right - 1].startMs) +
+					'   ·   右段 ' +
+					formatTimestamp(ranges[right].endMs - point),
+			}
+		}
+
+		if (removeFrom !== undefined) {
+			const length = Math.abs(Math.round(cursor.get()) - removeFrom)
+
+			return {
+				text:
+					length > 0
+						? '红色部分将被去掉 · 点起点或终点微调'
+						: '向左或向右拖动，选中要去掉的部分',
+			}
+		}
+
+		const rate = speed.get()
+
+		return {
+			text:
+				rate === 1
+					? '左右微调 · 上滑减速'
+					: rate === 0.2
+						? '精细调整 · ⅕×'
+						: '精细调整 · 1/20×',
+		}
+	})
+
+	const removal = useAnimatedStyle(() => {
+		if (removeFrom === undefined) return { left: 0, width: 0 }
+		const start = clamp(((removeFrom - left) * width) / span, 0, width)
+		const end = clamp(((cursor.get() - left) * width) / span, 0, width)
+
+		return { left: Math.min(start, end), width: Math.abs(end - start) }
+	})
 
 	const thumb = useAnimatedStyle(() => ({
 		opacity: join.get() > 0 ? 0 : 1,
 		transform: [
-			{ translateX: clamp(((cursor.get() - left) / span) * width, 0, width) },
-		],
-	}))
-
-	const knob = useAnimatedStyle(() => ({
-		transform: [
 			{
 				translateX:
-					clamp(
-						((cursor.get() - left) / span) * width,
-						handle / 2,
-						width - handle / 2,
-					) -
-					((cursor.get() - left) / span) * width,
+					clamp(((display.get() - left) / span) * width, 0, width) +
+					offset.get() * transition.get(),
 			},
-			{ scale: active.get() ? 1.1 : 1 },
+			{ scale: active.get() || fine.get() ? 1.18 : 1 },
 		],
 	}))
 
+	const ticks = useAnimatedStyle(() => ({
+		transform: [{ translateX: -(display.get() % 1000) / 25 }],
+	}))
+
+	const tickPath = useMemo(() => {
+		let d = ''
+
+		for (let i = -Math.ceil(width / 16); i <= Math.ceil(width / 16) + 5; i++) {
+			d += 'M' + (width / 2 + i * 8) + ' 0v' + (i % 5 === 0 ? 23 : 10)
+		}
+
+		return d
+	}, [width])
+
 	const preview = useAnimatedStyle(() => ({
-		opacity:
-			!previewActive || previewMs.get() < left || previewMs.get() > left + span
-				? 0
-				: 1,
+		opacity: previewMs.get() < left || previewMs.get() > left + span ? 0 : 1,
 		transform: [{ translateX: ((previewMs.get() - left) / span) * width }],
 	}))
 
-	const scaled = useAnimatedStyle(() => ({
-		transform: [{ scaleX: pinchScale.get() }],
-	}))
+	const scaled = useAnimatedStyle(() => {
+		const remaining = transition.get()
+		const stretch = scaleDelta.get() * remaining
+
+		return {
+			transform: [
+				{ translateX: offset.get() * remaining - pivot.get() * stretch },
+				{ scaleX: pinchScale.get() * (1 + stretch) },
+			],
+		}
+	})
 
 	const highlight = useAnimatedProps(() => {
 		const range = ranges[selectedIndex.get()]
@@ -425,16 +623,57 @@ export default function CutTimeline({
 		return { x, width: end - x }
 	})
 
+	const boundary = !onJoin && limits !== undefined
+
 	const bands = useMemo(() => {
-		const paths = ['', '']
+		let path = ''
+		let stripes = ''
+
+		for (const gap of gaps) {
+			const a = clamp(((gap.startMs - left) * width) / span, 0, width)
+			const b = clamp(((gap.endMs - left) * width) / span, 0, width)
+
+			if (a >= b) continue
+
+			for (let x = a - HEIGHT + 7; x < b; x += 7) {
+				const start = Math.max(a, x)
+				const end = Math.min(b, x + HEIGHT)
+				stripes +=
+					'M' +
+					start +
+					' ' +
+					(HEIGHT - start + x) +
+					'L' +
+					end +
+					' ' +
+					(HEIGHT - end + x)
+			}
+		}
+
 		const handles: { x: number; right: number }[] = []
+		const labels: { x: number; index: number; text: string }[] = []
 		let last = -30
 
 		for (const [i, range] of ranges.entries()) {
 			if (range.endMs <= left || range.startMs >= left + span) continue
 			const a = clamp(((range.startMs - left) * width) / span, 0, width)
 			const b = clamp(((range.endMs - left) * width) / span, 0, width)
-			paths[i % 2] += 'M' + a + ' 0H' + b + 'V' + HEIGHT + 'H' + a + 'Z'
+
+			const label = boundary
+				? i === 0
+					? '上一首'
+					: '下一首'
+				: '第 ' + (i + 1) + ' 首'
+
+			if (ranges.length > 1 && b - a > (boundary ? 42 : 34)) {
+				labels.push({
+					x: (a + b) / 2,
+					index: i,
+					text: boundary || b - a >= 64 ? label : String(i + 1),
+				})
+			}
+
+			path += 'M' + a + ' 0H' + b + 'V' + HEIGHT + 'H' + a + 'Z'
 
 			if (
 				i > 0 &&
@@ -456,112 +695,188 @@ export default function CutTimeline({
 			if (a < b) overlay += 'M' + a + ' 0H' + b + 'V' + HEIGHT + 'H' + a + 'Z'
 		}
 
-		return { paths, handles, overlay }
-	}, [ranges, overlaps, left, span, width])
+		return { path, stripes, handles, overlay, labels }
+	}, [ranges, overlaps, left, span, width, boundary, gaps])
 
 	return (
 		<View>
 			<View style={styles.row}>
-				<IconButton
-					icon='minus'
-					size={19}
-					accessibilityLabel='缩小波形'
-					disabled={zoom <= 1}
-					onPress={() => zoomAt(Math.max(1, zoom / 2))}
-				/>
+				<Pressable
+					accessibilityRole='switch'
+					accessibilityLabel='松手试听'
+					accessibilityState={{ checked: auto }}
+					onPress={onToggleAuto}
+					hitSlop={6}
+					style={[
+						styles.auto,
+						{
+							backgroundColor: auto
+								? colors.primaryContainer
+								: colors.surfaceVariant,
+						},
+					]}
+				>
+					<Icon
+						source={auto ? 'volume-high' : 'volume-off'}
+						size={15}
+						color={auto ? colors.onPrimaryContainer : colors.onSurfaceVariant}
+					/>
+					<Text
+						variant='labelSmall'
+						style={{
+							color: auto ? colors.onPrimaryContainer : colors.onSurfaceVariant,
+						}}
+					>
+						松手试听
+					</Text>
+				</Pressable>
 				<TimeButton
 					positionStore={positionStore}
 					onEditTime={onEditTime}
-				>
-					<AnimateableText
-						animatedProps={time}
-						style={{
-							fontSize: 21,
-							color: colors.primary,
-							fontWeight: '600',
-							fontVariant: ['tabular-nums'],
-						}}
-					/>
-					<Icon
-						source='pencil-outline'
-						size={16}
-						color={colors.primary}
-					/>
-				</TimeButton>
-				<IconButton
-					icon='plus'
-					size={19}
-					accessibilityLabel='放大波形'
-					disabled={zoom >= MAX_ZOOM}
-					onPress={() => zoomAt(Math.min(MAX_ZOOM, zoom * 2))}
+					display={display}
+					duration={duration}
+				/>
+				<MenuView {...zoomMenu}>
+					<Pressable
+						accessibilityRole='button'
+						accessibilityLabel={'缩放时间轴，当前显示' + windowLabel}
+
+						style={[
+							styles.auto,
+							{
+								minHeight: 40,
+								backgroundColor:
+									zoom > 1 ? colors.primaryContainer : colors.surfaceVariant,
+							},
+						]}
+					>
+						<Icon
+							source='magnify'
+							size={18}
+							color={colors.primary}
+						/>
+						<Text
+							variant='labelMedium'
+							style={{ color: colors.primary }}
+						>
+							{zoom === 1 || !preset ? '缩放' : preset.label}
+						</Text>
+						<Icon
+							source='chevron-down'
+							size={15}
+							color={colors.primary}
+						/>
+					</Pressable>
+				</MenuView>
+			</View>
+			<View
+				style={{
+					height: 3,
+					marginBottom: 5,
+					borderRadius: 2,
+					backgroundColor: zoom > 1 ? colors.outlineVariant : 'transparent',
+				}}
+			>
+				<Animated.View
+					style={[
+						{ height: 3, backgroundColor: colors.primary, borderRadius: 2 },
+						overview,
+					]}
 				/>
 			</View>
 			<GestureDetector gesture={gesture}>
 				<View
-					testID='cut-waveform'
+					testID='cut-progress'
+					accessible
 					onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
-					style={{ height: HEIGHT + handle / 2 }}
+					accessibilityLabel='拖动进度条定位，上滑降低速度'
+					style={{ height: TOUCH_HEIGHT }}
 				>
 					<View
 						pointerEvents='none'
 						style={StyleSheet.absoluteFill}
 					>
 						<View
-							style={{ height: HEIGHT, borderRadius: 12, overflow: 'hidden' }}
+							style={{
+								marginTop: (TOUCH_HEIGHT - HEIGHT) / 2,
+								height: HEIGHT,
+								borderRadius: 9,
+								backgroundColor: colors.surface,
+								overflow: 'hidden',
+							}}
 						>
 							<Animated.View style={scaled}>
-								{width > 0 && (
-									<Svg
-										height={HEIGHT}
-										width={width}
-									>
-										{bands.paths.map((d, i) =>
-											d ? (
-												<Path
-													key={['even', 'odd'][i]}
-													d={d}
-													fill={
-														i === 0
-															? colors.surfaceVariant
-															: colors.tertiaryContainer
-													}
-												/>
-											) : null,
-										)}
-										<SelectedBand
-											animatedProps={highlight}
-											height={HEIGHT}
-											fill={colors.primaryContainer}
+								<Svg
+									height={HEIGHT}
+									width={width}
+								>
+									{bands.stripes && (
+										<Path
+											d={bands.stripes}
+											stroke={colors.outlineVariant}
+											strokeWidth={1.5}
 										/>
-										{bands.overlay ? (
-											<Path
-												d={bands.overlay}
-												fill={colors.tertiary}
-												fillOpacity={0.34}
-											/>
-										) : null}
-										{path ? (
-											<Path
-												d={path}
-												stroke={colors.primary}
-												strokeWidth={2}
-												strokeLinecap='round'
-											/>
-										) : null}
-									</Svg>
-								)}
-								{bands.handles.map(({ x, right }) => (
-									<JoinHandle
-										key={right}
-										x={x}
-										right={right}
-										join={join}
-										cursor={cursor}
-										left={left}
-										span={span}
-										width={width}
+									)}
+									{bands.path && (
+										<Path
+											d={bands.path}
+											fill={colors.surfaceVariant}
+										/>
+									)}
+									<SelectedBand
+										animatedProps={highlight}
+										height={HEIGHT}
+										fill={colors.primaryContainer}
 									/>
-								))}
+									{bands.overlay ? (
+										<Path
+											d={bands.overlay}
+											fill={colors.tertiary}
+											fillOpacity={0.34}
+										/>
+									) : null}
+									{bands.labels.map(({ x, index, text }) => (
+										<SvgText
+											key={index}
+											x={x}
+											y={HEIGHT / 2 + 4}
+											textAnchor='middle'
+											fontSize={12}
+											fill={colors.onSurfaceVariant}
+										>
+											{text}
+										</SvgText>
+									))}
+								</Svg>
+								{removeFrom !== undefined && (
+									<Animated.View
+										style={[
+											{
+												position: 'absolute',
+												top: 0,
+												bottom: 0,
+												backgroundColor: colors.errorContainer,
+												borderColor: colors.error,
+												borderLeftWidth: 2,
+												borderRightWidth: 2,
+											},
+											removal,
+										]}
+									/>
+								)}
+								{!limits &&
+									bands.handles.map(({ x, right }) => (
+										<JoinHandle
+											key={right}
+											x={x}
+											right={right}
+											join={join}
+											cursor={cursor}
+											left={left}
+											span={span}
+											width={width}
+										/>
+									))}
 							</Animated.View>
 							<Animated.View
 								style={[
@@ -572,46 +887,129 @@ export default function CutTimeline({
 							/>
 						</View>
 						<Animated.View
-							style={[styles.line, { backgroundColor: colors.primary }, thumb]}
-						>
-							<Animated.View
-								style={[
-									styles.knob,
-									{
-										backgroundColor: colors.primary,
-										borderColor: colors.surface,
-									},
-									knob,
-								]}
-							>
-								<Icon
-									source='content-cut'
-									size={19}
-									color={colors.onPrimary}
-								/>
-							</Animated.View>
-						</Animated.View>
+							style={[
+								styles.thumb,
+								{
+									top: (TOUCH_HEIGHT + HEIGHT) / 2 - 12,
+									backgroundColor: colors.primary,
+									borderColor: colors.surface,
+								},
+								thumb,
+							]}
+						/>
 					</View>
 				</View>
 			</GestureDetector>
-			<View style={styles.row}>
+			<View style={[styles.row, { marginTop: -5, marginBottom: 7 }]}>
 				<Text variant='labelSmall'>
 					{formatDurationToHHMMSS(Math.floor(left / 1000))}
 				</Text>
-				<Text
-					variant='labelSmall'
-					style={{ color: colors.onSurfaceVariant }}
+				<View
+					style={{
+						flexDirection: 'row',
+						alignItems: 'center',
+						gap: 5,
+						flexShrink: 1,
+					}}
 				>
-					{loading ??
-						(zoom > 1
-							? Math.round(zoom * 10) / 10 + '× · 双指缩放'
-							: '拖动剪刀或波形选择切分位置')}
-				</Text>
+					<View
+						style={{
+							width: 11,
+							height: 11,
+							borderRadius: 3,
+							backgroundColor: colors.primaryContainer,
+						}}
+					/>
+					<Text
+						variant='labelSmall'
+						style={{ color: colors.onSurfaceVariant }}
+					>
+						{boundary ? '正在调整' : '当前曲目'}
+					</Text>
+					{bands.stripes.length > 0 && (
+						<>
+							<Svg
+								width={13}
+								height={11}
+							>
+								<Path
+									d='M0 6L6 0M0 11L11 0M5 11L13 3M10 11L13 8'
+									stroke={colors.outline}
+									strokeWidth={1.5}
+								/>
+							</Svg>
+							<Text
+								variant='labelSmall'
+								style={{ color: colors.onSurfaceVariant }}
+							>
+								已跳过
+							</Text>
+						</>
+					)}
+				</View>
 				<Text variant='labelSmall'>
 					{formatDurationToHHMMSS(Math.floor((left + span) / 1000))}
 				</Text>
 			</View>
-			{bands.overlay ? (
+			<GestureDetector gesture={ruler}>
+				<View
+					testID='cut-ruler'
+					accessibilityLabel='左右拖动微调，上滑降低速度'
+					style={{
+						height: 44,
+						borderRadius: 12,
+						backgroundColor: colors.surfaceVariant,
+						overflow: 'hidden',
+						alignItems: 'center',
+						paddingTop: 4,
+					}}
+				>
+					<Animated.View
+						pointerEvents='none'
+						style={[{ position: 'absolute', left: 0, top: 4 }, ticks]}
+					>
+						<Svg
+							width={width + 40}
+							height={26}
+						>
+							<Path
+								d={tickPath}
+								stroke={colors.onSurfaceVariant}
+								strokeWidth={1.25}
+								strokeOpacity={0.65}
+							/>
+						</Svg>
+					</Animated.View>
+					<View
+						pointerEvents='none'
+						style={{ width: 2, height: 24, backgroundColor: colors.primary }}
+					/>
+					<View
+						pointerEvents='none'
+						style={{
+							borderBottomColor: colors.primary,
+							borderBottomWidth: 8,
+							borderLeftWidth: 6,
+							borderRightWidth: 6,
+							borderLeftColor: 'transparent',
+							borderRightColor: 'transparent',
+						}}
+					/>
+				</View>
+			</GestureDetector>
+			<AnimateableText
+				animatedProps={hint}
+				numberOfLines={1}
+				adjustsFontSizeToFit
+				style={{
+					color: colors.onSurfaceVariant,
+					textAlign: 'center',
+					fontSize: 12,
+					fontVariant: ['tabular-nums'],
+					marginVertical: 4,
+				}}
+			/>
+			{bands.overlay && !limits ? (
 				<View
 					style={{
 						flexDirection: 'row',
@@ -642,26 +1040,37 @@ const styles = StyleSheet.create({
 		alignItems: 'center',
 		justifyContent: 'space-between',
 	},
-	time: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44 },
+	auto: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 4,
+		borderRadius: 18,
+		paddingHorizontal: 9,
+		minHeight: 32,
+	},
+	time: {
+		flexShrink: 1,
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 6,
+		minHeight: 44,
+	},
+	thumb: {
+		position: 'absolute',
+		left: -10,
+		width: 20,
+		height: 20,
+		borderRadius: 10,
+		borderWidth: 2,
+	},
 	line: { position: 'absolute', width: 2, top: 0, height: HEIGHT, left: -1 },
 	grip: {
 		alignItems: 'center',
 		justifyContent: 'center',
 		width: 18,
-		height: 24,
+		height: 19,
 		borderBottomLeftRadius: 6,
 		borderBottomRightRadius: 6,
 		left: -8,
-	},
-	knob: {
-		position: 'absolute',
-		top: HEIGHT - handle / 2,
-		left: 1 - handle / 2,
-		width: handle,
-		height: handle,
-		borderRadius: handle / 2,
-		borderWidth: 2,
-		alignItems: 'center',
-		justifyContent: 'center',
 	},
 })

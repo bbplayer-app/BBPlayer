@@ -22,7 +22,6 @@
 	"files": [
 		"src",
 		"android",
-		"ios",
 		"expo-module.config.json"
 	],
 	"sideEffects": false,

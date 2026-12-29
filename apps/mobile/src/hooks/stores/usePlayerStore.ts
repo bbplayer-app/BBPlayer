@@ -66,7 +66,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
 			set({ orpheusTrack: currentTrack, currentIndex })
 
-			if (!currentTrack || currentTrack.id.startsWith('segment-preview::')) {
+			if (!currentTrack) {
 				set({ internalTrack: null })
 
 				return

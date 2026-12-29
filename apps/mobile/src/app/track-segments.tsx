@@ -1,15 +1,14 @@
-import { useLocalSearchParams, useRouter } from 'expo-router'
+import { useLocalSearchParams } from 'expo-router'
 import { View } from 'react-native'
-import { ActivityIndicator, Appbar, Button, Text } from 'react-native-paper'
+import { ActivityIndicator, Button, Text } from 'react-native-paper'
 
-import SegmentEditor from '@/features/segments/SegmentEditor'
+import SegmentEditor, { EditorHeader } from '@/features/segments/SegmentEditor'
 import { trackKeys } from '@/hooks/queries/db/track'
 import { useTracedQuery } from '@/hooks/utils/useTracedQuery'
 import { trackService } from '@/lib/services/trackService'
 import { returnOrThrowAsync } from '@/utils/neverthrow-utils'
 
 export default function TrackSegmentsScreen() {
-	const router = useRouter()
 	const { trackId } = useLocalSearchParams<{ trackId: string }>()
 	const id = Number(trackId)
 	const valid = Number.isSafeInteger(id) && id > 0
@@ -29,20 +28,20 @@ export default function TrackSegmentsScreen() {
 		(track?.playbackRange?.sourceDuration ?? track?.duration ?? 0) * 1000,
 	)
 
+	if (track && Number.isSafeInteger(durationMs) && durationMs > 0)
+		return (
+			<SegmentEditor
+				key={id}
+				track={track}
+				durationMs={durationMs}
+			/>
+		)
+
 	return (
 		<View style={{ flex: 1 }}>
-			<Appbar.Header>
-				<Appbar.BackAction onPress={() => router.back()} />
-				<Appbar.Content title='编辑播放片段' />
-			</Appbar.Header>
+			<EditorHeader />
 			{valid && query.isPending ? (
 				<ActivityIndicator />
-			) : track && Number.isSafeInteger(durationMs) && durationMs > 0 ? (
-				<SegmentEditor
-					key={id}
-					track={track}
-					durationMs={durationMs}
-				/>
 			) : (
 				<View style={{ alignItems: 'center', padding: 24 }}>
 					<Text>{track ? '无法获取原曲时长' : '无法读取曲目'}</Text>

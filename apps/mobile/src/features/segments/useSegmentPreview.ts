@@ -1,175 +1,146 @@
-import { Orpheus, RepeatMode, TransitionReason } from '@bbplayer/orpheus'
+import { Orpheus } from '@bbplayer/orpheus'
 import { useFocusEffect } from 'expo-router'
 import { useCallback, useRef, useState } from 'react'
+import { createStore, type StoreApi } from 'zustand'
 
-import { setPlayerRepeatMode } from '@/hooks/player/usePlaybackOptions'
 import type { Track } from '@/types/core/media'
-import { convertToOrpheusTrack } from '@/utils/player'
+import { getInternalPlayUri } from '@/utils/player'
 import toast from '@/utils/toast'
 
 import type { SegmentRange } from './timeline'
 
-async function startPreview(
-	track: Track,
-	{ startMs, endMs }: SegmentRange,
-	onPosition: (ms: number) => void,
-	onEnd: () => void,
-) {
-	const converted = convertToOrpheusTrack(track)
+type Listen = 'sample' | 'continuous' | 'piece' | 'range'
 
-	if (converted.isErr()) throw converted.error
-	const id = 'segment-preview::' + Date.now()
+type PreviewState = { active: boolean; loading: boolean; kind: Listen }
 
-	const [previous, position, playing, repeat] = await Promise.all([
-		Orpheus.getCurrentTrack(),
-		Orpheus.getPosition(),
-		Orpheus.getIsPlaying(),
-		Orpheus.getRepeatMode(),
-	])
+export type PreviewStatus = StoreApi<PreviewState>
 
-	const preview = {
-		...converted.value,
-		id,
-		startMs,
-		endMs,
-		sourceKey: track.playbackRange?.sourceKey ?? track.uniqueKey,
-		duration: (endMs - startMs) / 1000,
-	}
-
-	let started = false
-
-	const subscriptions = [
-		Orpheus.addListener('onTrackStarted', (event) => {
-			if (event.trackId === id) {
-				if (started && event.reason === TransitionReason.REPEAT) onEnd()
-				started = true
-			} else if (started) onEnd()
-		}),
-		Orpheus.addListener('onPositionUpdate', (event) => {
-			if (started)
-				onPosition(Math.min(endMs, startMs + Math.round(event.position * 1000)))
-		}),
-		Orpheus.addListener('onTrackFinished', (event) => {
-			if (event.trackId === id) onEnd()
-		}),
-		Orpheus.addListener('onPlayerError', () => {
-			toast.error('试听失败')
-			onEnd()
-		}),
-	]
-
-	async function cleanup() {
-		for (const subscription of subscriptions) subscription.remove()
-
-		try {
-			if ((await Orpheus.getCurrentTrack())?.id === id) {
-				await Orpheus.pause()
-
-				if (previous) {
-					const index = (await Orpheus.getQueue()).findIndex(
-						(item) => item.id === previous.id,
-					)
-
-					if (index >= 0) {
-						await Orpheus.skipTo(index)
-						await Orpheus.seekTo(position)
-
-						if (playing) await Orpheus.play()
-						else await Orpheus.pause()
-					}
-				}
-			}
-		} finally {
-			try {
-				const index = (await Orpheus.getQueue()).findIndex(
-					(item) => item.id === id,
-				)
-
-				if (index >= 0) await Orpheus.removeTrack(index)
-			} finally {
-				if (
-					repeat !== RepeatMode.TRACK &&
-					(await Orpheus.getRepeatMode()) === RepeatMode.TRACK
-				)
-					await setPlayerRepeatMode(repeat)
-			}
-		}
-	}
-
-	try {
-		// Prevent auto-advance before JS receives the end event.
-		if (repeat !== RepeatMode.TRACK) await setPlayerRepeatMode(RepeatMode.TRACK)
-		await Orpheus.addToEnd([preview], id, false)
-		started = true
-
-		return cleanup
-	} catch (error) {
-		await cleanup()
-		throw error
-	}
-}
+let nextRequest = 0
 
 export function useSegmentPreview(
 	track: Track,
 	onPosition: (ms: number) => void,
 ) {
-	const [active, setActive] = useState(false)
-	const pending = useRef<Promise<() => Promise<void>> | null>(null)
-	const stopping = useRef(Promise.resolve())
-
-	const stop = useCallback(() => {
-		const session = pending.current
-
-		if (session) {
-			pending.current = null
-			setActive(false)
-			stopping.current = session
-				.then(
-					(cleanup) => cleanup(),
-					() => undefined,
-				)
-				.catch(() => {
-					toast.error('恢复播放队列失败')
-				})
-		}
-
-		return stopping.current
-	}, [])
-
-	useFocusEffect(
-		useCallback(
-			() => () => {
-				void stop()
-			},
-			[stop],
-		),
+	const [status] = useState<PreviewStatus>(() =>
+		createStore<PreviewState>(() => ({
+			active: false,
+			loading: false,
+			kind: 'range',
+		})),
 	)
 
-	function play(range: SegmentRange) {
-		const session = stop().then(() =>
-			startPreview(
-				track,
-				range,
-				(ms) => {
-					if (pending.current === session) onPosition(ms)
-				},
-				() => {
-					if (pending.current !== session) return
-					onPosition(range.startMs)
-					void stop()
-				},
-			),
-		)
+	const current = useRef<
+		{ id: string; update: (ms: number) => void; startMs: number } | undefined
+	>(undefined)
 
-		pending.current = session
-		setActive(true)
-		void session.catch(() => {
-			if (pending.current === session) {
-				void stop()
-				toast.error('无法开始试听')
+	// A paused session retains its item and buffer. Only leaving the editor or
+	// applying a saved range should give playback back to the main player.
+	const release = useCallback(async () => {
+		const request = current.current
+
+		if (!request) return
+		current.current = undefined
+		status.setState({ active: false, loading: false })
+		await Orpheus.previewRelease(request.id)
+	}, [status])
+
+	const fail = useCallback(
+		(id: string) => {
+			if (id !== current.current?.id) return
+			status.setState({ active: false, loading: false })
+			toast.error('试听失败，请重试')
+		},
+		[status],
+	)
+
+	useFocusEffect(
+		useCallback(() => {
+			if (!('previewPlay' in Orpheus)) return
+
+			const state = Orpheus.addListener('onPreviewStateChanged', (event) => {
+				const request = current.current
+
+				if (request?.id !== event.requestId || !status.getState().active) return
+
+				if (event.state === 'buffering' || event.state === 'playing') {
+					status.setState({ loading: event.state === 'buffering' })
+
+					return
+				}
+
+				if (event.state === 'ended') request.update(request.startMs)
+
+				status.setState({ active: false, loading: false })
+			})
+
+			const progress = Orpheus.addListener(
+				'onPreviewPositionChanged',
+				(event) => {
+					if (
+						current.current?.id === event.requestId &&
+						status.getState().active
+					)
+						current.current.update(Math.round(event.positionMs))
+				},
+			)
+
+			const error = Orpheus.addListener('onPreviewError', (event) =>
+				fail(event.requestId),
+			)
+
+			return () => {
+				state.remove()
+				progress.remove()
+				error.remove()
+				void release().catch(() => toast.error('释放试听播放器失败'))
 			}
-		})
+		}, [status, fail, release]),
+	)
+
+	function play({ startMs, endMs }: SegmentRange, kind: Listen = 'range') {
+		const url = getInternalPlayUri(track)
+
+		if (!url || !('previewPlay' in Orpheus)) {
+			toast.error(url ? '请更新应用以使用试听功能' : '找不到音频地址')
+
+			return
+		}
+
+		const sourceKey = track.playbackRange?.sourceKey ?? track.uniqueKey
+
+		const source = {
+			id: sourceKey,
+			sourceKey,
+			url,
+			duration: track.playbackRange?.sourceDuration ?? track.duration,
+		}
+
+		const id = String(++nextRequest)
+		current.current = { id, update: onPosition, startMs }
+		status.setState({ active: true, loading: true, kind })
+		onPosition(startMs)
+		void Orpheus.previewPlay(source, id, startMs, endMs, false).catch(() =>
+			fail(id),
+		)
 	}
 
-	return { active, play, stop }
+	function pause() {
+		const id = current.current?.id
+
+		if (!id || !status.getState().active) return
+		status.setState({ active: false, loading: false })
+		void Orpheus.previewPause(id).catch(() => fail(id))
+	}
+
+	async function position() {
+		const id = current.current?.id
+
+		if (!id || !status.getState().active) return
+		const ms = await Orpheus.previewPosition(id).catch(() => -1)
+
+		if (ms >= 0 && id === current.current?.id && status.getState().active)
+			return Math.round(ms)
+	}
+
+	return { status, play, pause, release, position }
 }

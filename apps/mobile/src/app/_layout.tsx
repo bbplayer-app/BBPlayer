@@ -380,7 +380,10 @@ function RootLayout() {
 
 							<Stack.Screen
 								name='track-segments'
-								options={{ headerShown: false }}
+								options={{
+									headerShown: false,
+									presentation: 'fullScreenModal',
+								}}
 							/>
 
 							<Stack.Screen

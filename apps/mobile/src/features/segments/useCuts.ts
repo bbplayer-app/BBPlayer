@@ -4,12 +4,24 @@ import { createStore, type StoreApi } from 'zustand'
 import type { Track } from '@/types/core/media'
 import * as Haptics from '@/utils/haptics'
 
-import { adjustRange, type SegmentDraft, type SegmentRange } from './timeline'
+import {
+	adjustBoundary,
+	cutPiece,
+	adjustRange,
+	type SegmentDraft,
+	type SegmentRange,
+} from './timeline'
 
 export type Piece = SegmentDraft & {
 	excluded?: boolean
 	automaticTitle?: boolean
 	independent?: boolean
+}
+
+export interface SavedCuts {
+	pieces: Piece[]
+	index: number
+	point: number
 }
 
 export type CutCursor = StoreApi<{ index: number; point: number }>
@@ -23,7 +35,7 @@ function center(range: SegmentRange) {
 	return Math.floor((range.startMs + range.endMs) / 2)
 }
 
-export function useCuts(track: Track, duration: number) {
+export function useCuts(track: Track, duration: number, saved?: SavedCuts) {
 	const [state, setState] = useState<{
 		current: Snapshot
 		past: Snapshot[]
@@ -41,8 +53,11 @@ export function useCuts(track: Track, duration: number) {
 		}
 
 		const current: Snapshot = {
-			pieces: [first],
-			cursor: createStore(() => ({ index: 0, point: center(first) })),
+			pieces: saved?.pieces ?? [first],
+			cursor: createStore(() => ({
+				index: saved?.index ?? 0,
+				point: saved?.point ?? center(first),
+			})),
 		}
 
 		return { current, past: [], future: [] }
@@ -94,47 +109,40 @@ export function useCuts(track: Track, duration: number) {
 		cursor.setState({ index, point })
 	}
 
-	function split() {
-		const { index, point } = cursor.getState()
+	function split({ index, point } = cursor.getState(), until = point) {
 		const piece = pieces[index]
+		const kept = cutPiece(piece, point, until)
 
-		if (point <= piece.startMs || point >= piece.endMs) return false
+		if (!kept || (!kept.length && pieces.length === 1)) return false
 		const next = pieces.slice()
 		next.splice(
 			index,
 			1,
-			{ ...piece, endMs: point },
-			{ ...piece, startMs: point, automaticTitle: true },
+			...kept.map((range, i) => ({
+				...piece,
+				...range,
+				automaticTitle: i === 0 ? piece.automaticTitle : true,
+			})),
 		)
-		commit(next, index + 1)
+
+		if (kept.length === 2) commit(next, index + 1, until)
+		else commit(next, Math.min(index, next.length - 1))
 
 		return true
 	}
 
-	function moveJoin(right: number, ms: number) {
-		const { index, point } = cursor.getState()
-		const before = pieces[right - 1]
-		const after = pieces[right]
+	function moveJoin(
+		right: number,
+		previousEnd: number,
+		nextStart = previousEnd,
+	) {
+		const next = adjustBoundary(pieces, right, previousEnd, nextStart, duration)
 
-		if (
-			!before ||
-			!after ||
-			before.endMs !== after.startMs ||
-			ms === after.startMs ||
-			ms <= before.startMs ||
-			ms >= after.endMs
-		)
-			return
-		const next = pieces.slice()
-		next[right - 1] = { ...before, endMs: ms }
-		next[right] = { ...after, startMs: ms }
-		commit(
-			next,
-			index,
-			point > next[index].startMs && point < next[index].endMs
-				? point
-				: center(next[index]),
-		)
+		if (!next) return false
+
+		if (next !== pieces) commit(next, right, nextStart)
+
+		return true
 	}
 
 	function edit(updated: SegmentDraft, independent: boolean) {
@@ -161,8 +169,7 @@ export function useCuts(track: Track, duration: number) {
 		return true
 	}
 
-	function remove(merge: boolean) {
-		const { index } = cursor.getState()
+	function remove(merge: boolean, index = cursor.getState().index) {
 		const piece = pieces[index]
 
 		if (pieces.length < 2 || (merge && index === 0)) return

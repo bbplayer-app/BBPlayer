@@ -115,6 +115,8 @@ export default function SegmentImport({
 				style={{
 					flexDirection: 'row',
 					flexWrap: 'wrap',
+					flexShrink: 1,
+					justifyContent: 'flex-end',
 					alignItems: 'center',
 					gap: 8,
 				}}
@@ -127,7 +129,7 @@ export default function SegmentImport({
 						setMode('text')
 					}}
 				>
-					文本导入
+					粘贴时间轴拆分
 				</Button>
 				{track.source === 'bilibili' && (
 					<OfficialChapters
@@ -143,7 +145,7 @@ export default function SegmentImport({
 			</View>
 			{mode && (
 				<SegmentSheet
-					title={mode === 'text' ? '从文本导入' : '官方章节'}
+					title={mode === 'text' ? '粘贴时间轴拆分' : '官方章节'}
 					onClose={() => {
 						if (confirmed.current) onImport(preview)
 						confirmed.current = false
@@ -158,7 +160,8 @@ export default function SegmentImport({
 							{mode === 'text' && (
 								<>
 									<Text variant='bodyMedium'>
-										每行一首，支持时间戳和 LRC。写明起止时间可保留重叠区间。
+										每行一首，例如「00:00 开场」。支持
+										LRC，写明起止时间可保留重叠区间。
 									</Text>
 									<TextInput
 										mode='outlined'
@@ -221,8 +224,8 @@ export default function SegmentImport({
 														{index + 1}. {item.title || track.title}
 													</Text>
 													<Text variant='bodySmall'>
-														{formatTimestamp(item.startMs)} –{' '}
-														{formatTimestamp(item.endMs)}
+														{formatTimestamp(item.startMs, 'second')} –{' '}
+														{formatTimestamp(item.endMs, 'second')}
 													</Text>
 													{!!overlap && (
 														<Text

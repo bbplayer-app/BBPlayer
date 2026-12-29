@@ -416,6 +416,15 @@ export interface TransitionHistoryCounts {
 }
 
 export type OrpheusEvents = {
+	onPreviewStateChanged(event: {
+		requestId: string
+		state: 'buffering' | 'playing' | 'paused' | 'ended'
+	}): void
+	onPreviewPositionChanged(event: {
+		requestId: string
+		positionMs: number
+	}): void
+	onPreviewError(event: { requestId: string; message: string }): void
 	onPlaybackStateChanged(event: { state: PlaybackState }): void
 	onTrackStarted(event: { trackId: string; reason: TransitionReason }): void
 	onTrackFinished(event: {
@@ -550,6 +559,19 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	readonly isLyriconApiEnabled: boolean
 	/** 当前 Android 系统是否为受支持的魅族/Flyme 状态栏歌词环境。 */
 	readonly isMeizuStatusBarLyricsApiEnabled: boolean
+
+	/** 试听只使用原曲地址和缓存标识，所有时间均为原曲绝对毫秒。 */
+	previewPlay(
+		source: Pick<Track, 'id' | 'sourceKey' | 'url' | 'duration'>,
+		requestId: string,
+		startMs: number,
+		endMs: number,
+		loop: boolean,
+	): Promise<void>
+	previewPause(requestId: string): Promise<void>
+	/** 请求已失效时返回 -1。 */
+	previewPosition(requestId: string): Promise<number>
+	previewRelease(requestId: string): Promise<void>
 
 	/** 返回当前播放位置，单位为秒。 */
 	getPosition(): Promise<number>

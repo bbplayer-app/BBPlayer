@@ -1,7 +1,7 @@
 import { TrueSheet } from '@lodev09/react-native-true-sheet'
 import { type ReactNode, useRef } from 'react'
 import { ScrollView, type ScrollViewInstance, View } from 'react-native'
-import { IconButton, Text, useTheme } from 'react-native-paper'
+import { Button, IconButton, Text, useTheme } from 'react-native-paper'
 
 function dismiss() {
 	void TrueSheet.dismiss('segment-editor-sheet')
@@ -9,10 +9,14 @@ function dismiss() {
 
 export default function SegmentSheet({
 	title,
+	onDone,
+	saving,
 	children,
 	onClose,
 }: {
 	title: string
+	onDone?: (dismiss: () => void) => void
+	saving?: boolean
 	children: (dismiss: () => void) => ReactNode
 	onClose: () => void
 }) {
@@ -37,17 +41,38 @@ export default function SegmentSheet({
 						flexDirection: 'row',
 						alignItems: 'center',
 						justifyContent: 'space-between',
-						paddingLeft: 20,
+						paddingLeft: onDone ? 6 : 20,
 						paddingRight: 6,
-						paddingTop: 12,
+						paddingTop: 28,
 					}}
 				>
-					<Text variant='titleLarge'>{title}</Text>
-					<IconButton
-						icon='close'
-						accessibilityLabel='关闭'
-						onPress={dismiss}
-					/>
+					{onDone ? (
+						<>
+							<Button
+								disabled={saving}
+								onPress={dismiss}
+							>
+								取消
+							</Button>
+							<Text variant='titleMedium'>{title}</Text>
+							<Button
+								disabled={saving}
+								loading={saving}
+								onPress={() => onDone(dismiss)}
+							>
+								完成
+							</Button>
+						</>
+					) : (
+						<>
+							<Text variant='titleLarge'>{title}</Text>
+							<IconButton
+								icon='close'
+								accessibilityLabel='关闭'
+								onPress={dismiss}
+							/>
+						</>
+					)}
 				</View>
 				<ScrollView
 					ref={scroll}
@@ -55,7 +80,7 @@ export default function SegmentSheet({
 					keyboardShouldPersistTaps='handled'
 					contentContainerStyle={{
 						paddingHorizontal: 20,
-						paddingVertical: 12,
+						paddingTop: 8,
 						paddingBottom: 48,
 						gap: 14,
 					}}

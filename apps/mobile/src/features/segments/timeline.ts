@@ -15,13 +15,18 @@ function pad(n: number) {
 	return String(n).padStart(2, '0')
 }
 
-export function formatTimestamp(ms: number) {
+export function formatTimestamp(
+	ms: number,
+	precision: 'second' | 'tenth' = 'tenth',
+) {
 	'worklet'
 	const seconds = Math.floor(ms / 1000)
 	const minutes = Math.floor(seconds / 60)
 	const hours = Math.floor(minutes / 60)
 	const prefix = hours ? `${hours}:` : ''
-	const fraction = ms % 1000 ? '.' + String(ms % 1000).padStart(3, '0') : ''
+
+	const fraction =
+		precision === 'tenth' ? '.' + Math.floor((ms % 1000) / 100) : ''
 
 	return prefix + pad(minutes % 60) + ':' + pad(seconds % 60) + fraction
 }
@@ -40,6 +45,24 @@ export function parseTimestamp(text: string) {
 		((Number(hours ?? 0) * 60 + Number(minutes)) * 60 + Number(seconds)) *
 			1000 +
 		Number(fraction.padEnd(3, '0'))
+	)
+}
+
+// Display tenths without quantizing untouched values when saving a form.
+export function readTimeInput(text: string, original: number) {
+	return text === formatTimestamp(original) ? original : parseTimestamp(text)
+}
+
+export function describeDuration(ms: number) {
+	if (ms < 100) return '不足 0.1 秒'
+
+	if (ms < 1000) return Math.floor(ms / 100) / 10 + ' 秒'
+	const seconds = Math.floor(ms / 1000)
+	const minutes = Math.floor(seconds / 60)
+
+	return (
+		(minutes ? minutes + '分' : '') +
+		(seconds % 60 ? (minutes ? pad(seconds % 60) : seconds % 60) + '秒' : '')
 	)
 }
 
@@ -98,17 +121,23 @@ export function parseTimeline(text: string, durationMs: number) {
 }
 
 // Sort a copy because independent edits preserve the user's playlist order.
-export function findOverlaps(pieces: SegmentRange[]) {
+export function findOverlaps(pieces: SegmentRange[], duration: number) {
 	const sorted = pieces
 		.map(({ startMs, endMs }, index) => ({ startMs, endMs, index }))
 		.sort((a, b) => a.startMs - b.startMs)
 
 	const indices = new Set<number>()
 	const spans: SegmentRange[] = []
+	const gaps: SegmentRange[] = []
 	let longest = sorted[0]
+
+	if (longest?.startMs > 0) gaps.push({ startMs: 0, endMs: longest.startMs })
 
 	for (let i = 1; i < sorted.length; i++) {
 		const current = sorted[i]
+
+		if (current.startMs > longest.endMs)
+			gaps.push({ startMs: longest.endMs, endMs: current.startMs })
 
 		if (current.startMs < longest.endMs) {
 			indices.add(longest.index)
@@ -124,7 +153,10 @@ export function findOverlaps(pieces: SegmentRange[]) {
 		if (current.endMs > longest.endMs) longest = current
 	}
 
-	return { indices, spans }
+	if (longest?.endMs < duration)
+		gaps.push({ startMs: longest.endMs, endMs: duration })
+
+	return { indices, spans, gaps }
 }
 
 export function overlapDescription(
@@ -146,10 +178,57 @@ export function overlapDescription(
 		count++
 
 		if (labels.length < 2)
-			labels.push('与第 ' + (i + 1) + ' 首重叠 ' + ms / 1000 + ' 秒')
+			labels.push('与第 ' + (i + 1) + ' 首重叠 ' + describeDuration(ms))
 	}
 
 	return labels.join('，') + (count > 2 ? '，共与 ' + count + ' 首重叠' : '')
+}
+
+// Equal endpoints split a piece. A non-empty interval leaves a gap.
+export function cutPiece(piece: SegmentRange, startMs: number, endMs: number) {
+	if (!(piece.startMs <= startMs && startMs <= endMs && endMs <= piece.endMs))
+		return
+	const kept: SegmentRange[] = []
+
+	if (startMs > piece.startMs)
+		kept.push({ startMs: piece.startMs, endMs: startMs })
+
+	if (endMs < piece.endMs) kept.push({ startMs: endMs, endMs: piece.endMs })
+
+	if (startMs === endMs && kept.length !== 2) return
+
+	return kept
+}
+
+export function adjustBoundary<T extends SegmentRange>(
+	pieces: T[],
+	right: number,
+	previousEnd: number,
+	nextStart: number,
+	duration: number,
+) {
+	const previous = pieces[right - 1]
+	const next = pieces[right]
+
+	if (
+		!previous ||
+		!next ||
+		!(
+			previous.startMs < previousEnd &&
+			previousEnd <= duration &&
+			nextStart >= 0 &&
+			nextStart < next.endMs
+		)
+	)
+		return
+
+	if (previous.endMs === previousEnd && next.startMs === nextStart)
+		return pieces
+	const updated = pieces.slice()
+	updated[right - 1] = { ...previous, endMs: previousEnd }
+	updated[right] = { ...next, startMs: nextStart }
+
+	return updated
 }
 
 // Move shared boundaries together. Preserve gaps introduced by chapter imports.

@@ -73,9 +73,6 @@ class PlayerSideEffects {
 	 */
 	private registerHeadlessTask() {
 		registerOrpheusHeadlessTask(async (event) => {
-			if ('trackId' in event && event.trackId.startsWith('segment-preview::'))
-				return
-
 			if (event.eventName === 'onTrackStarted') {
 				await getLyricService().pushLyricsToOverlays(event.trackId)
 			} else if (event.eventName === 'onTrackFinished') {

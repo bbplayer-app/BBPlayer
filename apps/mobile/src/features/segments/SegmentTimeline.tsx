@@ -1,31 +1,17 @@
 import { useMemo, useRef, useState } from 'react'
 import { type GestureResponderEvent, StyleSheet, View } from 'react-native'
-import {
-	ActivityIndicator,
-	Button,
-	IconButton,
-	Text,
-	useTheme,
-} from 'react-native-paper'
-import Svg, { Path } from 'react-native-svg'
+import { IconButton, Text, useTheme } from 'react-native-paper'
+import Svg, { Path, Text as SvgText } from 'react-native-svg'
 
-import { useTracedQuery } from '@/hooks/utils/useTracedQuery'
-import type { Track } from '@/types/core/media'
 import { formatDurationToHHMMSS } from '@/utils/time'
 
 import CutTimeline, { type CutControls } from './CutTimeline'
-import { getSource, loadWaveform, type WaveformProgress } from './waveform'
-import {
-	HEIGHT,
-	MAX_ZOOM,
-	clamp,
-	snapBoundary,
-	waveformPath,
-} from './waveformGeometry'
+import { MAX_ZOOM, clamp } from './timelineGeometry'
+
+const HEIGHT = 84
 
 interface Props {
 	cuts?: CutControls
-	track: Track
 	durationMs: number
 	positionMs: number
 	startMs: number
@@ -38,7 +24,8 @@ interface Props {
 
 interface Drag {
 	pinch?: { distance: number; zoom: number; anchor: number }
-	target: 'start' | 'end' | 'timeline'
+	target: 'start' | 'end' | 'timeline' | 'head'
+	head: number
 	x: number
 	offset: number
 	start: number
@@ -47,20 +34,58 @@ interface Drag {
 	pending?: { startMs: number; endMs: number }
 }
 
-export default function SegmentWaveform(props: Props) {
-	const key = props.track.playbackRange?.sourceKey ?? props.track.uniqueKey
+function timeRuler(width: number, left: number, span: number, color: string) {
+	const target = span / Math.max(1, Math.floor(width / 88))
+
+	const step =
+		[
+			100, 200, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000,
+			300000, 600000, 900000, 1800000, 3600000,
+		].find((value) => value >= target) ?? Math.ceil(target / 3600000) * 3600000
+
+	const minor = step / 5
+	let ticks = ''
+	const labels = []
+
+	for (let i = Math.ceil(left / minor); i * minor <= left + span; i++) {
+		const ms = i * minor
+		const x = ((ms - left) / span) * width
+		const major = i % 5 === 0
+		ticks += `M${x} 30v${major ? -15 : -6}`
+
+		if (!major || x < 38 || width - x < 38) continue
+		const fraction = step < 1000 ? '.' + Math.floor((ms % 1000) / 100) : ''
+		labels.push(
+			<SvgText
+				key={ms}
+				x={x}
+				y={65}
+				textAnchor='middle'
+				fill={color}
+				fontSize={12}
+			>
+				{formatDurationToHHMMSS(ms / 1000) + fraction}
+			</SvgText>,
+		)
+	}
 
 	return (
-		<Timeline
-			key={key}
-			{...props}
-		/>
+		<Svg
+			width={width}
+			height={HEIGHT}
+		>
+			<Path
+				d={ticks}
+				stroke={color}
+				strokeWidth={1.5}
+			/>
+			{labels}
+		</Svg>
 	)
 }
 
-function Timeline({
+export default function SegmentTimeline({
 	cuts,
-	track,
 	durationMs,
 	positionMs,
 	startMs: savedStart,
@@ -74,49 +99,13 @@ function Timeline({
 	const [width, setWidth] = useState(0)
 	const [zoom, setZoom] = useState(1)
 	const [offset, setOffset] = useState(0)
+	const [dragPosition, setDragPosition] = useState<number>()
 	const [bounds, setBounds] = useState<{ startMs: number; endMs: number }>()
 	const startMs = bounds?.startMs ?? savedStart
 	const endMs = bounds?.endMs ?? savedEnd
 	const drag = useRef<Drag | null>(null)
 	const duration = Math.max(1, Math.round(durationMs))
-	const source = getSource(track)
-	const [progress, setProgress] = useState<WaveformProgress>()
-
-	// Progress only updates the local display and does not identify the audio.
-	// oxlint-disable-next-line @tanstack/query/exhaustive-deps
-	const waveform = useTracedQuery({
-		span: { name: 'segments.waveform' },
-		queryKey: [
-			'segmentWaveform',
-			track.playbackRange?.sourceKey ?? track.uniqueKey,
-			source,
-			duration,
-		],
-		enabled: durationMs > 0,
-		queryFn: ({ signal }) =>
-			loadWaveform(source, duration, signal, setProgress),
-		staleTime: Infinity,
-		networkMode: 'always',
-		retry: false,
-	})
-
-	const peaks =
-		waveform.data ?? (waveform.isFetching ? progress?.peaks : undefined)
-
-	const maximum = useMemo(
-		() => peaks?.reduce((value, peak) => Math.max(value, peak), 0.001) ?? 1,
-		[peaks],
-	)
-
 	const showRange = !cuts
-
-	const path = useMemo(
-		() =>
-			showRange && peaks && width > 0
-				? waveformPath(peaks, maximum, width, offset, zoom)
-				: '',
-		[showRange, peaks, maximum, width, offset, zoom],
-	)
 
 	const span = duration / zoom
 	const left = offset * duration
@@ -124,7 +113,15 @@ function Timeline({
 
 	const a = x(startMs)
 	const b = x(endMs)
-	const head = x(positionMs)
+	const head = x(dragPosition ?? positionMs)
+
+	const ruler = useMemo(
+		() =>
+			showRange && width > 0
+				? timeRuler(width, left, span, colors.onSurfaceVariant)
+				: null,
+		[showRange, width, left, span, colors.onSurfaceVariant],
+	)
 
 	function changeZoom(next: number) {
 		const focus = head >= 0 && head <= width ? positionMs : left + span / 2
@@ -140,7 +137,13 @@ function Timeline({
 		const nearStart = a >= 0 && a <= width && distanceA <= 22
 		const nearEnd = b >= 0 && b <= width && distanceB <= 22
 
-		if (nearStart && nearEnd) {
+		const onHead =
+			Math.abs(touch - head) <= 15 &&
+			Math.abs(event.nativeEvent.locationY - 41) <= 14
+
+		if (onHead) {
+			target = 'head'
+		} else if (nearStart && nearEnd) {
 			target = event.nativeEvent.locationY < HEIGHT / 2 ? 'start' : 'end'
 		} else if (nearStart) {
 			target = 'start'
@@ -150,6 +153,7 @@ function Timeline({
 
 		drag.current = {
 			target,
+			head: positionMs,
 			x: touch,
 			offset,
 			start: startMs,
@@ -165,6 +169,8 @@ function Timeline({
 		const [first, second] = event.nativeEvent.touches
 
 		if (first && second) {
+			setDragPosition(undefined)
+
 			const distance = Math.max(
 				1,
 				Math.hypot(first.pageX - second.pageX, first.pageY - second.pageY),
@@ -192,28 +198,38 @@ function Timeline({
 		active.moved = true
 		const delta = (dx / width) * span
 
-		const snap = (value: number) =>
-			snapBoundary(
-				Math.round(value),
-				waveform.data,
-				duration,
-				Math.min(150, (6 * span) / width),
-			)
-
 		if (active.target === 'start') {
 			active.pending = {
-				startMs: clamp(snap(active.start + delta), minStartMs, active.end - 1),
+				startMs: clamp(
+					Math.round(active.start + delta),
+					minStartMs,
+					active.end - 1,
+				),
 				endMs: active.end,
 			}
 			setBounds(active.pending)
 		} else if (active.target === 'end') {
 			active.pending = {
 				startMs: active.start,
-				endMs: clamp(snap(active.end + delta), active.start + 1, maxEndMs),
+				endMs: clamp(
+					Math.round(active.end + delta),
+					active.start + 1,
+					maxEndMs,
+				),
 			}
 			setBounds(active.pending)
+		} else if (active.target === 'head') {
+			setDragPosition(clamp(Math.round(active.head + delta), 0, duration))
 		} else if (zoom > 1) {
 			setOffset(clamp(active.offset - delta / duration, 0, 1 - 1 / zoom))
+		} else {
+			setDragPosition(
+				clamp(
+					Math.round((event.nativeEvent.locationX / width) * duration),
+					0,
+					duration,
+				),
+			)
 		}
 	}
 
@@ -222,11 +238,21 @@ function Timeline({
 		drag.current = null
 
 		setBounds(undefined)
+		setDragPosition(undefined)
 
 		if (!active || active.pinch || !width) return
 
 		if (active.pending) {
 			onChange(active.pending.startMs, active.pending.endMs)
+
+			return
+		}
+
+		if (active.target === 'head') {
+			const delta = ((event.nativeEvent.locationX - active.x) / width) * span
+
+			if (active.moved)
+				onSeek(clamp(Math.round(active.head + delta), 0, duration))
 
 			return
 		}
@@ -244,30 +270,18 @@ function Timeline({
 
 	if (cuts)
 		return (
-			<>
-				<CutTimeline
-					{...cuts}
-					peaks={peaks}
-					maximum={maximum}
-					duration={duration}
-					loading={
-						waveform.isFetching && !waveform.data
-							? (progress?.label ?? '正在读取音轨')
-							: undefined
-					}
-				/>
-				{waveform.isError && (
-					<Button onPress={() => void waveform.refetch()}>
-						波形加载失败，点击重试
-					</Button>
-				)}
-			</>
+			<CutTimeline
+				{...cuts}
+				duration={duration}
+			/>
 		)
 
 	return (
 		<View>
 			<View
-				style={[styles.timeline, { backgroundColor: colors.surfaceVariant }]}
+				testID='segment-range'
+				accessibilityLabel='拖动圆点定位，拖动 A 和 B 调整范围'
+				style={[styles.timeline, { backgroundColor: colors.elevation.level1 }]}
 				onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
 				onStartShouldSetResponder={() => durationMs > 0 && width > 0}
 				onResponderGrant={begin}
@@ -276,6 +290,7 @@ function Timeline({
 				onResponderTerminationRequest={() => false}
 				onResponderTerminate={() => {
 					setBounds(undefined)
+					setDragPosition(undefined)
 					drag.current = null
 				}}
 			>
@@ -283,19 +298,20 @@ function Timeline({
 					pointerEvents='none'
 					style={StyleSheet.absoluteFill}
 				>
-					{path && width > 0 ? (
-						<Svg
-							width={width}
-							height={HEIGHT}
-						>
-							<Path
-								d={path}
-								stroke={colors.primary}
-								strokeWidth={2}
-								strokeLinecap='round'
-							/>
-						</Svg>
-					) : null}
+					<View
+						style={[styles.rail, { backgroundColor: colors.outlineVariant }]}
+					/>
+					<View
+						style={[
+							styles.rail,
+							{
+								left: clamp(a, 0, width),
+								width: clamp(b, 0, width) - clamp(a, 0, width),
+								backgroundColor: colors.primary,
+							},
+						]}
+					/>
+					{ruler}
 					<View
 						style={[
 							styles.mask,
@@ -334,7 +350,7 @@ function Timeline({
 										{
 											backgroundColor: colors.primary,
 											left:
-												clamp(point - 10, 0, width - 20) -
+												clamp(point - 11, 0, width - 22) -
 												clamp(point - 1, 0, width - 2),
 										},
 										index === 0 ? { top: 0 } : { bottom: 0 },
@@ -359,14 +375,21 @@ function Timeline({
 									backgroundColor: colors.tertiary,
 								},
 							]}
-						/>
-					)}
-					{waveform.isFetching && !waveform.data && (
-						<View style={[styles.status, { backgroundColor: colors.surface }]}>
-							{!peaks && <ActivityIndicator size='small' />}
-							<Text variant='labelMedium'>
-								{progress?.label ?? '正在读取音轨'}
-							</Text>
+						>
+							<View
+								style={{
+									top: 33,
+									left:
+										clamp(head - 8, 0, width - 16) -
+										clamp(head - 1, 0, width - 2),
+									width: 16,
+									height: 16,
+									borderRadius: 8,
+									borderWidth: 2,
+									borderColor: colors.surface,
+									backgroundColor: colors.tertiary,
+								}}
+							/>
 						</View>
 					)}
 				</View>
@@ -376,15 +399,15 @@ function Timeline({
 					{formatDurationToHHMMSS(Math.floor(left / 1000))}
 				</Text>
 				<IconButton
-					icon='minus'
-					accessibilityLabel='缩小波形'
+					icon='magnify-minus-outline'
+					accessibilityLabel='缩小时间轴'
 					disabled={zoom === 1}
 					onPress={() => changeZoom(Math.max(1, zoom / 2))}
 				/>
 				<Text variant='labelLarge'>{Math.round(zoom * 10) / 10}×</Text>
 				<IconButton
-					icon='plus'
-					accessibilityLabel='放大波形'
+					icon='magnify-plus-outline'
+					accessibilityLabel='放大时间轴'
 					disabled={zoom === MAX_ZOOM}
 					onPress={() => changeZoom(Math.min(MAX_ZOOM, zoom * 2))}
 				/>
@@ -392,29 +415,18 @@ function Timeline({
 					{formatDurationToHHMMSS(Math.floor((left + span) / 1000))}
 				</Text>
 			</View>
-			{waveform.isError && (
-				<Button onPress={() => void waveform.refetch()}>
-					{waveform.error.message === '波形加载超时'
-						? '波形加载超时'
-						: '波形加载失败'}
-					，点击重试
-				</Button>
-			)}
 		</View>
 	)
 }
 
 const styles = StyleSheet.create({
-	status: {
+	rail: {
 		position: 'absolute',
-		bottom: 4,
-		alignSelf: 'center',
-		flexDirection: 'row',
-		alignItems: 'center',
-		gap: 6,
-		paddingHorizontal: 10,
-		paddingVertical: 4,
-		borderRadius: 14,
+		top: 36,
+		height: 10,
+		borderRadius: 5,
+		left: 0,
+		right: 0,
 	},
 	timeline: { height: HEIGHT, overflow: 'hidden', borderRadius: 8 },
 	controls: {
@@ -428,8 +440,8 @@ const styles = StyleSheet.create({
 		position: 'absolute',
 		alignItems: 'center',
 		justifyContent: 'center',
-		width: 20,
+		width: 22,
 		height: 22,
-		borderRadius: 4,
+		borderRadius: 8,
 	},
 })

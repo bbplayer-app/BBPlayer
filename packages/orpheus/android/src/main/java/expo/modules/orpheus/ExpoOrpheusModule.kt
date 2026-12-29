@@ -106,6 +106,7 @@ class ExpoOrpheusModule : Module() {
     private var player: Player? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val preview = PreviewPlayer { name, payload -> sendEvent(name, payload) }
 
     private var downloadManager: DownloadManager? = null
 
@@ -134,6 +135,9 @@ class ExpoOrpheusModule : Module() {
     val json = Json { ignoreUnknownKeys = true }
 
     private val playerListener = object : Player.Listener {
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady && player?.playWhenReady == true) preview.onMainPlayback()
+        }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
             if (OrpheusMusicService.instance?.replacingTracks == true) return
@@ -302,6 +306,9 @@ class ExpoOrpheusModule : Module() {
         Name("Orpheus")
 
         Events(
+            "onPreviewStateChanged",
+            "onPreviewPositionChanged",
+            "onPreviewError",
             "onPlaybackStateChanged",
             "onPlayerError",
             "onPositionUpdate",
@@ -350,6 +357,7 @@ class ExpoOrpheusModule : Module() {
                         this@ExpoOrpheusModule.player?.removeListener(playerListener)
                         this@ExpoOrpheusModule.player = service.player
                         this@ExpoOrpheusModule.player?.addListener(playerListener)
+                        if (service.player?.playWhenReady == true) preview.onMainPlayback()
                     }
 
                     sendEvent("onQueueChanged", emptyMap<String, Any>())
@@ -432,6 +440,7 @@ class ExpoOrpheusModule : Module() {
         OnActivityEntersBackground {
             mainHandler.post {
                 isAppInForeground = false
+                preview.pause()
                 mainHandler.removeCallbacks(progressSendEventRunnable)
                 PlaybackCacheMetrics.flush()
             }
@@ -439,6 +448,8 @@ class ExpoOrpheusModule : Module() {
 
         OnDestroy {
             mainHandler.post {
+                isAppInForeground = false
+                preview.release()
                 mainHandler.removeCallbacks(progressSendEventRunnable)
                 mainHandler.removeCallbacks(downloadProgressRunnable)
                 controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -741,6 +752,25 @@ class ExpoOrpheusModule : Module() {
                 ?: return@Coroutine null
 
             mediaItemToTrackRecord(item)
+        }
+
+        AsyncFunction("previewPlay") Coroutine { track: TrackRecord, requestId: String, startMs: Double, endMs: Double, loop: Boolean ->
+            withContext(Dispatchers.Main.immediate) {
+                val context = cachedAppContext ?: error("Orpheus application context is unavailable")
+                preview.play(context, track, requestId, startMs.toLong(), endMs.toLong(), loop, isAppInForeground)
+            }
+        }
+
+        AsyncFunction("previewPause") Coroutine { requestId: String ->
+            withContext(Dispatchers.Main.immediate) { preview.pause(requestId) }
+        }
+
+        AsyncFunction("previewPosition") Coroutine { requestId: String ->
+            withContext(Dispatchers.Main.immediate) { preview.position(requestId) }
+        }
+
+        AsyncFunction("previewRelease") Coroutine { requestId: String ->
+            withContext(Dispatchers.Main.immediate) { preview.release(requestId) }
         }
 
         AsyncFunction("play") Coroutine { ->

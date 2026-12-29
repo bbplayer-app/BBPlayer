@@ -2,10 +2,19 @@ import { uuid } from 'expo'
 import { Directory, File, Paths } from 'expo-file-system'
 import { useRef, useState } from 'react'
 import { Pressable, View } from 'react-native'
-import { Button, Switch, Text, TextInput, useTheme } from 'react-native-paper'
+import {
+	Button,
+	Divider,
+	Switch,
+	Text,
+	TextInput,
+	useTheme,
+} from 'react-native-paper'
 import { useStore } from 'zustand'
 
 import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
+import { MenuView } from '@/components/common/FunctionalMenu'
+import { useMenuActions } from '@/hooks/ui/useMenuActions'
 import { pickImage } from '@/utils/pickImage'
 
 import SegmentSheet from './SegmentSheet'
@@ -13,7 +22,7 @@ import {
 	adjustRange,
 	overlapDescription,
 	formatTimestamp,
-	parseTimestamp,
+	readTimeInput,
 	type SegmentRange,
 } from './timeline'
 import type { useCuts } from './useCuts'
@@ -22,12 +31,18 @@ export default function PieceEditor({
 	cuts,
 	duration,
 	active,
+	loading,
+	originalCover,
+	onDelete,
 	preview,
 	close,
 }: {
 	cuts: ReturnType<typeof useCuts>
 	duration: number
 	active: boolean
+	loading: boolean
+	originalCover?: string | null
+	onDelete: () => void
 	preview: (range: SegmentRange) => void
 	close: () => void
 }) {
@@ -38,6 +53,8 @@ export default function PieceEditor({
 	const [title, setTitle] = useState(piece.title)
 	const [artist, setArtist] = useState(piece.artistName)
 	const [cover, setCover] = useState(piece.coverUrl ?? '')
+	const [editingLink, setEditingLink] = useState(false)
+	const [link, setLink] = useState('')
 	const [start, setStart] = useState(formatTimestamp(piece.startMs))
 	const [end, setEnd] = useState(formatTimestamp(piece.endMs))
 
@@ -48,7 +65,11 @@ export default function PieceEditor({
 	const [error, setError] = useState('')
 	const [saving, setSaving] = useState(false)
 	const action = useRef<() => void>(undefined)
-	const range = { startMs: parseTimestamp(start), endMs: parseTimestamp(end) }
+
+	const range = {
+		startMs: readTimeInput(start, piece.startMs),
+		endMs: readTimeInput(end, piece.endMs),
+	}
 
 	const overlap = independent ? overlapDescription(pieces, index, range) : ''
 
@@ -68,7 +89,7 @@ export default function PieceEditor({
 		}
 
 		if (!adjustRange(pieces, index, range, duration, independent)) {
-			setError('此调整会覆盖相邻曲目，请开启「独立调整区间」')
+			setError('此调整会覆盖相邻曲目，请关闭「联动相邻曲目」')
 
 			return false
 		}
@@ -78,15 +99,33 @@ export default function PieceEditor({
 		return true
 	}
 
+	function changeCover(value: string) {
+		setCover(value)
+		setEditingLink(false)
+		setError('')
+	}
+
 	async function chooseCover() {
 		try {
 			const uri = await pickImage()
 
-			if (uri) setCover(uri)
+			if (uri) changeCover(uri)
 		} catch {
 			setError('读取封面失败，请重试')
 		}
 	}
+
+	const coverMenu = useMenuActions([
+		{ title: '从相册选择', onPress: () => void chooseCover() },
+		{
+			title: '粘贴图片链接',
+			onPress: () => {
+				if (!editingLink) setLink(/^https?:/i.test(cover) ? cover : '')
+				setEditingLink(true)
+			},
+		},
+		{ title: '恢复原曲封面', onPress: () => changeCover(originalCover ?? '') },
+	])
 
 	async function apply(dismiss: () => void) {
 		if (!valid() || saving) return
@@ -97,7 +136,13 @@ export default function PieceEditor({
 			return
 		}
 
-		let coverUrl = cover.trim() || null
+		let coverUrl = (editingLink ? link : cover).trim() || null
+
+		if (editingLink && (!coverUrl || !/^https?:\/\/[^\s/]+/i.test(coverUrl))) {
+			setError('请输入有效的图片链接')
+
+			return
+		}
 
 		if (coverUrl?.startsWith('file:') && coverUrl !== piece.coverUrl) {
 			setSaving(true)
@@ -133,6 +178,8 @@ export default function PieceEditor({
 	return (
 		<SegmentSheet
 			title={'编辑第 ' + (index + 1) + ' 首'}
+			saving={saving}
+			onDone={(dismiss) => void apply(dismiss)}
 			onClose={() => {
 				close()
 				action.current?.()
@@ -147,13 +194,29 @@ export default function PieceEditor({
 							cover={cover}
 							size={64}
 						/>
-						<Button
-							icon='image-outline'
-							onPress={() => void chooseCover()}
-						>
-							更换封面
-						</Button>
+						<MenuView {...coverMenu}>
+							<Button icon='image-outline'>更换封面</Button>
+						</MenuView>
 					</View>
+					{editingLink && (
+						<TextInput
+							mode='outlined'
+							label='图片链接'
+							autoFocus
+							autoCorrect={false}
+							autoCapitalize='none'
+							keyboardType='url'
+							value={link}
+							onChangeText={setLink}
+							right={
+								<TextInput.Icon
+									icon='close'
+									accessibilityLabel='取消修改链接'
+									onPress={() => changeCover(cover)}
+								/>
+							}
+						/>
+					)}
 					<TextInput
 						mode='outlined'
 						label='标题'
@@ -166,18 +229,11 @@ export default function PieceEditor({
 						value={artist}
 						onChangeText={setArtist}
 					/>
-					<TextInput
-						mode='outlined'
-						label='封面地址'
-						autoCapitalize='none'
-						value={cover}
-						onChangeText={setCover}
-					/>
 					{pieces.length > 1 && (
 						<Pressable
 							accessibilityRole='switch'
-							accessibilityLabel='独立调整区间'
-							accessibilityState={{ checked: independent }}
+							accessibilityLabel='联动相邻曲目'
+							accessibilityState={{ checked: !independent }}
 							onPress={() => {
 								setIndependent(!independent)
 								setError('')
@@ -185,14 +241,14 @@ export default function PieceEditor({
 							style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}
 						>
 							<View style={{ flex: 1 }}>
-								<Text variant='titleSmall'>独立调整区间</Text>
+								<Text variant='titleSmall'>联动相邻曲目</Text>
 								<Text
 									variant='bodySmall'
 									style={{ color: colors.onSurfaceVariant }}
 								>
 									{independent
 										? '只改本首，允许与其他曲目重叠'
-										: '调整起止时间会联动相邻曲目'}
+										: '调整时间时，相邻曲目会随之调整'}
 								</Text>
 							</View>
 							<View
@@ -201,7 +257,7 @@ export default function PieceEditor({
 								importantForAccessibility='no-hide-descendants'
 								accessibilityElementsHidden
 							>
-								<Switch value={independent} />
+								<Switch value={!independent} />
 							</View>
 						</Pressable>
 					)}
@@ -230,46 +286,49 @@ export default function PieceEditor({
 						</Text>
 					)}
 					{error && <Text style={{ color: colors.error }}>{error}</Text>}
-					<View
-						style={{ flexDirection: 'row', justifyContent: 'space-between' }}
+					<Button
+						mode='contained-tonal'
+						loading={loading}
+						icon={active ? 'stop' : 'play'}
+						onPress={() => {
+							if (active || valid()) preview(range)
+						}}
 					>
-						<Button
-							icon={active ? 'stop' : 'play'}
-							onPress={() => {
-								if (active || valid()) preview(range)
-							}}
-						>
-							{active ? '停止试听' : '试听此段'}
-						</Button>
-						<Button
-							mode='contained'
-							disabled={saving}
-							loading={saving}
-							onPress={() => void apply(dismiss)}
-						>
-							完成
-						</Button>
-					</View>
-					{index > 0 && (
-						<Button
-							onPress={() => {
-								action.current = () => cuts.remove(true)
-								dismiss()
-							}}
-						>
-							合并到上一首
-						</Button>
-					)}
+						{active ? '停止试听' : '试听此段'}
+					</Button>
 					{pieces.length > 1 && (
-						<Button
-							textColor={colors.error}
-							onPress={() => {
-								action.current = () => cuts.remove(false)
-								dismiss()
-							}}
-						>
-							删除此段
-						</Button>
+						<>
+							<Divider />
+							<View
+								style={{
+									flexDirection: 'row',
+									justifyContent: 'space-evenly',
+									flexWrap: 'wrap',
+								}}
+							>
+								{index > 0 && (
+									<Button
+										disabled={saving}
+										onPress={() => {
+											action.current = () => cuts.remove(true)
+											dismiss()
+										}}
+									>
+										合并到上一首
+									</Button>
+								)}
+								<Button
+									disabled={saving}
+									textColor={colors.error}
+									onPress={() => {
+										action.current = onDelete
+										dismiss()
+									}}
+								>
+									删除此段
+								</Button>
+							</View>
+						</>
 					)}
 				</>
 			)}
