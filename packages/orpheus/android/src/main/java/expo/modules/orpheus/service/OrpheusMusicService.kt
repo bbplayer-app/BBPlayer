@@ -53,7 +53,6 @@ import expo.modules.orpheus.manager.LyricsConsumer
 import expo.modules.orpheus.manager.LyriconBackend
 import expo.modules.orpheus.manager.MeizuStatusBarLyricsBackend
 import expo.modules.orpheus.manager.FfmpegFirstMediaCodecAudioRenderer
-import expo.modules.orpheus.manager.LoudnessGainProcessor
 import expo.modules.orpheus.manager.LoudnessStreamTracker
 import expo.modules.orpheus.manager.LoudnessTrackingRenderer
 import expo.modules.orpheus.manager.PcmProcessingAudioSink
@@ -643,7 +642,7 @@ class OrpheusMusicService : MediaLibraryService() {
                 val audioSink = builder.build()
                 val pcmSink = PcmProcessingAudioSink(
                     audioSink,
-                    LoudnessGainProcessor(loudnessTracker, applyGain = !cleanPcm),
+                    loudnessTracker,
                     EqualizerAudioProcessor(EqualizerConfigHolder),
                     clean = cleanPcm,
                     // 每个 sink 一个 tap：MediaCodec 和 FFmpeg 渲染器各有自己的 sink

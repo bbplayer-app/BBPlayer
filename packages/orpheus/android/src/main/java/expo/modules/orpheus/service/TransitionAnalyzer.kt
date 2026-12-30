@@ -11,6 +11,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import expo.modules.bbplayernative.telemetry.NativeLog
 import expo.modules.orpheus.mixer.PcmConsumer
 import expo.modules.orpheus.telemetry.LogTags
+import expo.modules.orpheus.util.playbackKey
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
@@ -49,7 +50,7 @@ class TransitionAnalyzer(
 
         /** 包络只要这么长；再往后只喂给节拍检测 */
         val envelopeEndUs = if (kind == Kind.HEAD) HEAD_WINDOW_US else Long.MAX_VALUE
-        val key = Key(item.mediaId, kind)
+        val key = Key(item.playbackKey, kind)
 
         /** 已经交给 finisher 算节拍、等它收尾 */
         var finishing = false
@@ -188,7 +189,7 @@ class TransitionAnalyzer(
 
     /** 异步读磁盘里的 FULL 明细；没有就留空，不触发任何解码分析 */
     fun requestFull(item: MediaItem, durationMs: Long) {
-        val mediaId = item.mediaId
+        val mediaId = item.playbackKey
         if (released || fullResults.containsKey(mediaId) || mediaId in fullPending) return
         val now = System.currentTimeMillis()
         if (now - (fullMissAt[mediaId] ?: 0L) < FULL_RETRY_MS) return
@@ -218,7 +219,7 @@ class TransitionAnalyzer(
      * @param durationMs 结尾分析时这首的时长，用来决定从哪里开始解码
      */
     fun request(item: MediaItem, kind: Kind, durationMs: Long = C.TIME_UNSET) {
-        val key = Key(item.mediaId, kind)
+        val key = Key(item.playbackKey, kind)
         if (released || results.containsKey(key) || key in pending) return
         if (kind == Kind.TAIL && (durationMs == C.TIME_UNSET || durationMs <= 0)) return
         pending.add(key)
@@ -230,7 +231,7 @@ class TransitionAnalyzer(
         }
         // 先查磁盘；读的时候状态是 PENDING
         val e = epoch
-        s.load(item.mediaId, sourceKey, kind, durationMs) { envelope ->
+        s.load(key.mediaId, sourceKey, kind, durationMs) { envelope ->
             if (released || e != epoch || key !in pending) return@load
             if (envelope == null) {
                 enqueue(item, sourceKey, kind, durationMs)
@@ -387,7 +388,7 @@ class TransitionAnalyzer(
         results[job.key] = envelope
         val elapsedMs = (System.nanoTime() - runningStartedAt) / 1_000_000
         if (envelope != null) {
-            store?.save(job.item.mediaId, job.sourceKey, job.kind, job.durationMs, envelope)
+            store?.save(job.key.mediaId, job.sourceKey, job.kind, job.durationMs, envelope)
             val attrs = mutableMapOf<String, Any>(
                 "track.id" to job.item.mediaId,
                 "track.title" to (job.item.mediaMetadata.title?.toString() ?: ""),

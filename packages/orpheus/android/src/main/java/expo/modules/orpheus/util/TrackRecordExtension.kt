@@ -61,10 +61,20 @@ fun TrackRecord.toMediaItem(context: android.content.Context? = null): MediaItem
 internal val MediaItem.isSegment: Boolean
     get() = clippingConfiguration != MediaItem.ClippingConfiguration.UNSET
 
+// 独立曲目有自己的 ID；在原曲上设置的 AB 区间只用于截取播放。
+private const val SEGMENT_PREFIX = "segment::"
+private const val CLIP_SUFFIX = "#clip="
+
+internal val MediaItem.allowsAutoMix: Boolean
+    get() = !isSegment || mediaId.startsWith(SEGMENT_PREFIX)
+
+internal fun mediaIdFromPlaybackKey(key: String): String =
+    if (key.startsWith(SEGMENT_PREFIX)) key.substringBefore(CLIP_SUFFIX) else key
+
 // 保留整曲原有断点键，同一来源的不同片段独立续播。
 internal val MediaItem.playbackKey: String
     get() = if (isSegment) {
-        "$mediaId#clip=${clippingConfiguration.startPositionMs}-${clippingConfiguration.endPositionMs}"
+        "$mediaId$CLIP_SUFFIX${clippingConfiguration.startPositionMs}-${clippingConfiguration.endPositionMs}"
     } else mediaId
 
 internal val MediaItem.segmentDurationMs: Long?

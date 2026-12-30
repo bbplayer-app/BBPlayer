@@ -33,13 +33,15 @@ import kotlin.math.max
 @UnstableApi
 class PcmProcessingAudioSink(
     sink: AudioSink,
-    private val loudness: LoudnessGainProcessor,
+    private val tracker: LoudnessStreamTracker,
     equalizer: EqualizerAudioProcessor,
     /** 只转成浮点，不做响度增益、均衡器和限制器（分析用的播放器要原样的 PCM） */
     clean: Boolean = false,
     /** 处理之前的 PCM 抄一份给它（全曲分析），见 [PcmTap] */
     private val tap: PcmTap? = null,
 ) : ForwardingAudioSink(sink) {
+    private val loudness = LoudnessGainProcessor(tracker, applyGain = !clean)
+    private var clipStartUs = 0L
     private val limiter = PcmOutputLimiter()
     private val processors =
         if (clean) arrayOf<AudioProcessor>(loudness) else arrayOf<AudioProcessor>(loudness, equalizer, limiter)
@@ -97,7 +99,7 @@ class PcmProcessingAudioSink(
         // 返回 false 时渲染器会用同一个 buffer 再调用，这时 buffer 已经处理过了，接着交上次的结果
         val output = pendingOutput ?: run {
             // 抄的是处理之前的数据；process 会把 buffer 读完，所以先抄
-            tap?.onBuffer(buffer, presentationTimeUs)
+            tap?.onBuffer(buffer, presentationTimeUs - clipStartUs)
             process(buffer).also { pendingOutput = it }
         }
         if (!super.handleBuffer(output, presentationTimeUs, encodedAccessUnitCount)) return false
@@ -120,7 +122,10 @@ class PcmProcessingAudioSink(
     }
 
     override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
-        super.setOutputStreamOffsetUs(outputStreamOffsetUs)
+        // 只在换流时查时间轴。内层 sink 用偏移量给混音器和分析器标时；
+        // tap 和响度跟踪仍按原始流偏移查找曲目，因此只平移 tap 收到的 PCM 时间戳。
+        clipStartUs = tracker.clipStartUs(outputStreamOffsetUs)
+        super.setOutputStreamOffsetUs(outputStreamOffsetUs + clipStartUs)
         // 渲染器只在旧流的 buffer 全部交完之后才切换，所以从下一个 buffer 起就是新流
         loudness.onStreamStarted(outputStreamOffsetUs)
         tap?.onStreamStarted(outputStreamOffsetUs)

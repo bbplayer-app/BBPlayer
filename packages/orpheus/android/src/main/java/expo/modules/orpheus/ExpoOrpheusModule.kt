@@ -64,8 +64,10 @@ import expo.modules.orpheus.util.TrackResumeStorage
 import expo.modules.orpheus.util.runExportDownloads
 import expo.modules.orpheus.util.toJsMap
 import expo.modules.orpheus.util.boundPositionMs
+import expo.modules.orpheus.util.allowsAutoMix
 import expo.modules.orpheus.util.downloadId
 import expo.modules.orpheus.util.playbackDurationMs
+import expo.modules.orpheus.util.playbackKey
 import expo.modules.orpheus.util.segmentDurationMs
 import expo.modules.orpheus.util.toMediaItem
 import expo.modules.orpheus.telemetry.PlaybackTracer
@@ -525,29 +527,31 @@ class ExpoOrpheusModule : Module() {
 
         // 一首歌的 EffNet 结果：整首的风格前几名、听起来最像的歌（调试页用；还没听够时为空）
         AsyncFunction("getSoundProfile") Coroutine { mediaId: String, limit: Int ->
-            withServiceAndPlayerOnMainThread { service, _ -> service.analysisStore }
-                .let { store ->
-                    withContext(Dispatchers.IO) {
-                        mapOf(
-                            "styles" to store.topStyles(mediaId, limit).map { mapOf("label" to it.first, "score" to it.second) },
-                            "similar" to store.similar(mediaId, limit).map { mapOf("mediaId" to it.first, "score" to it.second) },
-                            "full" to store.fullFeatures(mediaId)?.let { f ->
-                                mapOf(
-                                    "bpm" to f.bpm,
-                                    "beatConfidence" to f.beatConfidence,
-                                    "barBeats" to f.barBeats,
-                                    "camelot" to f.camelotNumber?.let { n -> "$n${if (f.camelotMinor == true) "A" else "B"}" },
-                                    "keyConfidence" to f.keyConfidence,
-                                    "integratedLufs" to f.integratedLufs,
-                                    "loudnessMedianDb" to f.loudnessMedianDb,
-                                    "vocalRatio" to f.vocalRatio,
-                                    "headAttack" to f.headShape,
-                                    "tailFadeMs" to f.tailFadeMs,
-                                )
-                            },
-                        )
-                    }
+            withServiceAndPlayerOnMainThread { service, player ->
+                val item = player.currentMediaItem?.takeIf { it.mediaId == mediaId && it.allowsAutoMix }
+                service.analysisStore to (item?.playbackKey ?: mediaId)
+            }.let { (store, key) ->
+                withContext(Dispatchers.IO) {
+                    mapOf(
+                        "styles" to store.topStyles(key, limit).map { mapOf("label" to it.first, "score" to it.second) },
+                        "similar" to store.similar(key, limit).map { mapOf("mediaId" to it.first, "score" to it.second) },
+                        "full" to store.fullFeatures(key)?.let { f ->
+                            mapOf(
+                                "bpm" to f.bpm,
+                                "beatConfidence" to f.beatConfidence,
+                                "barBeats" to f.barBeats,
+                                "camelot" to f.camelotNumber?.let { n -> "$n${if (f.camelotMinor == true) "A" else "B"}" },
+                                "keyConfidence" to f.keyConfidence,
+                                "integratedLufs" to f.integratedLufs,
+                                "loudnessMedianDb" to f.loudnessMedianDb,
+                                "vocalRatio" to f.vocalRatio,
+                                "headAttack" to f.headShape,
+                                "tailFadeMs" to f.tailFadeMs,
+                            )
+                        },
+                    )
                 }
+            }
         }
 
         // 清空分析结果（内存和磁盘），之后的歌重新分析
