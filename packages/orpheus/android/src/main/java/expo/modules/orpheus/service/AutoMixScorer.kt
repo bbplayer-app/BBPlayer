@@ -19,6 +19,7 @@ class AutoMixScorer private constructor(
     private val structure: AutoMixScorer? = null,
     private val critic: MixCritic? = null,
     private val actor: MixActor? = null,
+    private val prior: AutoMixScorer? = null,
 ) {
     private val usesProgramRanker get() = featureVersion == FeatureSchema.PROGRAM_VERSION
     private var exitThreshold: Double? = null
@@ -39,7 +40,7 @@ class AutoMixScorer private constructor(
         }.program
     }
 
-    private val featureCount = FeatureSchema.names(featureVersion).size
+    private val featureCount = if (prior != null) ProgramPool.names.size else FeatureSchema.names(featureVersion).size
     /** 模型代次（来自模型资产），过渡记录里用来区分是哪一版模型 */
     var generation: Int = 0
         private set
@@ -124,6 +125,7 @@ class AutoMixScorer private constructor(
         maxFadeMs: Long,
         biases: Map<String, Double> = emptyMap(),
     ): Pair<List<TransitionPlanner.Plan>, List<ScoredPlan>> {
+        if (prior != null) return ProgramPool.rank(this, prior, raw, tail, head, maxFadeMs, biases)
         if (structure != null) {
             // Preferences apply once to the timing choice. Compare only DSP variants of that timing.
             val structural = structure.select(raw, tail, head, maxFadeMs, biases)
@@ -255,11 +257,11 @@ class AutoMixScorer private constructor(
                 }
             }
             val version = root.exactInt("feature_version")
-            val usesProgramRanker = generation in 83..84
+            val usesProgramRanker = generation in 83..84 || generation == 134
             require(usesProgramRanker == (version == FeatureSchema.PROGRAM_VERSION))
             if (usesProgramRanker) require(root.exactInt("program_version") == 1)
             val count = root.exactInt("feature_count")
-            val names = FeatureSchema.names(version)
+            val names = if (generation == 134) ProgramPool.names else FeatureSchema.names(version)
             if (count != names.size) return null
             val hasAdjustment = generation == 61 || generation == 62 || generation in 70..72
             if (version >= FeatureSchema.VERSION || hasAdjustment) root.checkNames(names)
@@ -291,7 +293,13 @@ class AutoMixScorer private constructor(
                 }
                 trees += tree
             }
-            val scorer = AutoMixScorer(trees, version, adjustment)
+            val prior = if (generation == 134) {
+                val nested = root.getJSONObject("prior")
+                // The embedded Gen 13 weights use the generation 84 format (56 features).
+                require(nested.exactInt("generation") == 84)
+                requireNotNull(fromJson(nested.toString()))
+            } else null
+            val scorer = AutoMixScorer(trees, version, adjustment, prior = prior)
             scorer.generation = generation
             if (generation == 72 || usesProgramRanker) {
                 scorer.exitThreshold = finiteNumber(root.get("exit_threshold")).also { require(it > 0 && it <= 1) }
