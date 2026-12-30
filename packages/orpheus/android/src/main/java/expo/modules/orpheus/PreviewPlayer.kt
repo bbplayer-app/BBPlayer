@@ -1,8 +1,13 @@
 package expo.modules.orpheus
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -17,10 +22,38 @@ import expo.modules.orpheus.model.TrackRecord
 import expo.modules.orpheus.service.OrpheusMusicService
 import expo.modules.orpheus.util.DownloadUtil
 import expo.modules.orpheus.util.toMediaItem
+import java.lang.ref.WeakReference
 
 /** Main-thread only. A request owns its listener and boundary timer, even across same-source seeks. */
 @UnstableApi
 internal class PreviewPlayer(private val emit: (String, Map<String, Any>) -> Unit) {
+    companion object {
+        private var session: WeakReference<PreviewPlayer>? = null
+
+        fun onSleepTimerExpired() {
+            session?.get()?.pauseAndCancelResume()
+        }
+    }
+
+    private var receiverContext: Context? = null
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) pauseAndCancelResume()
+        }
+    }
+
+    // ExoPlayer stops listening when paused, but release can still resume the main track.
+    private fun beginSession(context: Context) {
+        if (receiverContext != null) return
+        val app = context.applicationContext
+        ContextCompat.registerReceiver(
+            app, noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        receiverContext = app
+        session = WeakReference(this)
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
     private var active: Request? = null
@@ -39,7 +72,6 @@ internal class PreviewPlayer(private val emit: (String, Map<String, Any>) -> Uni
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(data))
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
-            .setHandleAudioBecomingNoisy(true)
             .build()
     }
 
@@ -55,6 +87,7 @@ internal class PreviewPlayer(private val emit: (String, Map<String, Any>) -> Uni
                 request.state("paused")
                 return
             }
+            beginSession(context)
             val preview = player ?: createPlayer(context).also { player = it }
 
             val main = OrpheusMusicService.instance?.player
@@ -93,7 +126,7 @@ internal class PreviewPlayer(private val emit: (String, Map<String, Any>) -> Uni
         return request.position().toDouble()
     }
 
-    fun onMainPlayback() {
+    fun pauseAndCancelResume() {
         resumePlayer = null
         resumeItem = null
         pause()
@@ -101,6 +134,9 @@ internal class PreviewPlayer(private val emit: (String, Map<String, Any>) -> Uni
 
     fun release(id: String? = null) {
         if (id != null && active?.id != id) return
+        receiverContext?.unregisterReceiver(noisyReceiver)
+        receiverContext = null
+        if (session?.get() === this) session = null
         active?.detach()
         active = null
         player?.release()

@@ -91,12 +91,18 @@ const UpdateTrackLocalPlaylistsModal = memo(
 			refetch: refetchPlaylists,
 		} = usePlaylistLists()
 
+		const isVirtual = !!track.playbackRange?.segmentId
+		const localOnly = isVirtual || track.source === 'local'
+
 		const filteredPlaylists = useMemo(
 			() =>
 				allPlaylists?.filter(
-					(p) => p.type === 'local' && p.shareRole !== 'subscriber',
+					(p) =>
+						p.type === 'local' &&
+						p.shareRole !== 'subscriber' &&
+						(!localOnly || !p.shareId),
 				),
-			[allPlaylists],
+			[allPlaylists, localOnly],
 		)
 
 		const uniqueKey = generateUniqueTrackKey(track).unwrapOr(undefined)
@@ -113,7 +119,7 @@ const UpdateTrackLocalPlaylistsModal = memo(
 		const { mutate: updateTracks, isPending: isMutating } =
 			useUpdateTrackLocalPlaylists()
 
-		const [checkedPlaylistIds, setCheckedPlaylistIds] = useState<number[]>([])
+		const [edits, setEdits] = useState<Record<number, boolean>>({})
 
 		// 组合加载和错误状态
 		const isLoading = isPlaylistsPending || isContainingTrackPending
@@ -125,44 +131,42 @@ const UpdateTrackLocalPlaylistsModal = memo(
 			return new Set(playlistsContainingTrack.map((p) => p.id))
 		}, [playlistsContainingTrack])
 
-		const initialCheckedPlaylistIdList = useMemo(
-			() => Array.from(initialCheckedPlaylistIdSet),
+		const checkedPlaylistIds = useMemo(
+			() =>
+				(filteredPlaylists ?? [])
+					.filter(({ id }) => edits[id] ?? initialCheckedPlaylistIdSet.has(id))
+					.map(({ id }) => id),
+			[filteredPlaylists, edits, initialCheckedPlaylistIdSet],
+		)
+
+		const handleCheckboxPress = useCallback(
+			(id: number) => {
+				setEdits((current) => ({
+					...current,
+					[id]: !(current[id] ?? initialCheckedPlaylistIdSet.has(id)),
+				}))
+			},
 			[initialCheckedPlaylistIdSet],
 		)
-
-		const [prevInitialIds, setPrevInitialIds] = useState(
-			initialCheckedPlaylistIdList,
-		)
-
-		if (prevInitialIds !== initialCheckedPlaylistIdList) {
-			setPrevInitialIds(initialCheckedPlaylistIdList)
-			setCheckedPlaylistIds(initialCheckedPlaylistIdList)
-		}
-
-		const handleCheckboxPress = useCallback((playlistId: number) => {
-			setCheckedPlaylistIds((currentIds) => {
-				const isCurrentlyChecked = currentIds.includes(playlistId)
-
-				if (isCurrentlyChecked) {
-					return currentIds.filter((id) => id !== playlistId)
-				} else {
-					return [...currentIds, playlistId]
-				}
-			})
-		}, [])
 
 		const handleConfirm = useCallback(() => {
 			if (isMutating) return
 
-			const currentCheckedIds = new Set(checkedPlaylistIds)
+			const toAddPlaylistIds: number[] = []
+			const toRemovePlaylistIds: number[] = []
 
-			const toAddPlaylistIds = [...currentCheckedIds].filter(
-				(id) => !initialCheckedPlaylistIdSet.has(id),
-			)
+			for (const { id } of filteredPlaylists ?? []) {
+				const checked = edits[id]
 
-			const toRemovePlaylistIds = [...initialCheckedPlaylistIdSet].filter(
-				(id) => !currentCheckedIds.has(id),
-			)
+				if (
+					checked === undefined ||
+					checked === initialCheckedPlaylistIdSet.has(id)
+				)
+					continue
+
+				if (checked) toAddPlaylistIds.push(id)
+				else toRemovePlaylistIds.push(id)
+			}
 
 			if (toAddPlaylistIds.length === 0 && toRemovePlaylistIds.length === 0) {
 				close()
@@ -180,7 +184,8 @@ const UpdateTrackLocalPlaylistsModal = memo(
 			close()
 		}, [
 			isMutating,
-			checkedPlaylistIds,
+			edits,
+			filteredPlaylists,
 			initialCheckedPlaylistIdSet,
 			updateTracks,
 			track,
@@ -249,14 +254,17 @@ const UpdateTrackLocalPlaylistsModal = memo(
 							recycleItems
 							ListEmptyComponent={
 								<View style={styles.emptyListContainer}>
-									<Text>你还没有创建任何歌单</Text>
+									<Text>暂无可添加的歌单</Text>
 								</View>
 							}
 						/>
 					</Dialog.ScrollArea>
 					<Dialog.Content>
 						<Text variant='bodySmall'>
-							*{'\u2009'}与远程同步或订阅的共享歌单不会显示
+							{localOnly
+								? (isVirtual ? '虚拟曲目' : '本地文件') +
+									'仅可添加到未共享的本地歌单'
+								: '与远程同步或订阅的共享歌单不会显示'}
 						</Text>
 					</Dialog.Content>
 					<Dialog.Actions style={styles.actionsContainer}>

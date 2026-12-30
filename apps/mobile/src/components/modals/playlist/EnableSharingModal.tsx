@@ -10,7 +10,10 @@ import {
 	useEnableSharing,
 	useRotateEditorInviteCode,
 } from '@/hooks/mutations/db/playlist'
-import { useEditorInviteCode } from '@/hooks/queries/db/playlist'
+import {
+	useEditorInviteCode,
+	useVirtualTrackCount,
+} from '@/hooks/queries/db/playlist'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import toast from '@/utils/toast'
@@ -42,6 +45,16 @@ export default function EnableSharingModal({
 	const [inviteCode, setInviteCode] = useState<string | null>(null)
 	const hasToken = useAppStore((state) => !!state.bbplayerToken)
 
+	const {
+		data: virtualCount = 0,
+		isFetching,
+		isError,
+		refetch,
+	} = useVirtualTrackCount(playlistId, hasToken && !shareId)
+
+	const checking = hasToken && isFetching
+	const checkFailed = hasToken && isError
+
 	const { data: fetchedInviteCode, isFetching: inviteFetching } =
 		useEditorInviteCode(shareId)
 
@@ -66,6 +79,12 @@ export default function EnableSharingModal({
 				})
 			})
 			close('EnableSharing')
+
+			return
+		}
+
+		if (checkFailed) {
+			void refetch()
 
 			return
 		}
@@ -235,6 +254,15 @@ export default function EnableSharingModal({
 						)}
 						共享后，其他用户可通过链接订阅此歌单。
 					</Text>
+					{checkFailed && (
+						<Text variant='bodyMedium'>检查歌单曲目失败，请重试。</Text>
+					)}
+					{hasToken && !checking && !checkFailed && virtualCount > 0 && (
+						<Text variant='bodyMedium'>
+							将排除 {virtualCount}{' '}
+							首独立虚拟曲目。这些曲目会保留在你的本地歌单中，仅你可见。
+						</Text>
+					)}
 					<Text
 						variant='bodySmall'
 						style={styles.irreversible}
@@ -254,11 +282,15 @@ export default function EnableSharingModal({
 				<Button
 					testID='sharing-enable-confirm'
 					onPress={handleConfirm}
-					loading={isPending}
-					disabled={isPending}
+					loading={isPending || checking}
+					disabled={isPending || checking}
 					mode='text'
 				>
-					开启共享
+					{checkFailed
+						? '重试'
+						: hasToken && virtualCount > 0
+							? '排除并开启共享'
+							: '开启共享'}
 				</Button>
 			</Dialog.Actions>
 		</>

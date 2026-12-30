@@ -712,6 +712,7 @@ const PieceRow = memo(function PieceRow({
 				>
 					<Animated.View style={[styles.row, styles.item, highlight]}>
 						<UniversalCheckbox
+							accessibilityLabel={'包含第 ' + (i + 1) + ' 首 ' + item.title}
 							status={item.excluded ? 'unchecked' : 'checked'}
 							onPress={() => actions.current.toggle(i)}
 						/>
@@ -1102,7 +1103,8 @@ function EditorSession({
 	const rowActions: RowActions = {
 		undo,
 		toggle(i) {
-			if (!isFollowing(status.getState())) stop()
+			if (isFollowing(status.getState())) cancelPending()
+			else stop()
 			cuts.toggle(i)
 		},
 		listen(i) {
@@ -1523,6 +1525,7 @@ function EditorSession({
 					<View style={[styles.row, { justifyContent: 'space-between' }]}>
 						<Text variant='bodyLarge'>保存后循环播放（AB 循环）</Text>
 						<UniversalSwitch
+							accessibilityLabel='保存后循环播放（AB 循环）'
 							value={loop}
 							onValueChange={setLoop}
 						/>
@@ -1650,7 +1653,6 @@ function EditorSession({
 								onPress={() => {
 									stop()
 									openModal('BatchAddTracksToLocalPlaylist', {
-										localOnly: track.source === 'local',
 										onSelect: (id) => void save(id),
 									})
 								}}

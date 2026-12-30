@@ -6,6 +6,7 @@ import type { UniversalCheckboxProps } from './UniversalCheckbox'
 
 /** SwiftUI has no checkbox on iOS, so `@expo/ui` renders a switch too wide for list rows. */
 const UniversalCheckbox = memo(function UniversalCheckbox({
+	accessibilityLabel,
 	disabled,
 	onPress,
 	status,
@@ -13,6 +14,7 @@ const UniversalCheckbox = memo(function UniversalCheckbox({
 }: UniversalCheckboxProps) {
 	const checkbox = (
 		<Checkbox.Android
+			accessibilityLabel={accessibilityLabel}
 			disabled={disabled}
 			onPress={onPress}
 			status={status}

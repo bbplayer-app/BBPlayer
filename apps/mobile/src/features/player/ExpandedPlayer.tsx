@@ -402,8 +402,9 @@ const ExpandedPlayer = memo(function ExpandedPlayer({
 				if (cancelled || !next) return
 
 				const nextCover = resolveTrackCover(
-					next.sourceKey ?? next.id,
+					next.id,
 					next.artwork,
+					next.sourceKey,
 				)
 
 				void prefetchTrackPalette(nextCover)

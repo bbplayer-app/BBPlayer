@@ -9,6 +9,7 @@ import androidx.media3.exoplayer.ExoPlayer
 @androidx.annotation.OptIn(UnstableApi::class)
 class SleepTimeController(
     private val player: ExoPlayer,
+    private val onExpired: () -> Unit,
     private val onWaitForTrackEnd: () -> Unit,
 ) : Player.Listener {
     private val handler = Handler(player.applicationLooper)
@@ -17,6 +18,7 @@ class SleepTimeController(
     private var waiting = false
 
     private val stopRunnable = Runnable {
+        onExpired()
         if (finishTrack && player.playWhenReady && player.currentMediaItem != null &&
             player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE
         ) {

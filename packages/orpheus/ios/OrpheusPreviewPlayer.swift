@@ -33,6 +33,24 @@ final class OrpheusPreviewPlayer: OrpheusPreviewSession {
     private var seeking = false
     private var positioned = false
     private var active: Bool { state == "buffering" || state == "playing" }
+    private var routeObserver: NSObjectProtocol?
+
+    init() {
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard let self, self.request != nil,
+                  let reason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+            OrpheusPlayerManager.shared.previewOutputDisconnected(self)
+        }
+    }
+
+    deinit {
+        if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
+    }
 
     func play(_ track: Track, id: String, startMs: Double, endMs: Double, loop: Bool) {
         cancelPlayback()

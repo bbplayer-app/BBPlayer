@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Pressable, StyleSheet, View } from 'react-native'
+import { type ViewProps, Pressable, StyleSheet, View } from 'react-native'
 import AnimateableText from 'react-native-animateable-text'
 import {
 	GestureDetector,
@@ -487,6 +487,42 @@ export default function CutTimeline({
 		onPoint(i, next)
 	}
 
+	const accessibilityProps = useAnimatedProps(() => ({
+		accessibilityValue: { text: formatTimestamp(committed.get()) },
+	}))
+
+	function adjustable(
+		step: number,
+	): Pick<
+		ViewProps,
+		| 'accessible'
+		| 'accessibilityRole'
+		| 'accessibilityActions'
+		| 'onAccessibilityAction'
+	> {
+		return {
+			accessible: true,
+			accessibilityRole: 'adjustable',
+			accessibilityActions: [{ name: 'increment' }, { name: 'decrement' }],
+			onAccessibilityAction: ({ nativeEvent: { actionName } }) => {
+				if (actionName !== 'increment' && actionName !== 'decrement') return
+
+				const live = following?.get() ? previewMs.get() : -1
+				const point = live >= 0 ? live : positionStore.getState().point
+
+				const next =
+					Math.round(point) + (actionName === 'increment' ? step : -step)
+
+				onStart()
+				finish(
+					-1,
+					clamp(next, limits?.startMs ?? 0, limits?.endMs ?? duration),
+					null,
+				)
+			},
+		}
+	}
+
 	const pan = usePanGesture({
 		enabled: width > 0,
 		minDistance: 0,
@@ -898,11 +934,13 @@ export default function CutTimeline({
 				/>
 			</View>
 			<GestureDetector gesture={gesture}>
-				<View
+				<Animated.View
+					animatedProps={accessibilityProps}
 					testID={trimming ? 'segment-range' : 'cut-progress'}
-					accessible
+					{...adjustable(1000)}
 					onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
-					accessibilityLabel='拖动进度条定位，上滑降低速度'
+					accessibilityLabel='时间轴定位'
+					accessibilityHint='每次调整 1 秒'
 					style={{ height: TOUCH_HEIGHT }}
 				>
 					<View
@@ -1038,7 +1076,7 @@ export default function CutTimeline({
 							]}
 						/>
 					</View>
-				</View>
+				</Animated.View>
 			</GestureDetector>
 			<View style={[styles.row, { marginTop: -5, marginBottom: 7 }]}>
 				<Text variant='labelSmall'>
@@ -1098,9 +1136,12 @@ export default function CutTimeline({
 				</Text>
 			</View>
 			<GestureDetector gesture={ruler}>
-				<View
+				<Animated.View
+					animatedProps={accessibilityProps}
 					testID='cut-ruler'
-					accessibilityLabel='左右拖动微调，上滑降低速度'
+					{...adjustable(100)}
+					accessibilityLabel='时间轴微调'
+					accessibilityHint='每次调整 0.1 秒'
 					style={{
 						height: 44,
 						borderRadius: 12,
@@ -1141,7 +1182,7 @@ export default function CutTimeline({
 							borderRightColor: 'transparent',
 						}}
 					/>
-				</View>
+				</Animated.View>
 			</GestureDetector>
 			{removeFrom !== undefined ? (
 				<SkipHint

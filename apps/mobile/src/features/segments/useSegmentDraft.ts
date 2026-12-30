@@ -148,7 +148,7 @@ export function useSegmentDraft({
 			if (!hasAB && !hasCuts && !latest.current.ab && !latest.current.cuts)
 				return
 
-			toast.dismiss(notice.current)
+			if (notice.current !== undefined) toast.dismiss(notice.current)
 			notice.current = undefined
 			latest.current = draft
 			dirty.current = true
@@ -211,7 +211,7 @@ export function useSegmentDraft({
 			}
 
 			return () => {
-				toast.dismiss(notice.current)
+				if (notice.current !== undefined) toast.dismiss(notice.current)
 				notice.current = undefined
 				flush()
 			}

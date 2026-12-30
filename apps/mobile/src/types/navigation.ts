@@ -27,7 +27,6 @@ export interface ModalPropsMap {
 	BatchAddTracksToLocalPlaylist:
 		| {
 				onSelect: (id: number) => void
-				localOnly: boolean
 		  }
 		| {
 				payloads: { track: CreateTrackPayload; artist: CreateArtistPayload }[]

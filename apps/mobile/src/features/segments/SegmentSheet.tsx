@@ -32,6 +32,9 @@ export default function SegmentSheet({
 			name='segment-editor-sheet'
 			initialDetentIndex={0}
 			initialDetentAnimated
+			dismissible={!saving}
+			draggable={!saving}
+			onBackPress={() => true}
 			detents={['auto']}
 			cornerRadius={24}
 			backgroundColor={colors.elevation.level1}
@@ -74,6 +77,7 @@ export default function SegmentSheet({
 							<IconButton
 								icon='close'
 								accessibilityLabel='关闭'
+								disabled={saving}
 								onPress={dismiss}
 							/>
 						</>

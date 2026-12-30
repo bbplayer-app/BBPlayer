@@ -374,6 +374,14 @@ export class PlaylistFacade {
 						)
 					}
 
+					if (
+						pl.shareId &&
+						toAddPlaylistIds.includes(pid) &&
+						trackPayload.playbackRange?.segmentId
+					) {
+						throw createValidationError('虚拟曲目只能添加到未共享的本地歌单')
+					}
+
 					if (pl.shareId && trackPayload.source === 'local') {
 						throw createValidationError('本地文件无法添加到共享歌单')
 					}
@@ -516,6 +524,13 @@ export class PlaylistFacade {
 						'PlaylistPermissionDenied',
 						'无权限修改此共享歌单',
 					)
+				}
+
+				if (
+					shareId &&
+					payloads.some(({ track }) => track.playbackRange?.segmentId)
+				) {
+					throw createValidationError('虚拟曲目只能添加到未共享的本地歌单')
 				}
 
 				if (shareId && payloads.some(({ track }) => track.source === 'local')) {

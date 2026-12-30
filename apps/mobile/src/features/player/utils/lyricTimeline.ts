@@ -104,19 +104,29 @@ export function inheritSegmentLyrics(
 	const translations: string[] = []
 	const romaji: string[] = []
 
-	for (const line of lines) {
-		const tag = `[${timeTag(line.startTime)}]`
+	// SPL treats duplicate timestamps as translations. Overlapping cues may
+	// all start at zero after clipping, so give each its own millisecond.
+	let previousStart = -1
+
+	for (const [index, line] of lines.entries()) {
+		const start = Math.max(line.startTime, previousStart + 1)
+		previousStart = start
+		const tag = `[${timeTag(start)}]`
 
 		const content = line.isDynamic
 			? line.spans
 					.map(
 						(span) =>
-							`<${timeTag(span.startTime)}>${span.text}<${timeTag(span.endTime)}>`,
+							`<${timeTag(Math.max(start, span.startTime))}>${span.text}<${timeTag(Math.max(start, span.endTime))}>`,
 					)
 					.join('')
 			: line.content
 
-		main.push(tag + content)
+		// SPL infers static ends from the next cue, or adds 10 s at EOF.
+		const needsEnd =
+			!line.isDynamic && line.endTime !== lines[index + 1]?.startTime
+
+		main.push(tag + content + (needsEnd ? `<${timeTag(line.endTime)}>` : ''))
 
 		if (line.translation) translations.push(tag + line.translation)
 

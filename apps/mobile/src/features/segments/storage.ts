@@ -7,11 +7,9 @@ import { trackKeys } from '@/hooks/queries/db/track'
 import { usePlayerStore } from '@/hooks/stores/usePlayerStore'
 import { queryClient } from '@/lib/config/queryClient'
 import db from '@/lib/db/db'
-import { playlistSyncQueue } from '@/lib/db/schema'
 import { artistService } from '@/lib/services/artistService'
 import { playlistService } from '@/lib/services/playlistService'
 import { trackService } from '@/lib/services/trackService'
-import { playlistSyncWorker } from '@/lib/workers/PlaylistSyncWorker'
 import type { PlaybackRange, Track } from '@/types/core/media'
 import { returnOrThrowAsync } from '@/utils/neverthrow-utils'
 import { addToQueue, applyPlaybackRangeToCurrentTrack } from '@/utils/player'
@@ -136,23 +134,16 @@ export async function createSegments(
 		}
 	})
 
-	const target = await db.transaction(async (tx) => {
+	const title = await db.transaction(async (tx) => {
 		const playlist = await tx.query.playlists.findFirst({
 			where: { id: playlistId, type: 'local' },
-			columns: { title: true, shareId: true, shareRole: true },
+			columns: { title: true, shareId: true },
 		})
 
-		if (
-			!playlist ||
-			(playlist.shareId &&
-				playlist.shareRole !== 'owner' &&
-				playlist.shareRole !== 'editor')
-		) {
-			throw new Error('请选择可编辑的本地歌单')
+		if (!playlist || playlist.shareId) {
+			throw new Error('虚拟曲目只能保存到未共享的本地歌单')
 		}
 
-		if (playlist.shareId && track.source === 'local')
-			throw new Error('本地文件无法添加到共享歌单')
 		const originalArtist = track.artist
 
 		const artistIds = await artistService
@@ -183,21 +174,10 @@ export async function createSegments(
 				.addManyTracksToLocalPlaylist(playlistId, trackIds),
 		)
 
-		if (playlist.shareId) {
-			await tx.insert(playlistSyncQueue).values({
-				playlistId,
-				operation: 'add_tracks',
-				payload: JSON.stringify({ trackIds }),
-				operationAt: new Date(),
-			})
-		}
-
-		return playlist
+		return playlist.title
 	})
 
 	invalidateTracks()
 
-	if (target.shareId) playlistSyncWorker.triggerSync()
-
-	return target.title
+	return title
 }

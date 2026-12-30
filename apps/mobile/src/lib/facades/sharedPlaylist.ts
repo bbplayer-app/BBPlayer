@@ -32,6 +32,7 @@ import {
 	playlistService as playlistServiceInstance,
 	type PlaylistService,
 } from '@/lib/services/playlistService'
+import { isVirtualKey, toSharedTrack } from '@/lib/services/sharedTrack'
 import {
 	trackService as trackServiceInstance,
 	type TrackService,
@@ -61,7 +62,7 @@ export interface SharedPlaylistPreview {
 
 export function sharedTrackMetadata(track: TrackInput) {
 	// 单 P 也可能携带 cid，按原曲键还原分 P 标记。
-	const sourceKey = track.playback_range?.sourceKey ?? track.unique_key
+	const sourceKey = track.unique_key
 
 	return {
 		bvid: track.bilibili_bvid,
@@ -120,7 +121,7 @@ export class SharedPlaylistFacade {
 						duration: schema.tracks.duration,
 						playbackRange: schema.tracks.playbackRange,
 						artistName: schema.artists.name,
-						artistRemoteId: schema.artists.remoteId,
+						artistId: schema.artists.remoteId,
 						bvid: schema.bilibiliMetadata.bvid,
 						cid: schema.bilibiliMetadata.cid,
 					})
@@ -149,22 +150,11 @@ export class SharedPlaylistFacade {
 				})
 
 				// 3. 构造初始曲目上传格式
-				const initialTracks = trackLinks
-					.filter((t) => t.bvid)
-					.map((t) => ({
-						track: {
-							unique_key: t.uniqueKey,
-							title: t.title,
-							cover_url: t.coverUrl ?? undefined,
-							duration: t.duration ?? undefined,
-							playback_range: t.playbackRange ?? undefined,
-							artist_name: t.artistName ?? undefined,
-							artist_id: t.artistRemoteId ?? undefined,
-							bilibili_bvid: t.bvid!,
-							bilibili_cid: t.cid ? String(t.cid) : undefined,
-						},
-						sort_key: t.sortKey,
-					}))
+				const initialTracks = trackLinks.flatMap((row) => {
+					const track = toSharedTrack(row)
+
+					return track ? [{ track, sort_key: row.sortKey }] : []
+				})
 
 				// 4. POST /api/playlists
 				const resp = await this.api.playlists.$post({
@@ -411,7 +401,9 @@ export class SharedPlaylistFacade {
 								avatarUrl: data.owner.avatar_url ?? null,
 							}
 						: null,
-					tracks: data.tracks,
+					tracks: data.tracks.filter(
+						(track) => !isVirtualKey(track.unique_key),
+					),
 					previewLimit: data.preview_limit,
 				}
 			})(),
@@ -905,12 +897,12 @@ export class SharedPlaylistFacade {
 
 		const upsertChanges = data.tracks.filter(
 			(t): t is Extract<(typeof data.tracks)[number], { op: 'upsert' }> =>
-				t.op === 'upsert',
+				t.op === 'upsert' && !isVirtualKey(t.track.unique_key),
 		)
 
 		const deleteChanges = data.tracks.filter(
 			(t): t is Extract<(typeof data.tracks)[number], { op: 'delete' }> =>
-				t.op === 'delete',
+				t.op === 'delete' && !isVirtualKey(t.track_unique_key),
 		)
 
 		// ---- 应用 upsert 变更 ----
@@ -940,25 +932,12 @@ export class SharedPlaylistFacade {
 			}
 
 			// 批量找或创建 track
-			const localArtists = await artSvc.localArtistIds(
-				upsertChanges.flatMap(({ track }) =>
-					track.playback_range?.segmentId &&
-					track.artist_name &&
-					!track.artist_id
-						? [track.artist_name]
-						: [],
-				),
-			)
-
 			const trackPayloads = upsertChanges.map(({ track }) => ({
 				title: track.title,
 				coverUrl: track.cover_url,
-				duration: track.duration ?? 0,
-				playbackRange: track.playback_range,
+				duration: track.playback_range?.sourceDuration ?? track.duration ?? 0,
 				source: 'bilibili' as const,
-				artistId: track.artist_id
-					? artistMap.get(track.artist_id)
-					: localArtists.get(track.artist_name ?? ''),
+				artistId: track.artist_id ? artistMap.get(track.artist_id) : undefined,
 				bilibiliMetadata: sharedTrackMetadata(track),
 			}))
 
@@ -973,29 +952,6 @@ export class SharedPlaylistFacade {
 
 			// 用服务端 sort_key 直接 upsert playlist_tracks（conn 已是 tx 作用域）
 			const trackIdMap = trackIdsResult.value
-
-			// findOrCreateManyTracks 遇到已有曲目会跳过写入。只同步明确携带的区间，
-			// 避免旧客户端的歌单覆盖本地 AB 设置。
-			const ranges = upsertChanges
-				.filter(({ track }) => track.playback_range)
-				.map(({ track }) => ({
-					id: trackIdMap.get(track.unique_key),
-					duration: track.duration,
-					range: track.playback_range,
-				}))
-
-			if (ranges.length > 0) {
-				await conn.run(sql`
-					UPDATE ${schema.tracks}
-					SET playback_range = json_extract(incoming.value, '$.range'),
-						duration = json_extract(incoming.value, '$.duration'),
-						updated_at = ${Date.now()}
-					FROM json_each(${JSON.stringify(ranges)}) AS incoming
-					WHERE tracks.id = json_extract(incoming.value, '$.id')
-						AND (tracks.playback_range IS NOT json_extract(incoming.value, '$.range')
-							OR tracks.duration IS NOT json_extract(incoming.value, '$.duration'))
-				`)
-			}
 
 			const rows = upsertChanges
 				.map((c) => {

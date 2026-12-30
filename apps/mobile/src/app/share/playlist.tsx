@@ -71,7 +71,6 @@ const mapPreviewTrackToBilibiliTrack = (
 		createdAt: now,
 		updatedAt: now,
 		duration: track.duration ?? 0,
-		playbackRange: track.playback_range,
 		bilibiliMetadata,
 	}
 }

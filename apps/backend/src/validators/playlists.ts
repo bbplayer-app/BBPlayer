@@ -1,5 +1,9 @@
 import { type as arkType } from 'arktype'
 
+const sharedKey = arkType('string').narrow(
+	(key) => !key.startsWith('segment::'),
+)
+
 const playbackRangeSchema = arkType({
 	startMs: 'number >= 0',
 	endMs: 'number > 0',
@@ -9,7 +13,7 @@ const playbackRangeSchema = arkType({
 })
 
 export const trackInputSchema = arkType({
-	unique_key: 'string',
+	unique_key: sharedKey,
 	title: 'string',
 	'artist_name?': 'string',
 	'artist_id?': 'string',
@@ -21,7 +25,9 @@ export const trackInputSchema = arkType({
 }).narrow((track) => {
 	const range = track.playback_range
 
-	if (!range) return !track.unique_key.startsWith('segment::')
+	if (!range) return true
+
+	if (range.segmentId) return false
 
 	const source = `bilibili::${track.bilibili_bvid}`
 
@@ -30,11 +36,9 @@ export const trackInputSchema = arkType({
 		(!!track.bilibili_cid &&
 			range.sourceKey === `${source}::${track.bilibili_cid}`)
 
-	const key = range.segmentId ? `segment::${range.segmentId}` : range.sourceKey
-
 	return (
 		sourceMatches &&
-		track.unique_key === key &&
+		track.unique_key === range.sourceKey &&
 		Number.isSafeInteger(range.startMs) &&
 		Number.isSafeInteger(range.endMs) &&
 		range.startMs < range.endMs &&
@@ -56,13 +60,13 @@ const upsertChangeSchema = arkType({
 
 const removeChangeSchema = arkType({
 	op: "'remove'",
-	track_unique_key: 'string',
+	track_unique_key: sharedKey,
 	operation_at: 'number',
 })
 
 const reorderChangeSchema = arkType({
 	op: "'reorder'",
-	track_unique_key: 'string',
+	track_unique_key: sharedKey,
 	sort_key: 'string',
 	operation_at: 'number',
 })

@@ -558,6 +558,13 @@ class OrpheusPlayerManager: NSObject {
         preview = session
     }
 
+    func previewOutputDisconnected(_ session: OrpheusPreviewSession) {
+        guard preview === session else { return }
+        resumeAfterPreview = false
+        stayPausedAfterInterruption = true
+        session.pauseForInterruption()
+    }
+
     func endPreview(_ session: OrpheusPreviewSession) {
         guard preview === session else { return }
         preview = nil
@@ -1551,6 +1558,7 @@ class OrpheusPlayerManager: NSObject {
     private func stopForSleepTimer() {
         stayPausedAfterInterruption = true
         pause()
+        preview?.pauseForInterruption()
         cancelSleepTimer()
     }
 
