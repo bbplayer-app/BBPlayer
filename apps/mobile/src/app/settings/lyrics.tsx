@@ -13,7 +13,7 @@ import SettingsSectionTitle from '@/components/common/SettingsSectionTitle'
 import UniversalSwitch from '@/components/common/UniversalSwitch'
 import { useSettingsSplit } from '@/components/layout/SettingsNavigation'
 import { alert } from '@/components/modals/AlertModal'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { useAppStore } from '@/hooks/stores/useAppStore'
 import { useMenuActions } from '@/hooks/ui/useMenuActions'
 import lyricService from '@/lib/services/lyricService'
@@ -37,7 +37,7 @@ export default function LyricsSettingsPage() {
 	const split = useSettingsSplit()
 	const colors = useTheme().colors
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const lyriconConnectionToast = useRef<string | number | null>(null)
 
 	const finishLyriconConnectionToast = useCallback((connected = false) => {
@@ -97,6 +97,10 @@ export default function LyricsSettingsPage() {
 
 	const autoHideLyricsControls = useAppStore(
 		(state) => state.settings.autoHideLyricsControls,
+	)
+
+	const keepLyricsScreenAwake = useAppStore(
+		(state) => state.settings.keepLyricsScreenAwake,
 	)
 
 	const setSettings = useAppStore((state) => state.setSettings)
@@ -316,6 +320,20 @@ export default function LyricsSettingsPage() {
 							setSettings({
 								autoHideLyricsControls: !autoHideLyricsControls,
 							})
+						}
+					/>
+				</View>
+				<View style={styles.settingRow}>
+					<View style={{ flex: 1, marginRight: 16 }}>
+						<Text>歌词页保持常亮</Text>
+						<Text style={{ fontSize: 12, opacity: 0.55, marginTop: 4 }}>
+							播放音乐时，查看歌词会保持屏幕常亮
+						</Text>
+					</View>
+					<UniversalSwitch
+						value={keepLyricsScreenAwake}
+						onValueChange={() =>
+							setSettings({ keepLyricsScreenAwake: !keepLyricsScreenAwake })
 						}
 					/>
 				</View>

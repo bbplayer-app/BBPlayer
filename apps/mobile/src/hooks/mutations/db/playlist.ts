@@ -1,13 +1,18 @@
 import { useRouter } from 'expo-router'
 
 import { playlistKeys } from '@/hooks/queries/db/playlist'
+import useAppStore from '@/hooks/stores/useAppStore'
 import { useTracedMutation } from '@/hooks/utils/useTracedQuery'
 import { ensureBBPlayerToken } from '@/lib/api/bbplayer/client'
 import { queryClient } from '@/lib/config/queryClient'
 import { CustomError } from '@/lib/errors'
 import { playlistFacade } from '@/lib/facades/playlist'
 import { sharedPlaylistFacade } from '@/lib/facades/sharedPlaylist'
-import type { PlaylistSyncProgress } from '@/lib/facades/syncBilibiliPlaylist'
+import type {
+	BatchSyncProgress,
+	BatchSyncTarget,
+	PlaylistSyncProgress,
+} from '@/lib/facades/syncBilibiliPlaylist'
 import { syncFacade } from '@/lib/facades/syncBilibiliPlaylist'
 import { playlistService } from '@/lib/services/playlistService'
 import type { Playlist } from '@/types/core/media'
@@ -85,6 +90,45 @@ export const usePlaylistSync = () => {
 				error,
 				SCOPE,
 			)
+		},
+	})
+}
+
+/**
+ * 依次同步多个来自 B 站的歌单。
+ * 单个歌单失败不会让 mutation 失败，结果在返回值里，由调用方展示。
+ */
+export const useSyncAllFromBilibili = () => {
+	return useTracedMutation({
+		span: { name: 'playlist.sync_all' },
+		mutationKey: ['db', 'playlist', 'syncAll'],
+		mutationFn: (
+			{
+				targets,
+				signal,
+				onProgress,
+			}: {
+				targets: readonly BatchSyncTarget[]
+				signal: AbortSignal
+				onProgress?: (progress: BatchSyncProgress) => void
+			},
+			{ span },
+		) => {
+			const { expandMultiPageOnSync } = useAppStore.getState().settings
+
+			return syncFacade.syncMany(targets, {
+				// 还没选过就按不展开处理，和这些收藏夹现在的样子一致；是否展开留给单独同步时再问
+				expandMultiPage: expandMultiPageOnSync ?? false,
+				signal,
+				onProgress,
+				parent: span,
+			})
+		},
+		onError: (error) => {
+			toastAndLogError('同步全部歌单失败', error, SCOPE)
+		},
+		onSettled: () => {
+			void queryClient.invalidateQueries({ queryKey: playlistKeys.all })
 		},
 	})
 }
@@ -421,6 +465,52 @@ export const useMergePlaylists = () => {
 			])
 		},
 		onError: (error) => toastAndLogError('创建动态合并歌单失败', error, SCOPE),
+	})
+}
+
+export const useAddDynamicPlaylistSources = () => {
+	return useTracedMutation({
+		span: { name: 'playlist.dynamic_sources_add' },
+		mutationKey: ['db', 'playlist', 'addDynamicPlaylistSources'],
+		mutationFn: async ({
+			playlistId,
+			sourcePlaylistIds,
+		}: {
+			playlistId: number
+			sourcePlaylistIds: number[]
+		}) => {
+			const result = await playlistFacade.addDynamicPlaylistSources(
+				playlistId,
+				sourcePlaylistIds,
+			)
+
+			if (result.isErr()) throw result.error
+
+			return result.value
+		},
+		onSuccess: async (addedCount, { playlistId }) => {
+			toast.success(
+				addedCount > 0
+					? `已添加 ${addedCount} 个源歌单`
+					: '所选歌单已在合并列表中',
+			)
+			await Promise.all([
+				queryClient.invalidateQueries({
+					queryKey: playlistKeys.playlistLists(),
+				}),
+				queryClient.invalidateQueries({
+					queryKey: playlistKeys.playlistContents(playlistId),
+				}),
+				queryClient.invalidateQueries({
+					queryKey: playlistKeys.playlistMetadata(playlistId),
+				}),
+				queryClient.invalidateQueries({
+					queryKey: playlistKeys.dynamicPlaylistSourceIds(playlistId),
+				}),
+			])
+		},
+		onError: (error) =>
+			toastAndLogError('添加动态合并歌单来源失败', error, SCOPE),
 	})
 }
 

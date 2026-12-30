@@ -10,7 +10,6 @@ import { useMMKVBoolean } from 'react-native-mmkv'
 import { Button, IconButton, Surface, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
-import { usePlayerQueue } from '@/hooks/queries/orpheus'
 import {
 	AUTOMIX_FEEDBACK_ENABLED_KEY,
 	saveTransitionFeedback,
@@ -26,6 +25,10 @@ const RATINGS: { value: TransitionRating; label: string }[] = [
 	{ value: 'ok', label: '一般' },
 	{ value: 'bad', label: '不好' },
 ]
+
+function fallbackTrack(id?: string | null): TransitionHistoryTrack | null {
+	return id ? { id } : null
+}
 
 /**
  * 过渡完成后问一句“上一次过渡怎么样”，只记录选择，不影响播放。
@@ -71,8 +74,6 @@ export default function TransitionFeedbackPrompt() {
 		}
 	}, [enabled, clearTimer])
 
-	const { data: queue = [] } = usePlayerQueue(info != null)
-
 	useEffect(() => {
 		if (!info) return
 
@@ -93,16 +94,6 @@ export default function TransitionFeedbackPrompt() {
 		}
 	}, [info])
 
-	const trackOf = useCallback(
-		(id?: string | null): TransitionHistoryTrack | null => {
-			if (!id) return null
-			const track = queue.find((item) => item.id === id)
-
-			return { id, title: track?.title, artist: track?.artist }
-		},
-		[queue],
-	)
-
 	const close = useCallback(() => {
 		clearTimer()
 		setInfo(null)
@@ -112,8 +103,7 @@ export default function TransitionFeedbackPrompt() {
 		(rating: TransitionRating) => {
 			if (!info) return
 
-			const from = record?.from ?? trackOf(info.fromId)
-			const to = record?.to ?? trackOf(info.toId)
+			const captured = info
 
 			close()
 
@@ -135,25 +125,20 @@ export default function TransitionFeedbackPrompt() {
 					schema: 1,
 					at: Date.now(),
 					rating,
-					from,
-					to,
+					from: record?.from ?? latest?.from ?? fallbackTrack(captured.fromId),
+					to: record?.to ?? latest?.to ?? fallbackTrack(captured.toId),
 					record: latest,
 				})
 			})()
 		},
-		[info, record, trackOf, close],
+		[info, record, close],
 	)
 
 	if (!info) return null
 
-	const fromTitle =
-		record?.from?.title ??
-		trackOf(info.fromId)?.title ??
-		info.fromId ??
-		'上一首'
+	const fromTitle = record?.from?.title ?? info.fromId ?? '上一首'
 
-	const toTitle =
-		record?.to?.title ?? trackOf(info.toId)?.title ?? info.toId ?? '下一首'
+	const toTitle = record?.to?.title ?? info.toId ?? '下一首'
 
 	return (
 		<View

@@ -181,7 +181,28 @@ export type TransitionPhase =
 
 export type TransitionChoice = 'skip' | 'plain' | 'auto'
 
+export interface TransitionLane {
+	side: 'out' | 'in'
+	target:
+		| 'gain'
+		| 'low'
+		| 'mid'
+		| 'high'
+		| 'high_pass_hz'
+		| 'low_pass_hz'
+		| 'delay_send'
+		| 'reverb_send'
+	/** 从切点开始的输出时钟，滤波器用 Hz，其余为线性系数 */
+	points: { ms: number; value: number }[]
+}
+
 export interface TransitionPlan {
+	/** 组合编排。旧记录和规则回退缺省，空轨道表示只使用基础淡化与分频。 */
+	program?: {
+		delayMs: number | null
+		tailMs: number
+		lanes: TransitionLane[]
+	} | null
 	mode: TransitionMode
 	/** analyzed：按分析结果安排；fallback：分析没完成，按默认时长 */
 	source: string
@@ -406,6 +427,8 @@ export interface TransitionHistoryRecord {
 
 /** 过渡历史的总量和结果分布 */
 export interface TransitionHistoryCounts {
+	/** 当前服务加载的模型，null 表示加载失败，旧客户端缺省 */
+	modelGeneration?: number | null
 	total: number
 	outcomes: Record<string, number>
 }

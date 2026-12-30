@@ -138,6 +138,7 @@ export const useAppStore = create<AppState>()(
 					enableVerbatimLyrics: true,
 					enableAppleStyleLyrics: true,
 					autoHideLyricsControls: true,
+					keepLyricsScreenAwake: false,
 					enableDataCollection: true,
 					downloadMaxParallelTasks: 1,
 					enableMinimalistMode: false,

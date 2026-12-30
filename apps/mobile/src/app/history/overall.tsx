@@ -1,14 +1,19 @@
 import { LegendList } from '@legendapp/list/react-native'
 import { useRouter } from 'expo-router'
-import { NumberFlow } from 'number-flow-react-native'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { StyleSheet, View, useWindowDimensions } from 'react-native'
 import { Appbar, Surface, Text, useTheme } from 'react-native-paper'
+import Animated, {
+	Easing,
+	useAnimatedStyle,
+	useSharedValue,
+	withTiming,
+} from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { HistoryListItem } from '@/features/history/HistoryListItem'
 import { TrackListItemSkeletonGroup } from '@/features/playlist/skeletons/PlaylistSkeleton'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import {
 	usePlayCountHistoryPaginated,
 	useTotalPlaybackDuration,
@@ -21,49 +26,91 @@ interface HistoryItemData {
 	playCount: number
 }
 
-function PlaybackDurationFlow({ seconds }: { seconds: number }) {
-	const { colors, fonts } = useTheme()
-	const [displaySeconds, setDisplaySeconds] = useState(0)
+const DIGIT_STRIP = '0\n1\n2\n3\n4\n5\n6\n7\n8\n9'
 
-	const durationTextStyle = {
-		...fonts.headlineMedium,
-		color: colors.primary,
-	}
+function DurationDigit({
+	digit,
+	lineHeight,
+}: {
+	digit: number
+	lineHeight: number
+}) {
+	const { colors, fonts } = useTheme()
+	const position = useSharedValue(0)
 
 	useEffect(() => {
-		// 先显示零值，再启动首次数字滚动。
-		const timer = setTimeout(() => setDisplaySeconds(seconds), 100)
+		position.value = withTiming(digit, {
+			duration: 850,
+			easing: Easing.inOut(Easing.cubic),
+		})
+	}, [digit, position])
 
-		return () => clearTimeout(timer)
-	}, [seconds])
+	const style = useAnimatedStyle(() => ({
+		transform: [{ translateY: -position.value * lineHeight }],
+	}))
 
-	const hours = Math.floor(displaySeconds / 3600)
-	const minutes = Math.floor((displaySeconds % 3600) / 60)
-	const remainingSeconds = displaySeconds % 60
+	return (
+		<Animated.Text
+			allowFontScaling={false}
+			style={[
+				fonts.headlineMedium,
+				styles.digit,
+				{ color: colors.primary, lineHeight, height: lineHeight * 10 },
+				style,
+			]}
+		>
+			{DIGIT_STRIP}
+		</Animated.Text>
+	)
+}
+
+function PlaybackDurationFlow({
+	seconds,
+	ready,
+}: {
+	seconds: number
+	ready: boolean
+}) {
+	const { colors, fonts } = useTheme()
+	const { scale } = useWindowDimensions()
+	const [laidOut, setLaidOut] = useState(false)
+	// 每行对齐物理像素，避免多行文字的取整误差累积到末位。
+	const lineHeight = Math.ceil(fonts.headlineMedium.lineHeight * scale) / scale
+	const hours = Math.floor(seconds / 3600)
+	const minutes = Math.floor((seconds % 3600) / 60)
+	const remainingSeconds = seconds % 60
+
+	const time = [hours, minutes, remainingSeconds]
+		.map((value) => String(value).padStart(2, '0'))
+		.join(':')
 
 	return (
 		<View
-			style={styles.totalDurationFlow}
+			style={[styles.totalDurationFlow, { height: lineHeight }]}
+			onLayout={() => setLaidOut(true)}
 			accessible
 			accessibilityLabel={`${hours}小时${minutes}分${remainingSeconds}秒`}
 		>
-			<NumberFlow
-				value={hours}
-				suffix=':'
-				format={{ useGrouping: false, minimumIntegerDigits: 2 }}
-				style={durationTextStyle}
-			/>
-			<NumberFlow
-				value={minutes}
-				suffix=':'
-				format={{ useGrouping: false, minimumIntegerDigits: 2 }}
-				style={durationTextStyle}
-			/>
-			<NumberFlow
-				value={remainingSeconds}
-				format={{ useGrouping: false, minimumIntegerDigits: 2 }}
-				style={durationTextStyle}
-			/>
+			{Array.from(time, (char, index) => {
+				const place = time.length - index
+
+				return char === ':' ? (
+					<Text
+						key={place}
+						variant='headlineMedium'
+						allowFontScaling={false}
+						style={{ color: colors.primary, lineHeight }}
+					>
+						:
+					</Text>
+				) : (
+					<DurationDigit
+						key={place}
+						digit={ready && laidOut ? Number(char) : 0}
+						lineHeight={lineHeight}
+					/>
+				)
+			})}
 		</View>
 	)
 }
@@ -86,7 +133,7 @@ export default function OverallHistoryPage() {
 	const { colors } = useTheme()
 	const router = useRouter()
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 
 	const {
 		data: historyData,
@@ -190,42 +237,20 @@ export default function OverallHistoryPage() {
 					style={styles.totalDurationSurface}
 					elevation={2}
 				>
-					{showSkeleton ? (
-						<>
-							<View
-								style={[
-									styles.summaryTitleSkeleton,
-									{ backgroundColor: colors.surfaceVariant },
-								]}
-							/>
-							<View
-								style={[
-									styles.summaryDurationSkeleton,
-									{ backgroundColor: colors.surfaceVariant },
-								]}
-							/>
-							<View
-								style={[
-									styles.summarySubtitleSkeleton,
-									{ backgroundColor: colors.surfaceVariant },
-								]}
-							/>
-						</>
-					) : (
-						<>
-							<Text variant='titleMedium'>总计听歌时长</Text>
-							<PlaybackDurationFlow seconds={totalDuration} />
-							<Text
-								variant='bodySmall'
-								style={[
-									styles.totalDurationSubText,
-									{ color: colors.onSurfaceVariant },
-								]}
-							>
-								（仅统计完整播放的歌曲）
-							</Text>
-						</>
-					)}
+					<Text variant='titleMedium'>总计听歌时长</Text>
+					<PlaybackDurationFlow
+						seconds={totalDuration}
+						ready={isListReady}
+					/>
+					<Text
+						variant='bodySmall'
+						style={[
+							styles.totalDurationSubText,
+							{ color: colors.onSurfaceVariant },
+						]}
+					>
+						（仅统计完整播放的歌曲）
+					</Text>
 				</Surface>
 			)}
 
@@ -243,23 +268,6 @@ const styles = StyleSheet.create({
 		justifyContent: 'center',
 		alignItems: 'center',
 	},
-	summaryTitleSkeleton: {
-		width: 112,
-		height: 24,
-		borderRadius: 4,
-	},
-	summaryDurationSkeleton: {
-		width: 180,
-		height: 36,
-		marginTop: 8,
-		borderRadius: 4,
-	},
-	summarySubtitleSkeleton: {
-		width: 196,
-		height: 16,
-		marginTop: 4,
-		borderRadius: 4,
-	},
 	footerText: {
 		textAlign: 'center',
 		paddingTop: 10,
@@ -276,7 +284,13 @@ const styles = StyleSheet.create({
 		marginTop: 8,
 		flexDirection: 'row',
 		justifyContent: 'center',
-		alignItems: 'center',
+		alignItems: 'flex-start',
+		overflow: 'hidden',
+	},
+	digit: {
+		includeFontPadding: false,
+		fontVariant: ['tabular-nums'],
+		flexShrink: 0,
 	},
 	totalDurationSubText: {
 		marginTop: 4,

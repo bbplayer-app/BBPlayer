@@ -1,14 +1,15 @@
 import { TvFocusScope } from '@bbplayer/native'
 import { DownloadState } from '@bbplayer/orpheus'
 import { Icon as ExpoIcon, Host } from '@expo/ui'
-import type {
-	LegendListProps,
-	LegendListRef,
-} from '@legendapp/list/react-native'
-import { LegendList } from '@legendapp/list/react-native'
+import type { LegendListRef } from '@legendapp/list/react-native'
+import {
+	AnimatedLegendList,
+	type AnimatedLegendListProps,
+} from '@legendapp/list/reanimated'
+import { useValue } from '@legendapp/state/react'
 import { TrueSheet } from '@lodev09/react-native-true-sheet'
 import type { RefObject } from 'react'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useMemo, useRef, useState } from 'react'
 import type { ScrollViewInstance } from 'react-native'
 import { ScrollView, StyleSheet, View } from 'react-native'
 import SquircleView from 'react-native-fast-squircle'
@@ -19,20 +20,18 @@ import {
 	TouchableRipple,
 	useTheme,
 } from 'react-native-paper'
-import type { MD3Theme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import ActivityIndicator from '@/components/common/ActivityIndicator'
 import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import { usePlaylistDownloadStatus } from '@/features/playlist/local/hooks/usePlaylistData'
+import type { PlaylistStore } from '@/features/playlist/local/stores/playlistStore'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import usePreventRemove from '@/hooks/router/usePreventRemove'
 import { useDeferredSheetAction } from '@/hooks/ui/useDeferredSheetAction'
 import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
 import type { Playlist, Track } from '@/types/core/media'
-import type {
-	ListRenderItemInfoWithExtraData,
-	SelectionState,
-} from '@/types/legendlist'
+import type { ListRenderItemInfoWithExtraData } from '@/types/legendlist'
 import * as Haptics from '@/utils/haptics'
 import { resolveTrackCover } from '@/utils/imageUrl'
 
@@ -40,7 +39,7 @@ import type { TrackMenuItem } from './LocalPlaylistItem'
 import { TrackListItem } from './LocalPlaylistItem'
 
 interface LocalTrackListProps extends Omit<
-	LegendListProps<Track>,
+	AnimatedLegendListProps<Track>,
 	'data' | 'renderItem' | 'extraData'
 > {
 	/** 要显示的本地曲目数组 */
@@ -48,14 +47,14 @@ interface LocalTrackListProps extends Omit<
 	/** 所属的播放列表信息 */
 	playlist: Playlist
 	/** 点击曲目时的处理函数 */
-	handleTrackPress: (track: Track) => void
+	handleTrackPress: (track: Track, playableOfflineKeys?: Set<string>) => void
 	/** 生成曲目菜单项的函数 */
 	trackMenuItems: (
 		track: Track,
 		downloadState?: DownloadState,
 	) => TrackMenuItem[]
 	/** 多选状态管理 */
-	selection: SelectionState
+	store: PlaylistStore
 	/** 列表引用 */
 	listRef?: RefObject<LegendListRef | null>
 	/** 是否还有下一页数据（可选） */
@@ -66,10 +65,7 @@ interface LocalTrackListProps extends Omit<
 	isStale?: boolean
 	/** 当前设备是否处于无网络离线状态 */
 	isOffline?: boolean
-	/** 在离线状态下，哪些歌曲的 uniqueKey 是被完整缓存可以播放的 */
-	playableOfflineKeys?: Set<string>
-	/** 曲目 uniqueKey 到下载状态的映射，由页面统一查询后传入 */
-	downloadStatus?: Record<string, DownloadState>
+	downloadStatusKeys: string[]
 	/** 是否处于搜索状态 */
 	isSearching?: boolean
 	/** 在 selectMode 下长按拖拽把手时触发 */
@@ -77,111 +73,167 @@ interface LocalTrackListProps extends Omit<
 	/** 手指在拖拽过程中持续移动时触发 */
 	onDragUpdate?: (absoluteY: number) => void
 	/** 手指抬起或手势取消时触发 */
-	onDragEnd?: () => void
-	/** 高亮显示插入位置 */
-	insertAfterIndex?: number | null
+	onDragEnd?: (canceled: boolean) => void
 }
 
-const renderItem = ({
+type RowActions = Pick<
+	LocalTrackListProps,
+	| 'store'
+	| 'playlist'
+	| 'handleTrackPress'
+	| 'isSearching'
+	| 'onDragStart'
+	| 'onDragUpdate'
+	| 'onDragEnd'
+> & {
+	handleMenuPress: (track: Track, downloadState?: DownloadState) => void
+	isReadOnly: boolean
+}
+
+type RowData = RowActions &
+	Pick<LocalTrackListProps, 'isStale' | 'isOffline'> &
+	ReturnType<typeof usePlaylistDownloadStatus>
+
+function TrackDivider() {
+	return <Divider />
+}
+
+function InsertionLine({
+	store,
+	index,
+}: {
+	store: PlaylistStore
+	index: number
+}) {
+	const { colors } = useTheme()
+	const visible = useValue(() => store.state$.insertAfterIndex.get() === index)
+
+	if (!visible) return null
+
+	return (
+		<View
+			pointerEvents='none'
+			style={{
+				position: 'absolute',
+				left: 8,
+				right: 8,
+				...(index === -1 ? { top: 0 } : { bottom: 0 }),
+				height: 2,
+				backgroundColor: colors.primary,
+			}}
+		/>
+	)
+}
+
+const PlaylistRow = memo(function PlaylistRow({
+	item,
+	index,
+	store,
+	playlist,
+	downloadState,
+	handleTrackPress,
+	handleMenuPress,
+	isSearching,
+	isReadOnly,
+	onDragStart,
+	onDragUpdate,
+	onDragEnd,
+}: RowActions & { item: Track; index: number; downloadState?: DownloadState }) {
+	// LegendList 会复用行，订阅随当前曲目切换。
+	const isSelected = useValue(store.state$.selected[item.id])
+	const selectMode = useValue(store.state$.selecting)
+
+	const play = useCallback(
+		() => handleTrackPress(item),
+		[handleTrackPress, item],
+	)
+
+	const menu = useCallback(
+		() => handleMenuPress(item, downloadState),
+		[handleMenuPress, item, downloadState],
+	)
+
+	const beginDrag = useCallback(
+		(absoluteY: number) => onDragStart?.(index, item.id, absoluteY),
+		[onDragStart, index, item.id],
+	)
+
+	const toggle = useCallback(
+		(id: number) => {
+			void Haptics.performHaptics(Haptics.AndroidHaptics.Clock_Tick)
+			store.toggleSelection(id)
+		},
+		[store],
+	)
+
+	const enter = useCallback(
+		(id: number) => {
+			void Haptics.performHaptics(Haptics.AndroidHaptics.Long_Press)
+			store.enterSelection(id)
+		},
+		[store],
+	)
+
+	return (
+		<TrackListItem
+			index={index}
+			data={item}
+			playlist={playlist}
+			onTrackPress={play}
+			onMenuPress={menu}
+			onDragStart={isReadOnly || !onDragStart ? undefined : beginDrag}
+			onDragUpdate={isReadOnly ? undefined : onDragUpdate}
+			onDragEnd={isReadOnly ? undefined : onDragEnd}
+			disabled={
+				item.source === 'bilibili' && !item.bilibiliMetadata.videoIsValid
+			}
+			toggleSelected={toggle}
+			enterSelectMode={enter}
+			isSelected={!!isSelected}
+			selectMode={selectMode}
+			isSearching={isSearching}
+			downloadState={downloadState}
+			isReadOnly={isReadOnly}
+		/>
+	)
+})
+
+function renderItem({
 	item,
 	index,
 	extraData,
-}: ListRenderItemInfoWithExtraData<
-	Track,
-	{
-		handleTrackPress: (track: Track) => void
-		handleMenuPress: (track: Track, downloadState?: DownloadState) => void
-		selection: SelectionState
-		playlist: Playlist
-		downloadStatus?: Record<string, DownloadState>
-		isStale?: boolean
-		isOffline?: boolean
-		playableOfflineKeys?: Set<string>
-		isSearching?: boolean
-		onDragStart?: (
-			trackIndex: number,
-			trackId: number,
-			absoluteY: number,
-		) => void
-		onDragUpdate?: (absoluteY: number) => void
-		onDragEnd?: () => void
-		insertAfterIndex: number | null
-		colors: MD3Theme['colors']
-		isReadOnly?: boolean
-	}
->) => {
-	if (!extraData) throw new Error('Extradata 不存在')
-
+}: ListRenderItemInfoWithExtraData<Track, RowData>) {
 	const {
-		handleTrackPress,
-		handleMenuPress,
-		selection,
-		playlist,
 		downloadStatus,
-		isStale,
 		isOffline,
 		playableOfflineKeys,
-		isSearching,
-		onDragStart,
-		onDragUpdate,
-		onDragEnd,
-		insertAfterIndex,
-		colors,
+		isStale,
+		...actions
 	} = extraData
 
-	const downloadState = downloadStatus
-		? downloadStatus[item.uniqueKey]
-		: undefined
-
-	const isUnplayableOffline =
+	const offline =
 		isOffline && playableOfflineKeys && !playableOfflineKeys.has(item.uniqueKey)
-
-	const isReadOnly = extraData.isReadOnly === true
 
 	return (
 		<>
-			<View style={{ opacity: isStale || isUnplayableOffline ? 0.4 : 1 }}>
-				<TrackListItem
+			{index === 0 && actions.onDragStart && (
+				<InsertionLine
+					store={actions.store}
+					index={-1}
+				/>
+			)}
+			<View style={{ opacity: isStale || offline ? 0.4 : 1 }}>
+				<PlaylistRow
+					{...actions}
+					item={item}
 					index={index}
-					onTrackPress={() => handleTrackPress(item)}
-					onMenuPress={() => {
-						handleMenuPress(item, downloadState)
-					}}
-					onDragStart={
-						isReadOnly || !onDragStart
-							? undefined
-							: (absoluteY) => onDragStart(index, item.id, absoluteY)
-					}
-					onDragUpdate={isReadOnly ? undefined : onDragUpdate}
-					onDragEnd={isReadOnly ? undefined : onDragEnd}
-					disabled={
-						item.source === 'bilibili' && !item.bilibiliMetadata.videoIsValid
-					}
-					data={item}
-					playlist={playlist}
-					toggleSelected={(id: number) => {
-						void Haptics.performHaptics(Haptics.AndroidHaptics.Clock_Tick)
-						selection.toggle(id)
-					}}
-					isSelected={selection.selected.has(item.id)}
-					selectMode={selection.active}
-					isSearching={isSearching}
-					enterSelectMode={(id: number) => {
-						void Haptics.performHaptics(Haptics.AndroidHaptics.Long_Press)
-						selection.enter(id)
-					}}
-					downloadState={downloadState}
-					isReadOnly={isReadOnly}
+					downloadState={downloadStatus?.[item.uniqueKey]}
 				/>
 			</View>
-			{insertAfterIndex === index && (
-				<View
-					pointerEvents='none'
-					style={{
-						height: 2,
-						backgroundColor: colors.primary,
-						marginHorizontal: 8,
-					}}
+			{actions.onDragStart && (
+				<InsertionLine
+					store={actions.store}
+					index={index}
 				/>
 			)}
 		</>
@@ -246,27 +298,36 @@ const HighFreqButton = ({
 export function LocalTrackList({
 	tracks,
 	playlist,
-	handleTrackPress,
+	handleTrackPress: playTrack,
 	trackMenuItems,
-	selection,
+	store,
 	ListHeaderComponent,
 	onEndReached,
 	isFetchingNextPage,
 	hasNextPage,
 	isStale,
-	isOffline,
-	playableOfflineKeys,
-	downloadStatus,
+	isOffline = false,
+	downloadStatusKeys,
 	isSearching,
 	listRef,
 	onDragStart,
 	onDragUpdate,
 	onDragEnd,
-	insertAfterIndex,
 	ListFooterComponent,
 	...legendListProps
 }: LocalTrackListProps) {
-	const haveTrack = useCurrentTrack()
+	const { downloadStatus, playableOfflineKeys } = usePlaylistDownloadStatus(
+		downloadStatusKeys,
+		tracks,
+		isOffline,
+	)
+
+	const handleTrackPress = useCallback(
+		(track: Track) => playTrack(track, playableOfflineKeys),
+		[playTrack, playableOfflineKeys],
+	)
+
+	const haveTrack = useHasCurrentTrack()
 	const insets = useSafeAreaInsets()
 	const theme = useTheme()
 
@@ -337,9 +398,9 @@ export function LocalTrackList({
 
 	const keyExtractor = useCallback((item: Track) => String(item.id), [])
 
-	const extraData = useMemo(
+	const extraData = useMemo<RowData>(
 		() => ({
-			selection,
+			store,
 			handleTrackPress,
 			handleMenuPress,
 			playlist,
@@ -351,12 +412,10 @@ export function LocalTrackList({
 			onDragStart,
 			onDragUpdate,
 			onDragEnd,
-			insertAfterIndex: insertAfterIndex ?? null,
-			colors: theme.colors,
 			isReadOnly,
 		}),
 		[
-			selection,
+			store,
 			handleTrackPress,
 			handleMenuPress,
 			playlist,
@@ -368,8 +427,6 @@ export function LocalTrackList({
 			onDragStart,
 			onDragUpdate,
 			onDragEnd,
-			insertAfterIndex,
-			theme.colors,
 			isReadOnly,
 		],
 	)
@@ -383,13 +440,13 @@ export function LocalTrackList({
 
 	return (
 		<>
-			<LegendList
+			<AnimatedLegendList
 				ref={listRef}
 				data={tracks}
 				renderItem={renderItem}
 				extraData={extraData}
 				recycleItems
-				ItemSeparatorComponent={() => <Divider />}
+				ItemSeparatorComponent={TrackDivider}
 				ListHeaderComponent={ListHeaderComponent}
 				keyExtractor={keyExtractor}
 				contentContainerStyle={{

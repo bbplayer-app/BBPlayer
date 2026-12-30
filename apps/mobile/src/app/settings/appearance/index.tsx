@@ -10,7 +10,7 @@ import SettingsSectionTitle from '@/components/common/SettingsSectionTitle'
 import UniversalSwitch from '@/components/common/UniversalSwitch'
 import { useSettingsSplit } from '@/components/layout/SettingsNavigation'
 import ThemeSection from '@/features/theme/ThemeSection'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { useMenuActions } from '@/hooks/ui/useMenuActions'
 
@@ -19,7 +19,7 @@ export default function AppearanceSettingsPage() {
 	const split = useSettingsSplit()
 	const colors = useTheme().colors
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 
 	const playerBackgroundStyle = useAppStore((state) =>
 		state.settings.playerBackgroundStyle === 'fluid' ? 'fluid' : 'gradient',

@@ -5,7 +5,7 @@ import {
 } from '@react-native-community/netinfo'
 import * as Sentry from '@sentry/react-native'
 import { focusManager, onlineManager } from '@tanstack/react-query'
-import { AppMetricsRoot } from 'expo-app-metrics'
+import { ObserveRoot } from 'expo-observe'
 import { router, Stack, useRouter } from 'expo-router'
 import * as Updates from 'expo-updates'
 import { useEffect, useRef, useState } from 'react'
@@ -24,8 +24,8 @@ import {
 	NavigationRailOverlay,
 	NavigationRailProvider,
 } from '@/components/navigation/NavigationRail'
-import NowPlayingBar from '@/components/NowPlayingBar'
 import AppProviders from '@/components/providers'
+import PlayerContainer from '@/features/player/PlayerContainer'
 import useCheckUpdate from '@/hooks/app/useCheckUpdate'
 import { useDataCollectionSync } from '@/hooks/app/useDataCollectionSync'
 import { useFastMigrations } from '@/hooks/app/useFastMigrations'
@@ -189,6 +189,7 @@ function settleNowPlayingBar(routeName: string) {
 function RootLayout() {
 	startStartupPhase('app.startup.root_mount')
 	const modalRouter = useRouter()
+	const playerFocused = useRef(false)
 	const nativelyPoppingToRef = useRef<string | null>(null)
 	const [isReady, setIsReady] = useState(false)
 
@@ -312,6 +313,10 @@ function RootLayout() {
 							screenOptions={{ headerShown: false }}
 							screenListeners={({ route, navigation }) => ({
 								focus: () => {
+									// 透明播放器收起后底页只恢复焦点，不一定再次触发 transitionEnd。
+									if (playerFocused.current) settleNowPlayingBar(route.name)
+									playerFocused.current = route.name === 'player'
+
 									// 进入隐藏页面时立即隐藏播放条；离开时不在这里恢复，
 									// 而是等到 transitionEnd，行为与 player 页面一致。
 									if (
@@ -385,7 +390,10 @@ function RootLayout() {
 							<Stack.Screen
 								name='player'
 								options={{
-									animation: 'slide_from_bottom',
+									animation: 'none',
+									presentation: 'containedTransparentModal',
+									gestureEnabled: false,
+									contentStyle: { backgroundColor: 'transparent' },
 									headerShown: false,
 								}}
 							/>
@@ -507,7 +515,7 @@ function RootLayout() {
 						name='overlay.now_playing_bar'
 						scope={ProjectScope.Player}
 					>
-						<NowPlayingBar />
+						<PlayerContainer />
 					</SilentErrorBoundary>
 				</NavigationRailProvider>
 			</AppProviders>
@@ -519,7 +527,7 @@ function RootLayout() {
 // 用户点击追踪（ui.action.touch）与触摸面包屑以 testID 作为元素标识。
 // 同一节点上 testID 优先于 accessibilityLabel 与子节点文本；都没有时保留原始文本，
 // 点击 transaction 名即 `{路由}.{元素标识}`
-export default Sentry.wrap(AppMetricsRoot.wrap(RootLayout), {
+export default Sentry.wrap(ObserveRoot.wrap(RootLayout), {
 	touchEventBoundaryProps: { labelName: 'testID' },
 })
 

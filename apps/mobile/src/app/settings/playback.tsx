@@ -29,7 +29,7 @@ import {
 	findPresetDisplayName,
 	parseCustomPresetsJson,
 } from '@/features/equalizer/utils/customPresets'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import usePreferredAudioQuality from '@/hooks/player/usePreferredAudioQuality'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { useModalStore } from '@/hooks/stores/useModalStore'
@@ -42,7 +42,7 @@ export default function PlaybackSettingsPage() {
 	const split = useSettingsSplit()
 	const colors = useTheme().colors
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 
 	const allowSimultaneousPlayback = useAppStore(
 		(state) => state.settings.allowSimultaneousPlayback,
@@ -294,7 +294,7 @@ export default function PlaybackSettingsPage() {
 									variant='bodySmall'
 									style={{ color: colors.onSurfaceVariant }}
 								>
-									自动切到下一首时，按节拍和人声挑选过渡方式。单曲循环、倍速播放时不生效。
+									自动切到下一首时，根据节拍和人声安排交接时机，组合淡化、滤波和空间效果。单曲循环、倍速播放时不生效。
 								</Text>
 							</View>
 							<UniversalSwitch

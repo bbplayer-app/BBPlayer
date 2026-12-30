@@ -8,6 +8,12 @@ import { SyncBilibiliPlaylistFacade } from './facade'
 
 export { SyncBilibiliPlaylistFacade } from './facade'
 
+export type {
+	BatchSyncProgress,
+	BatchSyncStopReason,
+	BatchSyncTarget,
+} from './batch'
+
 export type { PlaylistSyncProgress } from './types'
 
 export const syncFacade = new SyncBilibiliPlaylistFacade(

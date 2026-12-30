@@ -5,6 +5,7 @@ export { migratePlayHistory } from './playHistory'
 export { migratePlayHistoryToMs } from './playHistoryMilliseconds'
 
 export {
+	areMigrationsApplied,
 	clearLegacyMigrationKeys,
 	clearObsoleteLegacyMigrationKeys,
 } from './state'

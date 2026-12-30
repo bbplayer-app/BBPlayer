@@ -44,6 +44,13 @@ index 290f7bf55efaa66ea5a2fca4bfab154fd852b6ce..11a406dd0480c3d163e442a542f78681
    }
  
    dependencies {
+@@ -68,2 +66,5 @@ dependencies {
+-  implementation "com.github.yyued:SVGAPlayer-Android:2.6.1"
++  implementation("com.github.yyued:SVGAPlayer-Android:2.6.1") {
++    // Kotlin 2.3's parcelize runtime already provides kotlinx.android.parcel.
++    exclude group: "org.jetbrains.kotlin", module: "kotlin-android-extensions-runtime"
++  }
+ }
 diff --git a/src/specs/SvgaPlayerNativeComponent.ts b/src/specs/SvgaPlayerNativeComponent.ts
 index c50849b2ba69a70b3892287baf2dc5643165a169..11477a40c7d3ef701107b49671aefe71dcf97f7f 100644
 --- a/src/specs/SvgaPlayerNativeComponent.ts

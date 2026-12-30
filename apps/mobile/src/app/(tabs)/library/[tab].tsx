@@ -1,8 +1,9 @@
 import Icon from '@react-native-vector-icons/material-design-icons'
-import { useLocalSearchParams } from 'expo-router'
+import { useIsFocused, useLocalSearchParams } from 'expo-router'
 import { useEffect, useState, useTransition } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
+import { SharedTransitionBoundary } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { SceneMap, TabBar, TabView } from 'react-native-tab-view'
 
@@ -190,6 +191,16 @@ const styles = StyleSheet.create({
 })
 
 export default function Library() {
+	const focused = useIsFocused()
+
+	return (
+		<SharedTransitionBoundary isActive={focused}>
+			<LibraryScreen />
+		</SharedTransitionBoundary>
+	)
+}
+
+function LibraryScreen() {
 	return (
 		<NativeTabPage name='(tabs)/library/[tab]'>
 			<LibraryContent />

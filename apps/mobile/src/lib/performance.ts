@@ -1,6 +1,7 @@
 import { getMillisSinceProcessStart } from '@bbplayer/native'
 import * as Sentry from '@sentry/react-native'
-import AppMetrics from 'expo-app-metrics'
+import { Observe } from 'expo-observe'
+import { AppMetrics } from 'expo-observe/debug'
 import { startProfiling, stopProfiling } from 'react-native-release-profiler'
 
 import { isSentryTelemetryEnabled } from '@/lib/config/sentry'
@@ -297,7 +298,7 @@ export function markPerfInteractive(): Promise<void> {
 	// 只记第一个可交互的页面，作为本地性能页展示的启动 TTI
 	if (!markedInteractive) {
 		markedInteractive = true
-		AppMetrics.markInteractive()
+		Observe.markInteractive()
 		endStartupPhase('app.startup.first_screen')
 		flushStartupPhases()
 	}

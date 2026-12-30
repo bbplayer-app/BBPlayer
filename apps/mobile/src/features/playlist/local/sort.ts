@@ -1,5 +1,3 @@
-import type { Track } from '@/types/core/media'
-
 /**
  * 歌单页的「查看排序」。只影响展示与播放队列顺序，不会改写数据库中的 sort_key
  * （手动拖拽排序的结果与共享歌单的协作顺序保持不变）。
@@ -58,47 +56,3 @@ export const getPlaylistSortLabel = (sort: PlaylistSort) =>
 		: `${PLAYLIST_SORT_FIELD_LABELS[sort.field]}（${PLAYLIST_SORT_ORDER_LABELS[sort.field][sort.order]}）`
 
 export const isCustomSort = (sort: PlaylistSort) => sort.field === 'custom'
-
-// B 站标题常以【】《》“” 等标点开头，忽略标点后才符合「按首字母」的直觉
-const collator = new Intl.Collator('zh-Hans-CN', {
-	numeric: true,
-	sensitivity: 'base',
-	ignorePunctuation: true,
-})
-
-/** 空字符串永远排在最后，不受正序 / 倒序影响 */
-const compareText = (a: string, b: string, direction: number) => {
-	if (!a || !b) return Number(!a) - Number(!b)
-
-	return collator.compare(a, b) * direction
-}
-
-/**
- * 返回按指定方式排序后的新数组。排序是稳定的：比较结果相同时保留原（自定义）顺序。
- */
-export function sortTracks(tracks: Track[], sort: PlaylistSort): Track[] {
-	if (isCustomSort(sort)) return tracks
-
-	const direction = sort.order === 'asc' ? 1 : -1
-
-	const compare = (a: Track, b: Track): number => {
-		switch (sort.field) {
-			case 'title':
-				return compareText(a.title, b.title, direction)
-			case 'artist':
-				return (
-					compareText(a.artist?.name ?? '', b.artist?.name ?? '', direction) ||
-					compareText(a.title, b.title, 1)
-				)
-			case 'duration':
-				return ((a.duration ?? 0) - (b.duration ?? 0)) * direction
-			default:
-				return 0
-		}
-	}
-
-	return tracks
-		.map((track, index) => ({ track, index }))
-		.sort((a, b) => compare(a.track, b.track) || a.index - b.index)
-		.map(({ track }) => track)
-}

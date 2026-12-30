@@ -16,7 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import SettingsSectionTitle from '@/components/common/SettingsSectionTitle'
 import { useSettingsSplit } from '@/components/layout/SettingsNavigation'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { usePlaybackCacheStats } from '@/hooks/queries/orpheus'
 import { useScreenTransitionReady } from '@/hooks/router/useScreenTransitionReady'
 import { toastAndLogError } from '@/utils/error-handling'
@@ -227,7 +227,7 @@ export default function MusicCacheDebugPage() {
 	const theme = useTheme()
 	const { colors } = theme
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const isReady = useScreenTransitionReady()
 	const isAndroid = Platform.OS === 'android'
 	const [window, setWindow] = useState<CacheWindow | null>(null)

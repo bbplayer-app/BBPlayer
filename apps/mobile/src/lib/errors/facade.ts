@@ -12,6 +12,7 @@ export type FacadeErrorType =
 	| 'BatchAddTracksToLocalPlaylistFailed'
 	| 'PlaylistCreateFailed'
 	| 'PlaylistMergeFailed'
+	| 'PlaylistAddDynamicSourcesFailed'
 	| 'SavePlaylistFailed'
 	| 'SharedPlaylistEnableFailed'
 	| 'SharedPlaylistSubscribeFailed'

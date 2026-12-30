@@ -39,7 +39,7 @@ import {
 	resolveEditingCustomPresetId,
 	resolvePresetsStatus,
 } from '@/features/equalizer/utils/eqReadiness'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { toastAndLogError } from '@/utils/error-handling'
 import log from '@/utils/log'
 import toast from '@/utils/toast'
@@ -252,7 +252,7 @@ export default function EqualizerSettingsPage() {
 	const router = useRouter()
 	const { colors } = useTheme()
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 
 	const isAndroid = Platform.OS === 'android'
 

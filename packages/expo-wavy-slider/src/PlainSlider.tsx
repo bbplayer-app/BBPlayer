@@ -1,4 +1,3 @@
-import { Canvas, Circle, Path, Skia } from '@shopify/react-native-skia'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Image, StyleSheet, View, type ColorValue } from 'react-native'
 import Animated, {
@@ -11,6 +10,7 @@ import Animated, {
 	withTiming,
 	type SharedValue,
 } from 'react-native-reanimated'
+import { Canvas, Circle, Path, Skia } from 'react-native-skia'
 import { scheduleOnUI } from 'react-native-worklets'
 
 import type {

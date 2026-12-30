@@ -1,30 +1,8 @@
 # expo-updates 存在 bug，当在 embeddedBundle 状态下 override request header，第二次启动时会进入 emergency mode
 # 过程：https://chatgpt.com/s/cx_6aad5f8458848191bc8a6332d1630719
 # PR：https://github.com/expo/expo/pull/49732
-diff --git a/android/src/main/java/expo/modules/updates/launcher/DatabaseLauncher.kt b/android/src/main/java/expo/modules/updates/launcher/DatabaseLauncher.kt
---- a/android/src/main/java/expo/modules/updates/launcher/DatabaseLauncher.kt
-+++ b/android/src/main/java/expo/modules/updates/launcher/DatabaseLauncher.kt
-@@ -173,7 +173,17 @@ class DatabaseLauncher(
-       filteredLaunchableUpdates.add(update)
-     }
-     val manifestFilters = ManifestMetadata.getManifestFilters(database, configuration)
--    return selectionPolicy.selectUpdateToLaunch(filteredLaunchableUpdates, manifestFilters)
-+    val selectedUpdate = selectionPolicy.selectUpdateToLaunch(filteredLaunchableUpdates, manifestFilters)
-+    if (selectedUpdate != null) {
-+      return selectedUpdate
-+    }
-+
-+    // Runtime request-header overrides intentionally do not rewrite the embedded update's
-+    // build-time identity. If no cached update matches the effective configuration, retain the
-+    // one update embedded in this binary as the anti-bricking fallback. Do not admit arbitrary
-+    // cached updates that merely match an old configuration.
-+    val embeddedUpdateId = embeddedUpdate?.updateEntity?.id
-+    return filteredLaunchableUpdates.firstOrNull { it.id == embeddedUpdateId }
-   }
- 
-   private fun embeddedAssetFileMap(): MutableMap<AssetEntity, String> {
 diff --git a/android/src/main/java/expo/modules/updates/UpdatesConfiguration.kt b/android/src/main/java/expo/modules/updates/UpdatesConfiguration.kt
-index d2173b2..4b3eab0 100644
+index d18d61ab345f4d16d48c8a4c212b70bac76e9160..88dacb1a3b7c9410ccc80400b25da31268549418 100644
 --- a/android/src/main/java/expo/modules/updates/UpdatesConfiguration.kt
 +++ b/android/src/main/java/expo/modules/updates/UpdatesConfiguration.kt
 @@ -7,6 +7,10 @@ import android.util.Log
@@ -35,11 +13,11 @@ index d2173b2..4b3eab0 100644
 +internal fun <V> Map<String, V>.updateIdentityHeaders(): Map<String, V> =
 +  filterKeys { !it.equals("x-bbplayer-installation-id", ignoreCase = true) }
 +
- enum class UpdatesConfigurationValidationResult {
-   VALID,
-   INVALID_NOT_ENABLED,
+ enum class UpdatesConfigurationValidationResult(
+   /**
+    * The `reason` value of the configuration log entries, the same on iOS and Android.
 diff --git a/android/src/main/java/expo/modules/updates/db/BuildData.kt b/android/src/main/java/expo/modules/updates/db/BuildData.kt
-index 5c91b3d..5d11d3e 100644
+index 5c91b3d4e98868a1ae27b4abca56e7a9a91abbde..5d11d3e93002042bb38c0235f541944a8dff0b8b 100644
 --- a/android/src/main/java/expo/modules/updates/db/BuildData.kt
 +++ b/android/src/main/java/expo/modules/updates/db/BuildData.kt
 @@ -2,6 +2,7 @@ package expo.modules.updates.db
@@ -73,8 +51,31 @@ index 5c91b3d..5d11d3e 100644
      }
      val buildData = JSONObject().apply {
        put(UpdatesConfiguration.UPDATES_CONFIGURATION_UPDATE_URL_KEY, updatesConfiguration.updateUrl.toString())
+diff --git a/android/src/main/java/expo/modules/updates/launcher/DatabaseLauncher.kt b/android/src/main/java/expo/modules/updates/launcher/DatabaseLauncher.kt
+index cff14d52edb6c9ad79b776c8aa5fbca2d4679afe..919721a1d185cafa16cd8bd02a196407fad2836b 100644
+--- a/android/src/main/java/expo/modules/updates/launcher/DatabaseLauncher.kt
++++ b/android/src/main/java/expo/modules/updates/launcher/DatabaseLauncher.kt
+@@ -173,7 +173,17 @@ class DatabaseLauncher(
+       filteredLaunchableUpdates.add(update)
+     }
+     val manifestFilters = ManifestMetadata.getManifestFilters(database, configuration, logger)
+-    return selectionPolicy.selectUpdateToLaunch(filteredLaunchableUpdates, manifestFilters)
++    val selectedUpdate = selectionPolicy.selectUpdateToLaunch(filteredLaunchableUpdates, manifestFilters)
++    if (selectedUpdate != null) {
++      return selectedUpdate
++    }
++
++    // Runtime request-header overrides intentionally do not rewrite the embedded update's
++    // build-time identity. If no cached update matches the effective configuration, retain the
++    // one update embedded in this binary as the anti-bricking fallback. Do not admit arbitrary
++    // cached updates that merely match an old configuration.
++    val embeddedUpdateId = embeddedUpdate?.updateEntity?.id
++    return filteredLaunchableUpdates.firstOrNull { it.id == embeddedUpdateId }
+   }
+ 
+   private fun embeddedAssetFileMap(): MutableMap<AssetEntity, String> {
 diff --git a/android/src/main/java/expo/modules/updates/manifest/EmbeddedUpdate.kt b/android/src/main/java/expo/modules/updates/manifest/EmbeddedUpdate.kt
-index 3778c7e..f7ff94b 100644
+index 3778c7ec354f526725e40a3f08231484d6ae17ea..f7ff94bda4877213b0a3eeae00de64dde534a073 100644
 --- a/android/src/main/java/expo/modules/updates/manifest/EmbeddedUpdate.kt
 +++ b/android/src/main/java/expo/modules/updates/manifest/EmbeddedUpdate.kt
 @@ -4,6 +4,7 @@ import android.net.Uri
@@ -95,7 +96,7 @@ index 3778c7e..f7ff94b 100644
    }
  }
 diff --git a/android/src/main/java/expo/modules/updates/manifest/ExpoUpdatesUpdate.kt b/android/src/main/java/expo/modules/updates/manifest/ExpoUpdatesUpdate.kt
-index f44bb15..2c757e6 100644
+index f44bb15dd6ee63a7e3159d31962c4d58f86a63da..2c757e66408cba4fcb1c456513b645c42a427b7f 100644
 --- a/android/src/main/java/expo/modules/updates/manifest/ExpoUpdatesUpdate.kt
 +++ b/android/src/main/java/expo/modules/updates/manifest/ExpoUpdatesUpdate.kt
 @@ -5,6 +5,7 @@ import android.util.Log
@@ -116,7 +117,7 @@ index f44bb15..2c757e6 100644
  
        update.assetEntityList.forEach { asset ->
 diff --git a/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyDevelopmentClient.kt b/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyDevelopmentClient.kt
-index 6da8df0..7ac81a2 100644
+index 6da8df0b4c38ef236c7fe6ecd934f6535d6ca698..7ac81a238b5125d1cbc7bb4e2278a0d1ff5e2346 100644
 --- a/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyDevelopmentClient.kt
 +++ b/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyDevelopmentClient.kt
 @@ -1,6 +1,7 @@
@@ -136,7 +137,7 @@ index 6da8df0..7ac81a2 100644
        .maxByOrNull { it.commitTime }
  }
 diff --git a/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyFilterAware.kt b/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyFilterAware.kt
-index da9df9b..4b0e694 100644
+index da9df9b5ee889873b01fd81a26ddc3dbc9ae4411..4b0e69431bdd2350147c8c4ed69c62fc31ea138d 100644
 --- a/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyFilterAware.kt
 +++ b/android/src/main/java/expo/modules/updates/selectionpolicy/LauncherSelectionPolicyFilterAware.kt
 @@ -1,6 +1,7 @@
@@ -156,7 +157,7 @@ index da9df9b..4b0e694 100644
        .maxByOrNull { it.commitTime }
  }
 diff --git a/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyDevelopmentClient.kt b/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyDevelopmentClient.kt
-index 2338280..8499846 100644
+index 23382801d261eb3fa64f0ae7748c185bf7e666bc..849984609179e102f7d43abef42281fd7bceec9f 100644
 --- a/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyDevelopmentClient.kt
 +++ b/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyDevelopmentClient.kt
 @@ -1,6 +1,7 @@
@@ -186,7 +187,7 @@ index 2338280..8499846 100644
      }
  
 diff --git a/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyFilterAware.kt b/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyFilterAware.kt
-index 77a0a08..d236940 100644
+index 77a0a086b039c87c431e283252da22638389649e..d23694079f7b560571f06dc985b6c0a6555b128d 100644
 --- a/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyFilterAware.kt
 +++ b/android/src/main/java/expo/modules/updates/selectionpolicy/LoaderSelectionPolicyFilterAware.kt
 @@ -1,6 +1,7 @@
@@ -216,10 +217,10 @@ index 77a0a08..d236940 100644
      }
  
 diff --git a/ios/EXUpdates/AppLauncher/AppLauncherWithDatabase.swift b/ios/EXUpdates/AppLauncher/AppLauncherWithDatabase.swift
-index 80504be..b6b181f 100644
+index 994ab5b8a9c32c5316aa07a3f6d888a8762e74c0..ae87ea708dd1edc0d6b997d19b6bf8d0f1316570 100644
 --- a/ios/EXUpdates/AppLauncher/AppLauncherWithDatabase.swift
 +++ b/ios/EXUpdates/AppLauncher/AppLauncherWithDatabase.swift
-@@ -115,7 +115,11 @@ public class AppLauncherWithDatabase: NSObject, AppLauncher {
+@@ -116,7 +116,11 @@ public class AppLauncherWithDatabase: NSObject, AppLauncher {
            filteredLaunchableUpdates.append(update)
          }
  
@@ -233,7 +234,7 @@ index 80504be..b6b181f 100644
      }
    }
 diff --git a/ios/EXUpdates/Database/UpdatesBuildData.swift b/ios/EXUpdates/Database/UpdatesBuildData.swift
-index 69cc630..94f0abf 100644
+index aab2fdf2eccdd3129df4450f1b7b8cbecc1ade1b..8798c45684f4819eeaf037338822fe8378febfdd 100644
 --- a/ios/EXUpdates/Database/UpdatesBuildData.swift
 +++ b/ios/EXUpdates/Database/UpdatesBuildData.swift
 @@ -63,7 +63,7 @@ internal final class UpdatesBuildData {
@@ -266,10 +267,10 @@ index 69cc630..94f0abf 100644
      // swiftlint:disable:next legacy_objc_type
      return NSDictionary(dictionary: lhsWithDefault).isEqual(to: rhsWithDefault)
 diff --git a/ios/EXUpdates/Database/UpdatesDatabase.swift b/ios/EXUpdates/Database/UpdatesDatabase.swift
-index 7e5fb88..9e4b040 100644
+index b023c07f80a3c1bc334633482eb464996608d69a..38cd5e00f709e64e924e8f7ae473e98a5c9e6cb9 100644
 --- a/ios/EXUpdates/Database/UpdatesDatabase.swift
 +++ b/ios/EXUpdates/Database/UpdatesDatabase.swift
-@@ -155,7 +155,7 @@ public final class UpdatesDatabase: NSObject {
+@@ -156,7 +156,7 @@ public final class UpdatesDatabase: NSObject {
          update.successfulLaunchCount,
          update.failedLaunchCount,
          config.updateUrl.absoluteString,
@@ -279,7 +280,7 @@ index 7e5fb88..9e4b040 100644
      )
    }
 diff --git a/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyDevelopmentClient.swift b/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyDevelopmentClient.swift
-index 44760b0..9c1ff11 100644
+index 44760b0cf8ee0b794c442827206485a13f9fe3e2..9c1ff1105cc91289df30da5d9c408b08d04971b5 100644
 --- a/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyDevelopmentClient.swift
 +++ b/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyDevelopmentClient.swift
 @@ -19,7 +19,7 @@ public final class LauncherSelectionPolicyDevelopmentClient: NSObject, LauncherS
@@ -292,7 +293,7 @@ index 44760b0..9c1ff11 100644
    }
  }
 diff --git a/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyFilterAware.swift b/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyFilterAware.swift
-index 94ae31e..100e47c 100644
+index 94ae31e220ef70c4c2546713b0d5ace9b5f6f0a0..100e47cace16337ee0831030cbe26e69893a89a7 100644
 --- a/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyFilterAware.swift
 +++ b/ios/EXUpdates/SelectionPolicy/LauncherSelectionPolicyFilterAware.swift
 @@ -22,7 +22,7 @@ public final class LauncherSelectionPolicyFilterAware: NSObject, LauncherSelecti
@@ -305,7 +306,7 @@ index 94ae31e..100e47c 100644
    }
  }
 diff --git a/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyDevelopmentClient.swift b/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyDevelopmentClient.swift
-index a08bcc7..d9b2150 100644
+index a08bcc720651a2f9d8b1f74af9719a1c02a0dfce..d9b2150f110158c81306b36e61d0c71140bea6d1 100644
 --- a/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyDevelopmentClient.swift
 +++ b/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyDevelopmentClient.swift
 @@ -36,7 +36,7 @@ public final class LoaderSelectionPolicyDevelopmentClient: NSObject, LoaderSelec
@@ -327,7 +328,7 @@ index a08bcc7..d9b2150 100644
      }
  
 diff --git a/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyFilterAware.swift b/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyFilterAware.swift
-index 0df4329..cfc4f6e 100644
+index 0df4329b96d8ded7e1d113ca8dde410fd215f8d9..cfc4f6e9f3f141aac860d0224fda154f669a3e13 100644
 --- a/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyFilterAware.swift
 +++ b/ios/EXUpdates/SelectionPolicy/LoaderSelectionPolicyFilterAware.swift
 @@ -40,7 +40,7 @@ public final class LoaderSelectionPolicyFilterAware: NSObject, LoaderSelectionPo
@@ -349,7 +350,7 @@ index 0df4329..cfc4f6e 100644
      }
  
 diff --git a/ios/EXUpdates/Update/EmbeddedUpdate.swift b/ios/EXUpdates/Update/EmbeddedUpdate.swift
-index 9928539..313f248 100644
+index 9928539348ae9fb5aabf2c9bc7f99abac5d7eb6d..313f2482e3c717ad6d106e0afc8b09b93fac5453 100644
 --- a/ios/EXUpdates/Update/EmbeddedUpdate.swift
 +++ b/ios/EXUpdates/Update/EmbeddedUpdate.swift
 @@ -59,7 +59,7 @@ public final class EmbeddedUpdate: Update {
@@ -362,7 +363,7 @@ index 9928539..313f248 100644
    }
  }
 diff --git a/ios/EXUpdates/Update/ExpoUpdatesUpdate.swift b/ios/EXUpdates/Update/ExpoUpdatesUpdate.swift
-index 6c92da3..14e8e55 100644
+index 6c92da376636ef561d241f8ac303af2bda2098d5..14e8e5582aed310e2c19d77ce501699c9a24470f 100644
 --- a/ios/EXUpdates/Update/ExpoUpdatesUpdate.swift
 +++ b/ios/EXUpdates/Update/ExpoUpdatesUpdate.swift
 @@ -94,7 +94,7 @@ public final class ExpoUpdatesUpdate: Update {
@@ -375,7 +376,7 @@ index 6c92da3..14e8e55 100644
    }
  
 diff --git a/ios/EXUpdates/UpdatesConfig.swift b/ios/EXUpdates/UpdatesConfig.swift
-index bfb41a2..d2e61cb 100644
+index 8ce651e80cf1c690db160ff6f88b19cbaa021f37..d1431b9ad9821b00b2f72c68319d40b6d75afda2 100644
 --- a/ios/EXUpdates/UpdatesConfig.swift
 +++ b/ios/EXUpdates/UpdatesConfig.swift
 @@ -5,6 +5,13 @@

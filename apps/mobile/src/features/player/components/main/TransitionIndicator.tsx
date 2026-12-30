@@ -1,7 +1,7 @@
 import type { ExtractedPalette } from '@bbplayer/image-theme-colors'
 import type { TransitionInfo, TransitionPlan } from '@bbplayer/orpheus'
 import { useProgress, useTransitionInfo } from '@bbplayer/orpheus'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
 	Modal,
 	Pressable,
@@ -31,10 +31,11 @@ import {
 	productBodyHeight,
 	TransitionPanel,
 } from '@/features/player/components/main/TransitionPanel'
+import { prefetchTransitionTrack } from '@/features/player/hooks/useTransitionTrack'
 import {
 	formatCountdown,
 	transitionDetail,
-	TRANSITION_MODE_LABELS,
+	transitionLabel,
 } from '@/features/player/utils/transition'
 import * as Haptics from '@/utils/haptics'
 
@@ -134,7 +135,7 @@ function ChipCountdown({ plan }: { plan: TransitionPlan }) {
 function ChipText({ info }: { info: TransitionInfo }) {
 	const { colors } = useTheme()
 	const plan = info.plan
-	const name = plan ? TRANSITION_MODE_LABELS[plan.mode] : '过渡'
+	const name = plan ? transitionLabel(plan) : '过渡'
 	const style = { color: colors.onSurfaceVariant }
 
 	if (info.phase === 'planned' && plan) {
@@ -235,7 +236,7 @@ function PanelCountdown({
  * 播放控件上方的过渡胶囊：距结尾 60 秒出现，点开从胶囊位置弹性展开成详情卡，
  * 不再用 bottom sheet。长按标题或点右上角切换详细分析。
  */
-export function TransitionIndicator({
+export const TransitionIndicator = memo(function TransitionIndicator({
 	palette,
 }: {
 	palette?: ExtractedPalette | null
@@ -266,7 +267,13 @@ export function TransitionIndicator({
 		const timer = setTimeout(() => setDoneExpired(true), DONE_LINGER_MS)
 
 		return () => clearTimeout(timer)
-	}, [info])
+	}, [info.phase])
+
+	useEffect(() => {
+		if (!info.toId) return
+
+		prefetchTransitionTrack(info.toId)
+	}, [info.toId])
 
 	useEffect(() => {
 		if (!open || info.phase === 'idle') return
@@ -501,9 +508,7 @@ export function TransitionIndicator({
 		),
 	}))
 
-	const title = panelInfo.plan
-		? TRANSITION_MODE_LABELS[panelInfo.plan.mode]
-		: '过渡'
+	const title = panelInfo.plan ? transitionLabel(panelInfo.plan) : '过渡'
 
 	return (
 		<>
@@ -540,144 +545,149 @@ export function TransitionIndicator({
 					</Pressable>
 				</View>
 			)}
-			<Modal
-				visible={open}
-				transparent
-				statusBarTranslucent
-				navigationBarTranslucent
-				animationType='none'
-				hardwareAccelerated
-				onRequestClose={close}
-				onShow={() => setShown(true)}
-				onDismiss={() => {
-					progress.set(0)
-					setOpen(false)
-					setLaidOut(false)
-					setShown(false)
-				}}
-			>
-				<View style={styles.overlay}>
-					<Animated.View
-						pointerEvents='none'
-						style={[
-							StyleSheet.absoluteFill,
-							styles.backdrop,
-							styles.hidden,
-							backdropStyle,
-						]}
-					/>
-					{/* 只有卡片外面才吃点击，卡片里的滚动和按钮不会被挡住 */}
-					<Pressable
-						style={{
-							position: 'absolute',
-							left: 0,
-							right: 0,
-							top: 0,
-							height: top,
-						}}
-						onPress={close}
-						accessibilityRole='button'
-						accessibilityLabel='关闭过渡详情'
-					/>
-					<Pressable
-						style={{
-							position: 'absolute',
-							left: 0,
-							right: 0,
-							top: top + targetHeight,
-							bottom: 0,
-						}}
-						onPress={close}
-						accessibilityRole='button'
-						accessibilityLabel='关闭过渡详情'
-					/>
-					<Animated.View
-						testID='player-transition-card'
-						onLayout={() => setLaidOut(true)}
-						style={[
-							styles.card,
-							{
-								left,
-								width: cardWidth,
-								backgroundColor: deck.background,
-								borderColor: deck.divider,
-							},
-							initialCardStyle,
-							cardStyle,
-							cardBoxStyle,
-						]}
-					>
+			{open && (
+				<Modal
+					visible
+					transparent
+					statusBarTranslucent
+					navigationBarTranslucent
+					animationType='none'
+					hardwareAccelerated
+					onRequestClose={close}
+					onShow={() => setShown(true)}
+					onDismiss={() => {
+						progress.set(0)
+						setOpen(false)
+						setLaidOut(false)
+						setShown(false)
+					}}
+				>
+					<View style={styles.overlay}>
 						<Animated.View
-							style={[styles.cardContent, styles.hidden, contentStyle]}
+							pointerEvents='none'
+							style={[
+								StyleSheet.absoluteFill,
+								styles.backdrop,
+								styles.hidden,
+								backdropStyle,
+							]}
+						/>
+						{/* 只有卡片外面才吃点击，卡片里的滚动和按钮不会被挡住 */}
+						<Pressable
+							style={{
+								position: 'absolute',
+								left: 0,
+								right: 0,
+								top: 0,
+								height: top,
+							}}
+							onPress={close}
+							accessibilityRole='button'
+							accessibilityLabel='关闭过渡详情'
+						/>
+						<Pressable
+							style={{
+								position: 'absolute',
+								left: 0,
+								right: 0,
+								top: top + targetHeight,
+								bottom: 0,
+							}}
+							onPress={close}
+							accessibilityRole='button'
+							accessibilityLabel='关闭过渡详情'
+						/>
+						<Animated.View
+							testID='player-transition-card'
+							onLayout={() => setLaidOut(true)}
+							style={[
+								styles.card,
+								{
+									left,
+									width: cardWidth,
+									backgroundColor: deck.background,
+									borderColor: deck.divider,
+								},
+								initialCardStyle,
+								cardStyle,
+								cardBoxStyle,
+							]}
 						>
-							<View style={styles.header}>
-								<IndicatorDot
-									active={
-										panelInfo.phase === 'armed' || panelInfo.phase === 'mixing'
-									}
-									color={deck.outgoing}
-								/>
-								<Pressable
-									style={styles.headerText}
-									onLongPress={toggleDebug}
-									delayLongPress={350}
-									accessibilityRole='button'
-									accessibilityLabel='过渡详情，长按切换详细分析'
-								>
-									<Text
-										variant='titleSmall'
-										numberOfLines={1}
-										style={{ color: deck.text }}
+							<Animated.View
+								style={[styles.cardContent, styles.hidden, contentStyle]}
+							>
+								<View style={styles.header}>
+									<IndicatorDot
+										active={
+											panelInfo.phase === 'armed' ||
+											panelInfo.phase === 'mixing'
+										}
+										color={deck.outgoing}
+									/>
+									<Pressable
+										style={styles.headerText}
+										onLongPress={toggleDebug}
+										delayLongPress={350}
+										accessibilityRole='button'
+										accessibilityLabel='过渡详情，长按切换详细分析'
 									>
-										{title}
-									</Text>
-									<PanelSubtitle
-										info={panelInfo}
-										mutedColor={deck.muted}
-									/>
-								</Pressable>
-								<Pressable
-									onPress={toggleDebug}
-									hitSlop={8}
-									style={styles.headerButton}
-									accessibilityRole='button'
-									accessibilityLabel={debug ? '返回过渡概览' : '查看详细分析'}
-									testID='player-transition-debug'
-								>
-									<Icon
-										source={debug ? 'arrow-left' : 'tune-variant'}
-										size={20}
-										color={deck.muted}
-									/>
-								</Pressable>
-								<Pressable
-									onPress={close}
-									hitSlop={8}
-									style={styles.headerButton}
-									accessibilityRole='button'
-									accessibilityLabel='关闭'
-								>
-									<Icon
-										source='close'
-										size={20}
-										color={deck.muted}
-									/>
-								</Pressable>
-							</View>
-							<TransitionPanel
-								info={panelInfo}
-								width={contentWidth}
-								height={bodyHeight}
-								debug={debug}
-								deck={deck}
-							/>
+										<Text
+											variant='titleSmall'
+											numberOfLines={1}
+											style={{ color: deck.text }}
+										>
+											{title}
+										</Text>
+										<PanelSubtitle
+											info={panelInfo}
+											mutedColor={deck.muted}
+										/>
+									</Pressable>
+									<Pressable
+										onPress={toggleDebug}
+										hitSlop={8}
+										style={styles.headerButton}
+										accessibilityRole='button'
+										accessibilityLabel={debug ? '返回过渡概览' : '查看详细分析'}
+										testID='player-transition-debug'
+									>
+										<Icon
+											source={debug ? 'arrow-left' : 'tune-variant'}
+											size={20}
+											color={deck.muted}
+										/>
+									</Pressable>
+									<Pressable
+										onPress={close}
+										hitSlop={8}
+										style={styles.headerButton}
+										accessibilityRole='button'
+										accessibilityLabel='关闭'
+									>
+										<Icon
+											source='close'
+											size={20}
+											color={deck.muted}
+										/>
+									</Pressable>
+								</View>
+								<TransitionPanel
+									info={panelInfo}
+									width={contentWidth}
+									height={bodyHeight}
+									debug={debug}
+									deck={deck}
+								/>
+							</Animated.View>
 						</Animated.View>
-					</Animated.View>
-				</View>
-			</Modal>
+					</View>
+				</Modal>
+			)}
 		</>
 	)
-}
+})
+
+TransitionIndicator.displayName = 'TransitionIndicator'
 
 const styles = StyleSheet.create({
 	chip: {

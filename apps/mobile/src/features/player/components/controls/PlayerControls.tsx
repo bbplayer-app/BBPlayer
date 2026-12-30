@@ -1,5 +1,6 @@
 import { Switch } from '@legendapp/state/react'
 
+import { useRefreshPlaybackOptions } from '@/hooks/player/usePlaybackOptions'
 import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
 
 import { MusicControls } from './MusicControls'
@@ -14,6 +15,8 @@ export function PlayerControls({
 	commentsPane?: boolean
 	compact?: boolean
 }) {
+	useRefreshPlaybackOptions()
+
 	return (
 		<Switch value={playbackContextStore$.context.mode}>
 			{{

@@ -4,7 +4,7 @@ import { FlatList, StyleSheet, View } from 'react-native'
 import { Appbar, Divider, List, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { useStorageDirectory } from '@/hooks/queries/native/storage'
 import usePreventRemove from '@/hooks/router/usePreventRemove'
 import { useScreenTransitionReady } from '@/hooks/router/useScreenTransitionReady'
@@ -23,7 +23,7 @@ export default function AppPrivateDataPage() {
 	const router = useRouter()
 	const colors = useTheme().colors
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const isReady = useScreenTransitionReady()
 	const [path, setPath] = useState('')
 

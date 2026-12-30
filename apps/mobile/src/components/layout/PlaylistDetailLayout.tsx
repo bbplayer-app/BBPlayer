@@ -9,6 +9,10 @@ import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
 
 const PlaylistSidebarContext = createContext(false)
 
+export function playlistPaneWidth(width: number) {
+	return Math.min(400, Math.max(300, width * 0.3))
+}
+
 /** 播放列表头部是否渲染在宽屏的侧栏中。 */
 export function usePlaylistSidebar() {
 	return useContext(PlaylistSidebarContext)
@@ -34,7 +38,7 @@ export default function PlaylistDetailLayout({
 		return <View style={styles.fill}>{children(header)}</View>
 	}
 
-	const paneWidth = Math.min(400, Math.max(300, width * 0.3))
+	const paneWidth = playlistPaneWidth(width)
 
 	return (
 		<View style={[styles.fill, styles.row]}>

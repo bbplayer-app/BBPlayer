@@ -4,13 +4,12 @@ import { useImage } from 'expo-image'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import * as WebBrowser from 'expo-web-browser'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { RefreshControl, StyleSheet, View } from 'react-native'
+import { RefreshControl } from 'react-native'
 import { Appbar, useTheme } from 'react-native-paper'
 
-import PlaylistDetailLayout from '@/components/layout/PlaylistDetailLayout'
 import { FlashingTrackListItem } from '@/features/playlist/remote/components/FlashingTrackListItem'
 import { PlaylistError } from '@/features/playlist/remote/components/PlaylistError'
-import { PlaylistHeader } from '@/features/playlist/remote/components/PlaylistHeader'
+import { RemotePlaylistScreen } from '@/features/playlist/remote/components/RemotePlaylistScreen'
 import type { ExtraData } from '@/features/playlist/remote/components/RemoteTrackList'
 import { TrackList } from '@/features/playlist/remote/components/RemoteTrackList'
 import useCheckLinkedToPlaylist from '@/features/playlist/remote/hooks/useCheckLinkedToLocalPlaylist'
@@ -18,7 +17,6 @@ import { usePlaylistMenu } from '@/features/playlist/remote/hooks/usePlaylistMen
 import { useRemotePlaylist } from '@/features/playlist/remote/hooks/useRemotePlaylist'
 import { useTrackSelection } from '@/features/playlist/remote/hooks/useTrackSelection'
 import { useMultiPageResume } from '@/features/playlist/resume/useMultiPageResume'
-import { PlaylistPageSkeleton } from '@/features/playlist/skeletons/PlaylistSkeleton'
 import { usePlaylistSync } from '@/hooks/mutations/db/playlist'
 import {
 	useGetMultiPageList,
@@ -278,8 +276,16 @@ export default function MultipagePage() {
 		return null
 	}
 
+	const screen = {
+		resource: 'multipage-' + bvid,
+		listRef,
+		onTitlePress: handleDoubleTap,
+		backgroundColor,
+		ready: isListReady,
+	}
+
 	if (isMultipageDataPending || isVideoDataPending || !isListReady) {
-		return <PlaylistPageSkeleton animate={isListReady} />
+		return <RemotePlaylistScreen {...screen} />
 	}
 
 	if (isMultipageDataError || isVideoDataError) {
@@ -287,20 +293,11 @@ export default function MultipagePage() {
 	}
 
 	return (
-		<View style={[styles.container, { backgroundColor }]}>
-			<Appbar.Header
-				elevated
-				style={{ backgroundColor: 'transparent' }}
-			>
-				<Appbar.Content
-					title={
-						selectMode
-							? `已选择\u2009${selected.size}\u2009首`
-							: videoData.title
-					}
-					onPress={handleDoubleTap}
-				/>
-				{selectMode ? (
+		<RemotePlaylistScreen
+			{...screen}
+			selectedCount={selectMode ? selected.size : undefined}
+			actions={
+				selectMode ? (
 					<>
 						<Appbar.Action
 							testID='remote-playlist-select-all'
@@ -344,77 +341,59 @@ export default function MultipagePage() {
 							}}
 						/>
 					</>
-				) : (
-					<Appbar.BackAction onPress={() => router.back()} />
-				)}
-			</Appbar.Header>
-
-			<PlaylistDetailLayout
-				header={
-					<PlaylistHeader
-						cover={coverRef ?? undefined}
-						title={videoData.title}
-						subtitles={`${videoData.owner.name}\u2009•\u2009${tracksData.length}\u2009首歌曲`}
-						description={videoData.desc}
-						onClickMainButton={handleSync}
-						mainButtonIcon={'sync'}
-						resumeCard={resumeCard}
-						onClickResume={handleResume}
-						collection={
-							videoData.ugc_season
-								? {
-										id: videoData.ugc_season.id,
-										title: videoData.ugc_season.title,
-									}
-								: undefined
+				) : null
+			}
+			header={{
+				cover: coverRef,
+				title: videoData.title,
+				subtitles: `${videoData.owner.name}\u2009•\u2009${tracksData.length}\u2009首歌曲`,
+				description: videoData.desc,
+				onClickMainButton: handleSync,
+				mainButtonIcon: 'sync',
+				resumeCard,
+				onClickResume: handleResume,
+				collection: videoData.ugc_season
+					? {
+							id: videoData.ugc_season.id,
+							title: videoData.ugc_season.title,
 						}
-						secondaryButtonText='打开原视频'
-						secondaryButtonIcon='open-in-new'
-						onClickSecondaryButton={() =>
-							void WebBrowser.openBrowserAsync(
-								`https://www.bilibili.com/video/${bvid}`,
-							)
-						}
-						linkedPlaylistId={linkedPlaylistId}
-						id={bv2av(bvid)}
-						primaryButtonColor={primaryButtonColor}
-						primaryButtonTextColor={primaryButtonTextColor}
-						secondaryButtonContainerColor={secondaryButtonContainerColor}
-						secondaryButtonIconColor={secondaryButtonIconColor}
-					/>
-				}
-			>
-				{(listHeader) => (
-					<TrackList
-						listRef={listRef}
-						renderCustomItem={renderCustomItem}
-						tracks={tracksData}
-						playTrack={playTrack}
-						trackMenuItems={trackMenuItems}
-						selection={selection}
-						showItemCover={false}
-						ListHeaderComponent={listHeader}
-						refreshControl={
-							<RefreshControl
-								refreshing={refreshing}
-								onRefresh={async () => {
-									setRefreshing(true)
-									await refetch()
-									setRefreshing(false)
-								}}
-								colors={[colors.primary]}
-								progressViewOffset={50}
-							/>
-						}
-					/>
-				)}
-			</PlaylistDetailLayout>
-		</View>
+					: undefined,
+				secondaryButtonText: '打开原视频',
+				secondaryButtonIcon: 'open-in-new',
+				onClickSecondaryButton: () =>
+					void WebBrowser.openBrowserAsync(
+						`https://www.bilibili.com/video/${bvid}`,
+					),
+				linkedPlaylistId,
+				primaryButtonColor,
+				primaryButtonTextColor,
+				secondaryButtonContainerColor,
+				secondaryButtonIconColor,
+			}}
+		>
+			{(listProps) => (
+				<TrackList
+					{...listProps}
+					renderCustomItem={renderCustomItem}
+					tracks={tracksData}
+					playTrack={playTrack}
+					trackMenuItems={trackMenuItems}
+					selection={selection}
+					showItemCover={false}
+					refreshControl={
+						<RefreshControl
+							refreshing={refreshing}
+							onRefresh={async () => {
+								setRefreshing(true)
+								await refetch()
+								setRefreshing(false)
+							}}
+							colors={[colors.primary]}
+							progressViewOffset={50}
+						/>
+					}
+				/>
+			)}
+		</RemotePlaylistScreen>
 	)
 }
-
-const styles = StyleSheet.create({
-	container: {
-		flex: 1,
-	},
-})

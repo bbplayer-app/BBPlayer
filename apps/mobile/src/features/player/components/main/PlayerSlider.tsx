@@ -1,8 +1,9 @@
 import { useIsPlaying } from '@bbplayer/orpheus'
+import { useValue } from '@legendapp/state/react'
 import Color from 'color'
 import { WavySlider } from 'expo-wavy-slider'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Platform, StyleSheet, View } from 'react-native'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { Platform, StyleSheet, Text, View } from 'react-native'
 import AnimateableText from 'react-native-animateable-text'
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler'
 import { useTheme } from 'react-native-paper'
@@ -18,12 +19,15 @@ import { scheduleOnRN } from 'react-native-worklets'
 
 import { usePlayerChapters } from '@/features/player/hooks/usePlayerChapters'
 import {
+	usePlaybackClock,
+	usePlayerExpansion,
+} from '@/features/player/PlayerExpansion'
+import {
 	chapterIndexAt,
 	chapterBoundaryIndex,
 	chapterBoundaries,
 } from '@/features/player/utils/chapters'
 import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
-import useSmoothProgress from '@/hooks/player/useSmoothProgress'
 import useTrackDuration from '@/hooks/player/useTrackProgress'
 import useAppStore from '@/hooks/stores/useAppStore'
 import useSkinStore from '@/hooks/stores/useSkinStore'
@@ -37,74 +41,37 @@ const isIOS = Platform.OS === 'ios'
 const SLIDER_WIDTH_PERCENT = 90
 const ACCESSIBILITY_SEEK_SECONDS = 10
 
-function TextWithAnimation({
-	sharedPosition,
-	sharedDuration,
+// 只让时间标签跟随整秒变化，进度条仍由 UI 线程逐帧驱动。
+function TimeLabel({
+	time,
+	testID,
 }: {
-	sharedPosition: SharedValue<number>
-	sharedDuration: SharedValue<number>
+	time: SharedValue<number>
+	testID?: string
 }) {
 	const { colors, fonts } = useTheme()
-
-	const positionText = useSharedValue('00:00')
-	const durationText = useSharedValue('00:00')
+	const [seconds, setSeconds] = useState(0)
 
 	useAnimatedReaction(
-		() => (sharedPosition.value ? Math.trunc(sharedPosition.value) : 0),
-		(pos, prev) => {
-			if (pos !== prev) {
-				positionText.set(formatDurationToHHMMSS(pos))
-			}
+		() => Math.trunc(time.value || 0),
+		(current, previous) => {
+			if (current !== previous) scheduleOnRN(setSeconds, current)
 		},
 	)
-
-	useAnimatedReaction(
-		() => (sharedDuration.value ? Math.trunc(sharedDuration.value) : 0),
-		(dur, prev) => {
-			if (dur !== prev) {
-				durationText.set(formatDurationToHHMMSS(dur))
-			}
-		},
-	)
-
-	const textStyle = useMemo(
-		() => ({
-			...fonts.bodySmall,
-			color: colors.onSurfaceVariant,
-			fontVariant: ['tabular-nums'],
-			includeFontPadding: false,
-		}),
-		[colors.onSurfaceVariant, fonts.bodySmall],
-	)
-
-	const positionTextProp = useAnimatedProps(() => {
-		return {
-			text: positionText.value,
-		}
-	})
-
-	const durationTextProp = useAnimatedProps(() => {
-		return {
-			text: durationText.value,
-		}
-	})
 
 	return (
-		<>
-			<AnimateableText
-				testID='player-elapsed-time'
-				numberOfLines={1}
-				adjustsFontSizeToFit
-				style={textStyle}
-				animatedProps={positionTextProp}
-			/>
-			<AnimateableText
-				numberOfLines={1}
-				adjustsFontSizeToFit
-				style={textStyle}
-				animatedProps={durationTextProp}
-			/>
-		</>
+		<Text
+			testID={testID}
+			numberOfLines={1}
+			adjustsFontSizeToFit
+			style={[
+				fonts.bodySmall,
+				styles.timeLabel,
+				{ color: colors.onSurfaceVariant },
+			]}
+		>
+			{formatDurationToHHMMSS(seconds)}
+		</Text>
 	)
 }
 
@@ -113,7 +80,7 @@ interface PlayerSliderProps {
 	showChapterTitle?: boolean
 }
 
-export function PlayerSlider({
+export const PlayerSlider = memo(function PlayerSlider({
 	onInteraction,
 	showChapterTitle = true,
 }: PlayerSliderProps = {}) {
@@ -148,8 +115,10 @@ export function PlayerSlider({
 	)
 
 	const activePlayIconIndex = useSkinStore((state) => state.activePlayIconIndex)
-	const { position, duration, buffered } = useSmoothProgress()
-	const isPlaying = useIsPlaying()
+	const { position, duration, buffered } = usePlaybackClock()
+	const { active$, progress } = usePlayerExpansion()
+	const playbackRunning = useIsPlaying()
+	const isPlaying = useValue(() => playbackRunning && active$.get())
 
 	const isScrubbing = useSharedValue(false)
 	const scrubPosition = useSharedValue(0)
@@ -195,6 +164,8 @@ export function PlayerSlider({
 	}, [trackId, isScrubbing, isSeeking, isNativeDragging])
 
 	const displayPosition = useDerivedValue(() => {
+		if (progress.value === 0) return 0
+
 		if (isScrubbing.value) return scrubPosition.value
 
 		if (isSeeking.value) return seekPosition.value
@@ -266,18 +237,9 @@ export function PlayerSlider({
 		],
 	)
 
-	const progressFraction = useDerivedValue(() => {
-		const dur = duration.value || 1
-		let pos = position.value
-
-		if (isScrubbing.value) {
-			pos = scrubPosition.value
-		} else if (isSeeking.value) {
-			pos = seekPosition.value
-		}
-
-		return Math.min(Math.max(pos / dur, 0), 1)
-	})
+	const progressFraction = useDerivedValue(() =>
+		Math.min(displayPosition.value / (duration.value || 1), 1),
+	)
 
 	// oxlint-disable-next-line no-underscore-dangle
 	const _bufferedFraction = useDerivedValue(() => {
@@ -503,14 +465,17 @@ export function PlayerSlider({
 			<View
 				style={[styles.timeContainer, podcast && styles.podcastTimeContainer]}
 			>
-				<TextWithAnimation
-					sharedPosition={displayPosition}
-					sharedDuration={duration}
+				<TimeLabel
+					testID='player-elapsed-time'
+					time={displayPosition}
 				/>
+				<TimeLabel time={duration} />
 			</View>
 		</View>
 	)
-}
+})
+
+PlayerSlider.displayName = 'PlayerSlider'
 
 const styles = StyleSheet.create({
 	podcastSlider: { width: '100%', height: 25 },
@@ -523,6 +488,10 @@ const styles = StyleSheet.create({
 		height: 25,
 		width: `${SLIDER_WIDTH_PERCENT}%` as const,
 		alignSelf: 'center',
+	},
+	timeLabel: {
+		fontVariant: ['tabular-nums'],
+		includeFontPadding: false,
 	},
 	timeContainer: {
 		marginTop: 4,

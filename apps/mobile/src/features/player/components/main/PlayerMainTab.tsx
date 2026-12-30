@@ -1,16 +1,15 @@
 import type { ExtractedPalette } from '@bbplayer/image-theme-colors'
 import { Show, useValue } from '@legendapp/state/react'
-import type { ImageRef } from 'expo-image'
 import { useRouter } from 'expo-router'
-import { memo, useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 import Animated, {
 	Easing,
+	clamp,
 	FadeIn,
 	FadeOut,
 	useAnimatedStyle,
-	useSharedValue,
 	withDelay,
 	withSequence,
 	withTiming,
@@ -18,9 +17,14 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { PlayerControls } from '@/features/player/components/controls/PlayerControls'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import {
+	PlayerDragArea,
+	usePlayerExpansion,
+} from '@/features/player/PlayerExpansion'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
 import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStore'
+import { usePlayerStore } from '@/hooks/stores/usePlayerStore'
 import { isCompactSize, MAX_WIDTH } from '@/hooks/ui/useResponsiveLayout'
 import * as Haptics from '@/utils/haptics'
 import { storage } from '@/utils/mmkv'
@@ -31,7 +35,7 @@ import { TransitionIndicator } from './TransitionIndicator'
 
 interface PlayerMainTabProps {
 	jumpTo: (key: string) => void
-	imageRef: ImageRef | null
+	hasArtwork: boolean
 	/** 宽屏双栏播放器：歌词常驻右栏，评论以侧边面板展示。 */
 	embedded?: boolean
 	onPresent: () => void
@@ -47,7 +51,7 @@ const SUBTITLES_HINT_DURATION = 3500
  * 用户可能在播放器内直接切换模式，所以以模式切换（而非页面进场）为触发时机。
  */
 function usePodcastSubtitlesHint(enabled: boolean) {
-	const translateX = useSharedValue(0)
+	const { hintOffset: translateX } = usePlayerExpansion()
 	const [visible, setVisible] = useState(false)
 
 	useEffect(() => {
@@ -76,6 +80,8 @@ function usePodcastSubtitlesHint(enabled: boolean) {
 		return () => {
 			clearTimeout(showTimer)
 			clearTimeout(hideTimer)
+			translateX.set(0)
+			setVisible(false)
 		}
 	}, [enabled, translateX])
 
@@ -88,7 +94,7 @@ function usePodcastSubtitlesHint(enabled: boolean) {
 
 const PlayerMainTab = memo(function PlayerMainTab({
 	jumpTo,
-	imageRef,
+	hasArtwork,
 	onPresent,
 	embedded = false,
 	palette,
@@ -96,11 +102,22 @@ const PlayerMainTab = memo(function PlayerMainTab({
 	const router = useRouter()
 	const insets = useSafeAreaInsets()
 	const { colors } = useTheme()
-	const currentTrack = useCurrentTrack()
-	const mode = useValue(playbackContextStore$.context.mode)
+	const hasTrack = useHasCurrentTrack()
+
+	const { active$, progress } = usePlayerExpansion()
+
+	const controlsStyle = useAnimatedStyle(() => ({
+		opacity: clamp((progress.value - 0.64) / 0.24, 0, 1),
+	}))
 
 	const subtitlesHint = usePodcastSubtitlesHint(
-		mode === 'podcast' && !embedded && !!currentTrack,
+		useValue(
+			() =>
+				!embedded &&
+				hasTrack &&
+				playbackContextStore$.context.mode.get() === 'podcast' &&
+				active$.get(),
+		),
 	)
 
 	const [size, setSize] = useState({ width: 0, height: 0 })
@@ -111,7 +128,34 @@ const PlayerMainTab = memo(function PlayerMainTab({
 		height: size.height - insets.bottom,
 	})
 
-	if (!currentTrack) return null
+	const handleArtistPress = useCallback(() => {
+		const artistId = usePlayerStore.getState().internalTrack?.artist?.remoteId
+
+		if (artistId) {
+			router.navigate({
+				pathname: '/playlist/remote/uploader/[mid]',
+				params: { mid: artistId },
+			})
+		}
+	}, [router])
+
+	const handlePressCover = useMemo(
+		() =>
+			embedded
+				? undefined
+				: () => {
+						void Haptics.performHaptics(Haptics.AndroidHaptics.Context_Click)
+						jumpTo('lyrics')
+					},
+		[embedded, jumpTo],
+	)
+
+	const handleOpenQueue = useCallback(() => {
+		onPresent()
+		void usePlayerQueueSheetStore.getState().open()
+	}, [onPresent])
+
+	if (!hasTrack) return null
 
 	return (
 		<Show if={playbackContextStore$.ready}>
@@ -119,30 +163,17 @@ const PlayerMainTab = memo(function PlayerMainTab({
 				style={[styles.container, subtitlesHint.animatedStyle]}
 				onLayout={({ nativeEvent }) => setSize(nativeEvent.layout)}
 			>
-				<TrackInfo
-					onArtistPress={() =>
-						currentTrack.artist?.remoteId
-							? router.navigate({
-									pathname: '/playlist/remote/uploader/[mid]',
-									params: { mid: currentTrack.artist?.remoteId },
-								})
-							: void 0
-					}
-					onPressCover={
-						embedded
-							? undefined
-							: () => {
-									void Haptics.performHaptics(
-										Haptics.AndroidHaptics.Context_Click,
-									)
-									jumpTo('lyrics')
-								}
-					}
-					coverRef={imageRef}
-				/>
+				<PlayerDragArea style={{ flex: 1, minHeight: 0 }}>
+					<TrackInfo
+						onArtistPress={handleArtistPress}
+						onPressCover={handlePressCover}
+						hasArtwork={hasArtwork}
+					/>
+				</PlayerDragArea>
 
-				<View
+				<Animated.View
 					style={[
+						controlsStyle,
 						{ paddingBottom: insets.bottom + (compact ? 8 : 20) },
 						styles.controlsContainer,
 					]}
@@ -170,15 +201,14 @@ const PlayerMainTab = memo(function PlayerMainTab({
 						<TransitionIndicator palette={palette} />
 					</View>
 					<PlayerSlider />
-					<PlayerControls
-						commentsPane={embedded}
-						compact={compact}
-						onOpenQueue={() => {
-							onPresent()
-							void usePlayerQueueSheetStore.getState().open()
-						}}
-					/>
-				</View>
+					<PlayerDragArea>
+						<PlayerControls
+							commentsPane={embedded}
+							compact={compact}
+							onOpenQueue={handleOpenQueue}
+						/>
+					</PlayerDragArea>
+				</Animated.View>
 			</Animated.View>
 		</Show>
 	)

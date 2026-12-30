@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import ActivityIndicator from '@/components/common/ActivityIndicator'
 import { HistoryListItem } from '@/features/history/HistoryListItem'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { usePlayHistoryByDate } from '@/hooks/queries/playHistory'
 import type { Track } from '@/types/core/media'
 
@@ -53,7 +53,7 @@ export default function DateHistoryPage() {
 	const { colors } = useTheme()
 	const router = useRouter()
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const { date } = useLocalSearchParams<{ date: string }>()
 
 	const {

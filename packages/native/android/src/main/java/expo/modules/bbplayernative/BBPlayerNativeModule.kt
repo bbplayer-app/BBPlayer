@@ -155,7 +155,7 @@ class BBPlayerNativeModule : Module() {
             io.sentry.Sentry.captureException(IllegalStateException("BBPlayer 测试原生异常 access_key=abcdef"))
         }
 
-        // 与 expo-app-metrics 同一时钟（uptimeMillis），便于和它的启动指标对齐
+        // 与 expo-observe 同一时钟（uptimeMillis），便于和它的启动指标对齐
         Function("getMillisSinceProcessStart") {
             SystemClock.uptimeMillis() - Process.getStartUptimeMillis()
         }

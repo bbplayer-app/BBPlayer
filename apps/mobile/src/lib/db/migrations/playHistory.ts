@@ -1,14 +1,11 @@
 import { expoDb } from '@/lib/db/db'
 import log from '@/utils/log'
 
-import { DataMigration } from './state'
+import { dataMigrations } from './state'
 
 const logger = log.extend('migratePlayHistory')
 
-const migration = new DataMigration(
-	'play_history_v1',
-	'play_history_migrated_v1',
-)
+const migration = dataMigrations.playHistory
 
 /** 将 tracks 表中的 JSON 播放历史迁移到 play_history 表。 */
 export function migratePlayHistory(): void {

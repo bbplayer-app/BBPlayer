@@ -1,4 +1,5 @@
 import { DownloadState } from '@bbplayer/orpheus'
+import { memo } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Text } from 'react-native-paper'
 import Animated from 'react-native-reanimated'
@@ -9,7 +10,7 @@ import { usePlayerHeaderAnimation } from '@/features/player/hooks/usePlayerHeade
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import { useBatchDownloadStatus } from '@/hooks/queries/orpheus'
 
-export function PlayerHeader({
+export const PlayerHeader = memo(function PlayerHeader({
 	onMorePress,
 	onBack,
 	index,
@@ -79,7 +80,9 @@ export function PlayerHeader({
 			/>
 		</View>
 	)
-}
+})
+
+PlayerHeader.displayName = 'PlayerHeader'
 
 const styles = StyleSheet.create({
 	container: {

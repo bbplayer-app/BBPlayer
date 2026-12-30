@@ -463,6 +463,7 @@ class OrpheusMusicService : MediaLibraryService() {
 
     /** 学习型 AutoMix 模型，加载失败时为 null，过渡继续走旧规则 */
     private val autoMixScorer: AutoMixScorer? by lazy { AutoMixModel.load(this) }
+    internal val autoMixGeneration: Int? get() = autoMixScorer?.generation
 
     /** 过渡计划的变化（主线程回调），事件名见 [CrossfadeController] */
     private val transitionEventListeners = CopyOnWriteArrayList<(String, Map<String, Any?>) -> Unit>()

@@ -18,7 +18,7 @@ const requireFromMobile = createRequire(path.join(MOBILE_DIR, 'index.js'))
 const babel = requireFromMobile('@babel/core')
 
 const WORKLET_FACTORY_PATTERN =
-	/([A-Za-z_$][\w$]*)\s*=\s*require\("react-native-worklets\/\.worklets\/\d+\.js"\)\.default\b/g
+	/([A-Za-z_$][\w$]*)\s*=\s*require\("metro:inline;base64,[^"]+"\)\.default\b/g
 
 const FUNCTION_DECLARATION_PATTERN =
 	/(?:^|[;}{\n])\s*function\s+([A-Za-z_$][\w$]*)\s*\(/g
@@ -27,7 +27,7 @@ const ARROW_FUNCTION_PATTERN =
 	/(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/g
 
 const WORKLET_CLOSURE_PATTERN =
-	/require\("react-native-worklets\/\.worklets\/\d+\.js"\)\.default\(\[([^\]]*)\]\)/g
+	/require\("metro:inline;base64,[^"]+"\)\.default\(\[([^\]]*)\]\)/g
 
 const CORE_EQUALIZER_FILES = [
 	'src/features/equalizer/components/EqResponseCurve.tsx',

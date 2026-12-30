@@ -41,11 +41,11 @@ interface TrackListItemProps {
 	 *
 	 * `onDragStart(absoluteY)` — 长按阈値到达时触发
 	 * `onDragUpdate(absoluteY)` — 手指移动时持续触发
-	 * `onDragEnd()` — 手指抬起或手势取消时触发
+	 * `onDragEnd(canceled)` — 手指抬起或手势取消时触发
 	 */
 	onDragStart?: (absoluteY: number) => void
 	onDragUpdate?: (absoluteY: number) => void
-	onDragEnd?: () => void
+	onDragEnd?: (canceled: boolean) => void
 	showCoverImage?: boolean
 	data: Track
 	disabled?: boolean
@@ -92,7 +92,7 @@ export const TrackListItem = memo(function TrackListItem({
 		runOnJS: true,
 		onActivate: (e) => onDragStart?.(e.absoluteY),
 		onUpdate: (e) => onDragUpdate?.(e.absoluteY),
-		onFinalize: () => onDragEnd?.(),
+		onFinalize: (event) => onDragEnd?.(event.canceled),
 	})
 
 	const renderDownloadStatus = useCallback(() => {
@@ -264,7 +264,10 @@ export const TrackListItem = memo(function TrackListItem({
 								// 没有传入拖拽回调（如排序视图、只读共享歌单）时不显示拖拽手柄
 								onDragStart && playlist.type === 'local' && !isSearching ? (
 									<GestureDetector gesture={dragPan}>
-										<View style={styles.menuButton}>
+										<View
+											testID={`track-drag-${index}`}
+											style={styles.menuButton}
+										>
 											<Icon
 												source='drag-vertical'
 												size={20}

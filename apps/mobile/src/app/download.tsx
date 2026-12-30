@@ -9,7 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import ActivityIndicator from '@/components/common/ActivityIndicator'
 import DownloadHeader from '@/features/downloads/DownloadHeader'
 import DownloadTaskItem from '@/features/downloads/DownloadTaskItem'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { orpheusQueryKeys, useDownloadTasks } from '@/hooks/queries/orpheus'
 import { queryClient } from '@/lib/config/queryClient'
 import { toastAndLogError } from '@/utils/error-handling'
@@ -29,7 +29,7 @@ export default function DownloadPage() {
 
 	const { data: tasks, isPending, isError, error } = useDownloadTasks()
 
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 
 	const header = (
 		<Appbar.Header elevated>

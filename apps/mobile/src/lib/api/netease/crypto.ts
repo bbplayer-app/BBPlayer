@@ -1,6 +1,5 @@
 /* oxlint-disable @typescript-eslint/no-unsafe-return */
 /* 这些代码从 https://github.com/nooblong/NeteaseCloudMusicApiBackup/ 抄的，能别动就别动！！！！ */
-import CryptoJS from 'crypto-js'
 import forge from 'node-forge'
 
 const iv = '0102030405060708'
@@ -14,28 +13,17 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7cl
 
 const eapiKey = 'e82ckenh8dichen8'
 
-const aesEncrypt = (
-	text: string,
-	mode: 'cbc' | 'ecb',
-	key: string,
-	aesIv: string,
-	format = 'base64',
-): string => {
-	const encrypted = CryptoJS.AES.encrypt(
-		CryptoJS.enc.Utf8.parse(text),
-		CryptoJS.enc.Utf8.parse(key),
-		{
-			iv: CryptoJS.enc.Utf8.parse(aesIv),
-			mode: CryptoJS.mode[mode.toUpperCase() as keyof typeof CryptoJS.mode],
-			padding: CryptoJS.pad.Pkcs7,
-		},
-	)
+const aesEncrypt = (text: string, key: string, aesIv?: string): string => {
+	// WEAPI uses CBC and Base64. LinuxAPI and EAPI use ECB and uppercase hex.
+	const cipher = forge.cipher.createCipher(aesIv ? 'AES-CBC' : 'AES-ECB', key)
+	cipher.start({ iv: aesIv })
+	cipher.update(forge.util.createBuffer(text, 'utf8'))
 
-	if (format === 'base64') {
-		return encrypted.toString()
-	}
+	if (!cipher.finish()) throw new Error('Failed to encrypt NetEase request')
 
-	return encrypted.ciphertext.toString().toUpperCase()
+	return aesIv
+		? forge.util.encode64(cipher.output.getBytes())
+		: cipher.output.toHex().toUpperCase()
 }
 
 const rsaEncrypt = (str: string, key: string): string => {
@@ -56,12 +44,7 @@ export const weapi = (
 	}
 
 	return {
-		params: aesEncrypt(
-			aesEncrypt(text, 'cbc', presetKey, iv),
-			'cbc',
-			secretKey,
-			iv,
-		),
+		params: aesEncrypt(aesEncrypt(text, presetKey, iv), secretKey, iv),
 		encSecKey: rsaEncrypt(secretKey.split('').toReversed().join(''), publicKey),
 	}
 }
@@ -70,7 +53,7 @@ export const linuxapi = (object: object): { eparams: string } => {
 	const text = JSON.stringify(object)
 
 	return {
-		eparams: aesEncrypt(text, 'ecb', linuxapiKey, '', 'hex'),
+		eparams: aesEncrypt(text, linuxapiKey),
 	}
 }
 
@@ -80,49 +63,35 @@ export const eapi = (
 ): { params: string } => {
 	const text = typeof object === 'object' ? JSON.stringify(object) : object
 	const message = `nobody${url}use${text}md5forencrypt`
-	const digest = CryptoJS.MD5(message).toString()
+	const md5 = forge.md.md5.create()
+	md5.update(message, 'utf8')
+	const digest = md5.digest().toHex()
 	const data = `${url}-36cd479b6b5-${text}-36cd479b6b5-${digest}`
 
 	return {
-		params: aesEncrypt(data, 'ecb', eapiKey, '', 'hex'),
+		params: aesEncrypt(data, eapiKey),
 	}
-}
-
-const aesDecrypt = (
-	ciphertext: string,
-	key: string,
-	aesIv: string,
-	format = 'base64',
-): string => {
-	let bytes
-
-	if (format === 'base64') {
-		bytes = CryptoJS.AES.decrypt(ciphertext, CryptoJS.enc.Utf8.parse(key), {
-			iv: CryptoJS.enc.Utf8.parse(aesIv),
-			mode: CryptoJS.mode.ECB,
-			padding: CryptoJS.pad.Pkcs7,
-		})
-	} else {
-		bytes = CryptoJS.AES.decrypt(
-			// @ts-expect-error 暂时用不上
-			{ ciphertext: CryptoJS.enc.Hex.parse(ciphertext) },
-			CryptoJS.enc.Utf8.parse(key),
-			{
-				iv: CryptoJS.enc.Utf8.parse(aesIv),
-				mode: CryptoJS.mode.ECB,
-				padding: CryptoJS.pad.Pkcs7,
-			},
-		)
-	}
-
-	return bytes.toString(CryptoJS.enc.Utf8)
 }
 
 export const eapiResDecrypt = (encryptedParams: string) => {
-	const decryptedData = aesDecrypt(encryptedParams, eapiKey, '', 'hex')
+	if (
+		!encryptedParams ||
+		encryptedParams.length % 32 !== 0 ||
+		/[^a-f0-9]/i.test(encryptedParams)
+	) {
+		return null
+	}
+
+	const decipher = forge.cipher.createDecipher('AES-ECB', eapiKey)
+	decipher.start({})
+	decipher.update(
+		forge.util.createBuffer(forge.util.hexToBytes(encryptedParams)),
+	)
+
+	if (!decipher.finish()) return null
 
 	try {
-		return JSON.parse(decryptedData)
+		return JSON.parse(decipher.output.toString())
 	} catch {
 		return null
 	}

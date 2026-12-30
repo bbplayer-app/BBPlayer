@@ -44,10 +44,10 @@
 		"@types/react": "19.3.0",
 		"jest": "^30.2.0",
 		"react": "19.3.0",
-		"react-native": "0.88.1"
+		"react-native": "0.89.1"
 	},
 	"peerDependencies": {
 		"react": "19.3.0",
-		"react-native": "0.88.1"
+		"react-native": "0.89.1"
 	}
 }

@@ -1,5 +1,9 @@
 import { keepPreviousData, skipToken } from '@tanstack/react-query'
 
+import {
+	DEFAULT_PLAYLIST_SORT,
+	type PlaylistSort,
+} from '@/features/playlist/local/sort'
 import useAppStore from '@/hooks/stores/useAppStore'
 import {
 	useTracedInfiniteQuery,
@@ -31,6 +35,8 @@ export const playlistKeys = {
 		[...playlistKeys.playlistContents(playlistId), 'all'] as const,
 	playlistMetadata: (playlistId: number) =>
 		[...playlistKeys.all, 'playlistMetadata', playlistId] as const,
+	dynamicPlaylistSourceIds: (playlistId: number) =>
+		[...playlistKeys.all, 'dynamicPlaylistSourceIds', playlistId] as const,
 	playlistsContainingTrack: (id: number | string | undefined) =>
 		[...playlistKeys.all, 'playlistsContainingTrack', id] as const,
 	containsTrack: (playlistId: number, uniqueKey: string | undefined) =>
@@ -39,20 +45,32 @@ export const playlistKeys = {
 			'containsTrack',
 			uniqueKey,
 		] as const,
-	searchTracksInPlaylist: (playlistId: number, query: string) =>
-		[...playlistKeys.all, 'searchTracksInPlaylist', playlistId, query] as const,
+	searchTracksInPlaylist: (
+		playlistId: number,
+		query: string,
+		sort: PlaylistSort,
+	) =>
+		[
+			...playlistKeys.all,
+			'searchTracksInPlaylist',
+			playlistId,
+			query,
+			sort,
+		] as const,
 	searchPlaylists: (query: string) =>
 		[...playlistKeys.all, 'searchPlaylists', query] as const,
 	playlistContentsInfinite: (
 		playlistId: number,
 		limit: number,
 		initialLimit?: number,
+		sort = DEFAULT_PLAYLIST_SORT,
 	) =>
 		[
 			...playlistKeys.playlistContents(playlistId),
 			'infinite',
 			limit,
 			initialLimit,
+			sort,
 		] as const,
 	editorInviteCode: (shareId: string) =>
 		[...playlistKeys.all, 'editorInviteCode', shareId] as const,
@@ -66,6 +84,20 @@ export const usePlaylistLists = () => {
 		queryKey: playlistKeys.playlistLists(),
 		queryFn: ({ span }) =>
 			returnOrThrowAsync(playlistService.withTrace(span).getAllPlaylists()),
+	})
+}
+
+export const useDynamicPlaylistSourceIds = (playlistId?: number) => {
+	return useTracedQuery({
+		span: { name: 'playlist.dynamic_source_ids' },
+		queryKey: playlistKeys.dynamicPlaylistSourceIds(playlistId ?? -1),
+		queryFn: ({ span }) =>
+			returnOrThrowAsync(
+				playlistService
+					.withTrace(span)
+					.getDynamicPlaylistSourceIds(playlistId ?? -1),
+			),
+		enabled: playlistId !== undefined,
 	})
 }
 
@@ -140,15 +172,16 @@ export const useSearchTracksInPlaylist = (
 	playlistId: number,
 	query: string,
 	startSearch: boolean,
+	sort = DEFAULT_PLAYLIST_SORT,
 ) => {
 	return useTracedQuery({
 		span: { name: 'playlist.search_tracks' },
-		queryKey: playlistKeys.searchTracksInPlaylist(playlistId, query),
+		queryKey: playlistKeys.searchTracksInPlaylist(playlistId, query, sort),
 		queryFn: ({ span }) =>
 			returnOrThrowAsync(
 				playlistService
 					.withTrace(span)
-					.searchTrackInPlaylist(playlistId, query),
+					.searchTrackInPlaylist(playlistId, query, sort),
 			),
 		enabled: !!query.trim() && startSearch,
 		placeholderData: keepPreviousData,
@@ -172,6 +205,7 @@ export const usePlaylistContentsInfinite = (
 	playlistId: number,
 	limit: number,
 	initialLimit?: number,
+	sort = DEFAULT_PLAYLIST_SORT,
 ) => {
 	return useTracedInfiniteQuery({
 		span: { name: 'playlist.contents_paginated' },
@@ -179,6 +213,7 @@ export const usePlaylistContentsInfinite = (
 			playlistId,
 			limit,
 			initialLimit,
+			sort,
 		),
 		queryFn: async ({ pageParam, span }) => {
 			const result = await playlistService
@@ -188,6 +223,7 @@ export const usePlaylistContentsInfinite = (
 					limit,
 					initialLimit,
 					cursor: pageParam,
+					sort,
 				})
 
 			if (result.isErr()) {

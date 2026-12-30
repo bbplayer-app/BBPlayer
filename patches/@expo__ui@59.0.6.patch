@@ -1,0 +1,62 @@
+diff --git a/build/community/menu/MenuView.android.js b/build/community/menu/MenuView.android.js
+index 56dc3a9358bbfbcef354dc6e84b2ceeeac2315a6..c7ac8f3650aae8bfb46045a62150fe90014127fd 100644
+--- a/build/community/menu/MenuView.android.js
++++ b/build/community/menu/MenuView.android.js
+@@ -10,7 +10,7 @@ import { RNHostView } from '../../jetpack-compose/RNHostView';
+ import { Spacer } from '../../jetpack-compose/Spacer';
+ import { Text as ComposeText } from '../../jetpack-compose/Text';
+ import { useMaterialColors } from '../../jetpack-compose/colors';
+-import { height, verticalScroll } from '../../jetpack-compose/modifiers';
++import { height, padding, verticalScroll } from '../../jetpack-compose/modifiers';
+ // Clipped popups drop the status bar offset, so edge-to-edge menus near the bottom detach from the anchor.
+ const POPUP_PROPERTIES = {
+     clippingEnabled: false
+@@ -159,7 +159,7 @@ function MenuActionItem({ action, shape, onPressAction, dismissAll, destructiveC
+                     properties: POPUP_PROPERTIES,
+                     // Unlike `DropdownMenu`, `DropdownMenuPopup` does not scroll a menu taller than the window.
+                     modifiers: [
+-                        verticalScroll()
++                        verticalScroll(), padding(0, 4, 0, 10)
+                     ],
+                     children: /*#__PURE__*/ _jsx(MenuGroups, {
+                         actions: subactions,
+@@ -290,7 +290,7 @@ function MenuActionItem({ action, shape, onPressAction, dismissAll, destructiveC
+                         properties: POPUP_PROPERTIES,
+                         // Unlike `DropdownMenu`, `DropdownMenuPopup` does not scroll a menu taller than the window.
+                         modifiers: [
+-                            verticalScroll()
++                            verticalScroll(), padding(0, 4, 0, 10)
+                         ],
+                         children: /*#__PURE__*/ _jsx(MenuGroups, {
+                             actions: actions,
+diff --git a/src/community/menu/MenuView.android.tsx b/src/community/menu/MenuView.android.tsx
+index 8f84ffc5251f3bd5ea4b0667e156d73e98d31cde..19ac004efd3f0948d4349a4672355f3082e8b0d8 100644
+--- a/src/community/menu/MenuView.android.tsx
++++ b/src/community/menu/MenuView.android.tsx
+@@ -19,7 +19,7 @@ import { RNHostView } from '../../jetpack-compose/RNHostView';
+ import { Spacer } from '../../jetpack-compose/Spacer';
+ import { Text as ComposeText } from '../../jetpack-compose/Text';
+ import { useMaterialColors } from '../../jetpack-compose/colors';
+-import { height, verticalScroll } from '../../jetpack-compose/modifiers';
++import { height, padding, verticalScroll } from '../../jetpack-compose/modifiers';
+ import type { PopupProperties } from '../../types';
+ import type { MenuAction, MenuComponentProps, MenuComponentRef, NativeActionEvent } from './types';
+ 
+@@ -176,7 +176,7 @@ function MenuActionItem({
+           anchorPosition="end"
+           properties={POPUP_PROPERTIES}
+           // Unlike `DropdownMenu`, `DropdownMenuPopup` does not scroll a menu taller than the window.
+-          modifiers={[verticalScroll()]}>
++          modifiers={[verticalScroll(), padding(0, 4, 0, 10)]}>
+           <MenuGroups
+             actions={subactions}
+             onPressAction={onPressAction}
+@@ -306,7 +306,7 @@ export function MenuView(props: MenuComponentProps & { ref?: React.Ref<MenuCompo
+             onDismissRequest={dismissAll}
+             properties={POPUP_PROPERTIES}
+             // Unlike `DropdownMenu`, `DropdownMenuPopup` does not scroll a menu taller than the window.
+-            modifiers={[verticalScroll()]}>
++            modifiers={[verticalScroll(), padding(0, 4, 0, 10)]}>
+             <MenuGroups
+               actions={actions}
+               onPressAction={onPressAction}

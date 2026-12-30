@@ -14,7 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import Button from '@/components/common/Button'
 import { useSettingsSplit } from '@/components/layout/SettingsNavigation'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { getDiagnosticId } from '@/lib/config/sentry'
 import { appVersionText } from '@/utils/appVersion'
 import toast from '@/utils/toast'
@@ -50,7 +50,7 @@ export default function AboutSettingsPage() {
 	const split = useSettingsSplit()
 	const { colors } = useTheme()
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 
 	const diagnosticId = getDiagnosticId()
 

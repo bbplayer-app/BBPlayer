@@ -4,13 +4,22 @@ import { StyleSheet, View } from 'react-native'
 import { Touchable } from 'react-native-gesture-handler'
 import { Divider, Icon, Text, useTheme } from 'react-native-paper'
 
-import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
 import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
+import {
+	PlaylistCover,
+	PlaylistTitle,
+} from '@/features/playlist/shared/PlaylistTransition'
 import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
 import type { Playlist } from '@/types/core/media'
 
 const LocalPlaylistItem = memo(
-	({ item }: { item: Playlist & { isToView?: boolean } }) => {
+	({
+		item,
+		onOpen,
+	}: {
+		item: Playlist & { isToView?: boolean }
+		onOpen: (id: number) => void
+	}) => {
 		const { isGrid, coverSize } = useLibraryGrid()
 		const router = useRouter()
 		const { colors } = useTheme()
@@ -31,11 +40,16 @@ const LocalPlaylistItem = memo(
 						},
 					]}
 					onPress={() => {
+						onOpen(item.id)
+
 						router.navigate({
 							pathname: item.isToView
 								? '/playlist/remote/toview'
 								: '/playlist/local/[id]',
-							params: { id: String(item.id) },
+							params: {
+								id: String(item.id),
+								fromLibrary: '1',
+							},
 						})
 					}}
 					testID={`local-playlist-${item.id}`}
@@ -51,8 +65,8 @@ const LocalPlaylistItem = memo(
 								},
 							]}
 						>
-							<CoverWithPlaceHolder
-								id={item.id}
+							<PlaylistCover
+								id={item.isToView ? 'toview' : item.id}
 								cover={item.coverUrl}
 								title={item.title}
 								size={isGrid ? coverSize : LIST_ITEM_COVER_SIZE}
@@ -63,12 +77,12 @@ const LocalPlaylistItem = memo(
 									isGrid && { marginLeft: 0, width: '100%' },
 								]}
 							>
-								<Text
+								<PlaylistTitle
+									id={item.isToView ? 'toview' : item.id}
 									variant='titleMedium'
-									numberOfLines={isGrid ? 2 : undefined}
 								>
 									{item.title}
-								</Text>
+								</PlaylistTitle>
 								<View style={styles.subtitleContainer}>
 									<Text
 										variant='bodySmall'

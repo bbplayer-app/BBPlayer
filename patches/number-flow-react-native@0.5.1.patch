@@ -25,3 +25,124 @@ index 0932a852561098d7e2f556ed7b41bc8941d1596e..c29932c0b5a7c996e0965ea4b0afb615
    const weight = style.fontWeight ?? "";
    const base = `${style.fontFamily}:${style.fontSize}:${variant}:${weight}`;
    return additionalChars ? `${base}:${additionalChars}` : base;
+diff --git a/lib/module/skia/DigitSlot.js b/lib/module/skia/DigitSlot.js
+index eb3a39ff658b92d3fa9ef57f646b227a3216345a..dcbfb540e11c6617184099dbee227c2f660011a5 100644
+--- a/lib/module/skia/DigitSlot.js
++++ b/lib/module/skia/DigitSlot.js
+@@ -3 +3 @@
+-import { Group, rect, Text as SkiaText } from "@shopify/react-native-skia";
++import { Group, rect, Text as SkiaText } from "react-native-skia";
+diff --git a/lib/module/skia/SkiaNumberFlow.js b/lib/module/skia/SkiaNumberFlow.js
+index 85a97dc5f8aedd92c0dc4fe7fb93ff9f006c0095..b36c3f20dc946e5513687f9834028ddbf7ae58d8 100644
+--- a/lib/module/skia/SkiaNumberFlow.js
++++ b/lib/module/skia/SkiaNumberFlow.js
+@@ -3 +3 @@
+-import { Group, LinearGradient, Paint, Rect as SkiaRect, vec } from "@shopify/react-native-skia";
++import { Group, LinearGradient, Paint, Rect as SkiaRect, vec } from "react-native-skia";
+diff --git a/lib/module/skia/SkiaTimeFlow.js b/lib/module/skia/SkiaTimeFlow.js
+index e4ae4bd3c0010a0645ef88900b406e83219d0fa3..b7d5efa93d99ab5ef178cb94a962745562cfafc6 100644
+--- a/lib/module/skia/SkiaTimeFlow.js
++++ b/lib/module/skia/SkiaTimeFlow.js
+@@ -3 +3 @@
+-import { Group, LinearGradient, Paint, Rect as SkiaRect, vec } from "@shopify/react-native-skia";
++import { Group, LinearGradient, Paint, Rect as SkiaRect, vec } from "react-native-skia";
+diff --git a/lib/module/skia/SymbolSlot.js b/lib/module/skia/SymbolSlot.js
+index 022c1d9856c65c22775b74f716a46eae3f4e2ae8..b2301f963ec6e229191052c7d81e0a84b2b6382e 100644
+--- a/lib/module/skia/SymbolSlot.js
++++ b/lib/module/skia/SymbolSlot.js
+@@ -3 +3 @@
+-import { Group, Text as SkiaText } from "@shopify/react-native-skia";
++import { Group, Text as SkiaText } from "react-native-skia";
+diff --git a/lib/module/skia/useSkiaFont.js b/lib/module/skia/useSkiaFont.js
+index de281ff535db93e3d4fa678daaa6e2ee37021ce1..74eb379b39069c68e42b78dc4fa31540c82432be 100644
+--- a/lib/module/skia/useSkiaFont.js
++++ b/lib/module/skia/useSkiaFont.js
+@@ -3 +3 @@
+-import { matchFont, useFont } from "@shopify/react-native-skia";
++import { matchFont, useFont } from "react-native-skia";
+diff --git a/lib/typescript/skia/renderSlots.d.ts b/lib/typescript/skia/renderSlots.d.ts
+index a31cfb13c9319496255f21414af7ec818f083c91..838ec1f6a7a26740abdfef55483ba226363d9bff 100644
+--- a/lib/typescript/skia/renderSlots.d.ts
++++ b/lib/typescript/skia/renderSlots.d.ts
+@@ -1 +1 @@
+-import type { SkFont } from "@shopify/react-native-skia";
++import type { SkFont } from "react-native-skia";
+diff --git a/lib/typescript/skia/types.d.ts b/lib/typescript/skia/types.d.ts
+index 8d954c18ba17a48285d850fca3a7b95920ddd95e..a1771f7aad5866c0140fd516915c0819fd8cd6f3 100644
+--- a/lib/typescript/skia/types.d.ts
++++ b/lib/typescript/skia/types.d.ts
+@@ -1 +1 @@
+-import type { SkFont } from "@shopify/react-native-skia";
++import type { SkFont } from "react-native-skia";
+diff --git a/lib/typescript/skia/useGlyphMetrics.d.ts b/lib/typescript/skia/useGlyphMetrics.d.ts
+index 9afa3e16516909079483b31f0c19c2535c15b531..b76d0d6174c736431aa741c91093805eb4747b33 100644
+--- a/lib/typescript/skia/useGlyphMetrics.d.ts
++++ b/lib/typescript/skia/useGlyphMetrics.d.ts
+@@ -1 +1 @@
+-import type { SkFont } from "@shopify/react-native-skia";
++import type { SkFont } from "react-native-skia";
+diff --git a/lib/typescript/skia/useSkiaFont.d.ts b/lib/typescript/skia/useSkiaFont.d.ts
+index 2c0521a16467746dcde802dc8b79ff3cc6716ab3..18b1b60570d1fb50555109c4b3096fed43b9af50 100644
+--- a/lib/typescript/skia/useSkiaFont.d.ts
++++ b/lib/typescript/skia/useSkiaFont.d.ts
+@@ -1 +1 @@
+-import type { DataSourceParam, SkFont } from "@shopify/react-native-skia";
++import type { DataSourceParam, SkFont } from "react-native-skia";
+diff --git a/src/skia/DigitSlot.tsx b/src/skia/DigitSlot.tsx
+index 031002da9dc01e72079c2b0b4965f13d8686fbce..88f3b3473f7621a912818fbfe6fec7c85a92c9a9 100644
+--- a/src/skia/DigitSlot.tsx
++++ b/src/skia/DigitSlot.tsx
+@@ -1 +1 @@
+-import { Group, rect, Text as SkiaText } from "@shopify/react-native-skia";
++import { Group, rect, Text as SkiaText } from "react-native-skia";
+diff --git a/src/skia/SkiaNumberFlow.tsx b/src/skia/SkiaNumberFlow.tsx
+index 6ad89900e625a3d294bef3c46bcd0bc518186099..191cf0a59c3f8c9680b282d3cd677e810a235561 100644
+--- a/src/skia/SkiaNumberFlow.tsx
++++ b/src/skia/SkiaNumberFlow.tsx
+@@ -1 +1 @@
+-import { Group, LinearGradient, Paint, Rect as SkiaRect, vec } from "@shopify/react-native-skia";
++import { Group, LinearGradient, Paint, Rect as SkiaRect, vec } from "react-native-skia";
+diff --git a/src/skia/SkiaTimeFlow.tsx b/src/skia/SkiaTimeFlow.tsx
+index af5349b2c3a6cadedcc64f23e3b99f5279cf79c5..47b31848a9d127c74a9319328e120d033e881638 100644
+--- a/src/skia/SkiaTimeFlow.tsx
++++ b/src/skia/SkiaTimeFlow.tsx
+@@ -1 +1 @@
+-import { Group, LinearGradient, Paint, Rect as SkiaRect, vec } from "@shopify/react-native-skia";
++import { Group, LinearGradient, Paint, Rect as SkiaRect, vec } from "react-native-skia";
+diff --git a/src/skia/SymbolSlot.tsx b/src/skia/SymbolSlot.tsx
+index 29b00226f4a26a158830646154919b15f3e5637d..7821217a85c7e50028d68c38c1a0afa7435cb5eb 100644
+--- a/src/skia/SymbolSlot.tsx
++++ b/src/skia/SymbolSlot.tsx
+@@ -1 +1 @@
+-import { Group, Text as SkiaText } from "@shopify/react-native-skia";
++import { Group, Text as SkiaText } from "react-native-skia";
+diff --git a/src/skia/renderSlots.tsx b/src/skia/renderSlots.tsx
+index d46d1efc4386f33dbbbca5d8ae0b4865094e65e8..5b3ea83ac31559ddcf89c2b52a402470e688369f 100644
+--- a/src/skia/renderSlots.tsx
++++ b/src/skia/renderSlots.tsx
+@@ -1 +1 @@
+-import type { SkFont } from "@shopify/react-native-skia";
++import type { SkFont } from "react-native-skia";
+diff --git a/src/skia/types.ts b/src/skia/types.ts
+index 2eb52225186ce163fb6a79b847dc06766183e982..a0541113b861ae13aa0256d6d7c9d2e63be8413a 100644
+--- a/src/skia/types.ts
++++ b/src/skia/types.ts
+@@ -1 +1 @@
+-import type { SkFont } from "@shopify/react-native-skia";
++import type { SkFont } from "react-native-skia";
+diff --git a/src/skia/useGlyphMetrics.ts b/src/skia/useGlyphMetrics.ts
+index 04493480b46c03d03f97cdd2e4c34682740bdb54..ba4e32c708327f63f1f00c36ccded3ed6b0b5463 100644
+--- a/src/skia/useGlyphMetrics.ts
++++ b/src/skia/useGlyphMetrics.ts
+@@ -1 +1 @@
+-import type { SkFont } from "@shopify/react-native-skia";
++import type { SkFont } from "react-native-skia";
+diff --git a/src/skia/useSkiaFont.ts b/src/skia/useSkiaFont.ts
+index 546416df046caa35c71b618ede95876a715e1d9f..0467933b50b2fdc53fbccba4e2523ed197da628f 100644
+--- a/src/skia/useSkiaFont.ts
++++ b/src/skia/useSkiaFont.ts
+@@ -1,2 +1,2 @@
+-import type { DataSourceParam, SkFont } from "@shopify/react-native-skia";
+-import { matchFont, useFont } from "@shopify/react-native-skia";
++import type { DataSourceParam, SkFont } from "react-native-skia";
++import { matchFont, useFont } from "react-native-skia";

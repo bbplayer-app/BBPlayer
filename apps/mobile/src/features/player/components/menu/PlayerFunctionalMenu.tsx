@@ -1,13 +1,14 @@
 import { TvFocusScope } from '@bbplayer/native'
 import { Computed } from '@legendapp/state/react'
 import { TrueSheet } from '@lodev09/react-native-true-sheet'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ScrollViewInstance } from 'react-native'
 import { ScrollView, useWindowDimensions } from 'react-native'
 import { useTheme } from 'react-native-paper'
 
 import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
 import useAppStore from '@/hooks/stores/useAppStore'
+import { usePlayerFunctionalMenuStore } from '@/hooks/stores/usePlayerFunctionalMenuStore'
 import { useDeferredSheetAction } from '@/hooks/ui/useDeferredSheetAction'
 
 import { MusicFunctionalMenu } from './MusicFunctionalMenu'
@@ -15,23 +16,26 @@ import { PodcastFunctionalMenu } from './PodcastFunctionalMenu'
 
 const MAX_HEIGHT_RATIO = 0.6
 
-export function PlayerFunctionalMenu({
-	menuVisible,
-	setMenuVisible,
-}: {
-	menuVisible: boolean
-	setMenuVisible: (visible: boolean) => void
-}) {
+export function PlayerFunctionalMenu() {
+	const menuVisible = usePlayerFunctionalMenuStore((state) => state.isVisible)
+
+	const setMenuVisible = usePlayerFunctionalMenuStore(
+		(state) => state.setVisible,
+	)
+
 	const { colors } = useTheme()
 	const { height: windowHeight } = useWindowDimensions()
 	const pureWhiteBackground = useAppStore((s) => s.settings.pureWhiteBackground)
 	const sheetRef = useRef<TrueSheet>(null)
 	const scrollViewRef = useRef<ScrollViewInstance>(null)
 	const isPresented = useRef(false)
+	const [hasOpened, setHasOpened] = useState(false)
 	const { deferAction, runPendingAction } = useDeferredSheetAction()
 
 	useEffect(() => {
 		if (menuVisible) {
+			// 第一次打开时挂载菜单内容，之后关闭也保留已挂载的树，避免每次打开重新 mount。
+			setHasOpened(true)
 			sheetRef.current?.present().catch(() => {
 				// Ignore error
 			})
@@ -72,6 +76,8 @@ export function PlayerFunctionalMenu({
 		<TrueSheet
 			ref={sheetRef}
 			detents={['auto']}
+			// 首次打开后关闭 lazy，dismiss 时不再卸载菜单内容
+			lazy={!hasOpened}
 			// 菜单项较多时 auto 会几乎撑满屏幕，顶部的项不好够到，限制高度后多出的内容在 ScrollView 里滚动
 			maxContentHeight={windowHeight * MAX_HEIGHT_RATIO}
 			cornerRadius={24}

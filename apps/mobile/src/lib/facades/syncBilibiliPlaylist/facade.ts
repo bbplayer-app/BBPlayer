@@ -1,16 +1,17 @@
+import { fetch as fetchNetInfo } from '@react-native-community/netinfo'
 import { err, errAsync, okAsync, Result, ResultAsync } from 'neverthrow'
 
 import type { bilibiliApi as BilibiliApiService } from '@/lib/api/bilibili/api'
 import { av2bv, bv2av } from '@/lib/api/bilibili/utils'
 import type { AppDatabase } from '@/lib/db/db'
-import type { DatabaseError, ServiceError } from '@/lib/errors'
+import { type DatabaseError, ServiceError } from '@/lib/errors'
 import type { FacadeError } from '@/lib/errors/facade'
 import {
 	createFacadeError,
 	createSyncTaskAlreadyRunningError,
 } from '@/lib/errors/facade'
 import { createValidationError } from '@/lib/errors/service'
-import type { BilibiliApiError } from '@/lib/errors/thirdparty/bilibili'
+import { BilibiliApiError } from '@/lib/errors/thirdparty/bilibili'
 import type { ArtistService } from '@/lib/services/artistService'
 import type { PlaylistService } from '@/lib/services/playlistService'
 import type { TrackService } from '@/lib/services/trackService'
@@ -18,8 +19,16 @@ import { type TraceParent, traceOperationResult } from '@/lib/tracing'
 import type { BilibiliCollectionAllContents } from '@/types/apis/bilibili'
 import type { Playlist, Track } from '@/types/core/media'
 import log from '@/utils/log'
+import { isActuallyOffline, isNetworkError } from '@/utils/network'
 import toast from '@/utils/toast'
 
+import {
+	type BatchSyncProgress,
+	type BatchSyncReport,
+	type BatchSyncTarget,
+	runBatchSync,
+} from './batch'
+import { isRateLimitCode, isUnreachable } from './failures'
 import { runFavoriteSync } from './favorite'
 import type { PlaylistSyncProgress } from './types'
 
@@ -87,6 +96,43 @@ export class SyncBilibiliPlaylistFacade {
 	 * @param track Track 对象
 	 */
 	public addTrackToLocal(track: Track) {
+		// 共享歌单可能只提供歌手名。优先复用本地关联，缺失时只补 UP 主信息。
+		if (track.source === 'bilibili' && !track.artist?.remoteId?.trim()) {
+			return this.trackService
+				.getTrackByBilibiliMetadata(track.bilibiliMetadata)
+				.orElse((error) => {
+					if (error instanceof ServiceError && error.type === 'TrackNotFound') {
+						return okAsync(null)
+					}
+
+					return errAsync(error)
+				})
+				.andThen((existing) => {
+					if (existing?.artist) return okAsync(existing)
+
+					return this.bilibiliApi
+						.getVideoDetails({ bvid: track.bilibiliMetadata.bvid })
+						.andThen(({ owner }) => {
+							if (!owner?.mid || !owner.name) {
+								return errAsync(createValidationError('视频缺少 UP 主信息'))
+							}
+
+							return this.artistService.findOrCreateArtist({
+								source: 'bilibili',
+								remoteId: String(owner.mid),
+								name: owner.name,
+								avatarUrl: owner.face,
+							})
+						})
+						.andThen((artist) =>
+							this.trackService.findOrCreateTrack({
+								...track,
+								artistId: artist.id,
+							}),
+						)
+				})
+		}
+
 		if (!track.artist) return errAsync(createValidationError('artist 不存在'))
 
 		return this.artistService
@@ -584,6 +630,79 @@ export class SyncBilibiliPlaylistFacade {
 				return okAsync(undefined)
 			}
 		}
+	}
+
+	/**
+	 * 按传入的顺序依次同步多个歌单，规则见 {@link runBatchSync}。
+	 * 单个歌单成功或失败都不弹提示，由调用方根据返回值统一展示。
+	 */
+	public async syncMany(
+		targets: readonly BatchSyncTarget[],
+		{
+			expandMultiPage,
+			signal,
+			onProgress,
+			parent,
+		}: {
+			expandMultiPage: boolean
+			signal: AbortSignal
+			onProgress?: (progress: BatchSyncProgress) => void
+			parent?: TraceParent
+		},
+	): Promise<BatchSyncReport> {
+		const batchLogger = log.extend('[Facade/SyncMany]')
+
+		const report = await runBatchSync({
+			targets,
+			signal,
+			sync: async (target, index) => {
+				const reportProgress = (detail: PlaylistSyncProgress | null) =>
+					onProgress?.({ target, index, total: targets.length, detail })
+
+				reportProgress(null)
+
+				return await this.sync(
+					target.remoteSyncId,
+					target.type,
+					reportProgress,
+					expandMultiPage,
+					parent,
+				)
+			},
+			isOffline: async () => isActuallyOffline(await fetchNetInfo()),
+			isRateLimited: (error) =>
+				error instanceof BilibiliApiError &&
+				isRateLimitCode(error.data.msgCode),
+			isUnreachable: (error) =>
+				error instanceof BilibiliApiError && isUnreachable(error),
+		})
+
+		for (const { target, error } of report.failed) {
+			const attributes = {
+				'playlist.id': target.id,
+				'playlist.type': target.type,
+			}
+
+			// 和单独同步时一致：断网、没有联网权限不算 bug
+			if (isNetworkError(error)) {
+				batchLogger.warning(
+					'playlist.batch_sync.item_network_error',
+					attributes,
+					error,
+				)
+			} else {
+				batchLogger.error('playlist.batch_sync.item_failed', attributes, error)
+			}
+		}
+
+		batchLogger.info('playlist.batch_sync.finished', {
+			'playlist.succeeded_count': report.succeeded.length,
+			'playlist.failed_count': report.failed.length,
+			'playlist.skipped_count': report.skipped.length,
+			'playlist.stop_reason': report.stopReason ?? 'none',
+		})
+
+		return report
 	}
 
 	public get dbInstance() {

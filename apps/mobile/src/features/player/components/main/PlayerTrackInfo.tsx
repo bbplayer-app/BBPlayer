@@ -1,10 +1,9 @@
 import { useIsPlaying, useSpectrumVisualizerEnabled } from '@bbplayer/orpheus'
-import { Computed } from '@legendapp/state/react'
-import type { ImageRef } from 'expo-image'
-import { Image } from 'expo-image'
+import { Computed, useValue } from '@legendapp/state/react'
 import { LinearGradient } from 'expo-linear-gradient'
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState, useRef, useLayoutEffect } from 'react'
 import {
+	type ViewInstance,
 	Pressable,
 	StyleSheet,
 	TouchableOpacity,
@@ -13,10 +12,12 @@ import {
 } from 'react-native'
 import SquircleView from 'react-native-fast-squircle'
 import { Text, TouchableRipple, useTheme } from 'react-native-paper'
+import Animated, { clamp, useAnimatedStyle } from 'react-native-reanimated'
 
 import IconButton from '@/components/common/IconButton'
 import SkinThumbUpBurst from '@/features/player/components/visuals/SkinThumbUpBurst'
 import { SpectrumVisualizer } from '@/features/player/components/visuals/SpectrumVisualizer'
+import { usePlayerExpansion } from '@/features/player/PlayerExpansion'
 import { useThumbUpVideo } from '@/hooks/mutations/bilibili/video'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import { useGetVideoIsThumbUp } from '@/hooks/queries/bilibili/video'
@@ -29,17 +30,120 @@ import {
 } from '@/theme/dimensions'
 import { getGradientColors } from '@/utils/color'
 
-export function TrackInfo({
+function TrackLikeButton({ bvid }: { bvid: string }) {
+	const { colors } = useTheme()
+	const { active$ } = usePlayerExpansion()
+	const active = useValue(active$)
+	const [thumbUpBurstSignal, setThumbUpBurstSignal] = useState(0)
+	const activeSkin = useActiveSkin()
+
+	const { data: isThumbUp, isPending: isThumbUpPending } = useGetVideoIsThumbUp(
+		active ? bvid : undefined,
+	)
+
+	const { mutate: doThumbUpAction } = useThumbUpVideo()
+
+	function onThumbUpPress() {
+		if (isThumbUpPending) return
+
+		if (!isThumbUp) setThumbUpBurstSignal((signal) => signal + 1)
+		doThumbUpAction({ bvid, like: !isThumbUp })
+	}
+
+	return (
+		<View style={styles.thumbUpButtonContainer}>
+			<SkinThumbUpBurst
+				skin={activeSkin}
+				playSignal={thumbUpBurstSignal}
+			/>
+			<IconButton
+				testID='player-thumb-up'
+				icon={isThumbUp ? 'heart' : 'heart-outline'}
+				size={24}
+				iconColor={isThumbUp ? colors.error : colors.onSurfaceVariant}
+				onPress={onThumbUpPress}
+			/>
+		</View>
+	)
+}
+
+export const TrackInfo = memo(function TrackInfo({
 	onArtistPress,
 	onPressCover,
-	coverRef,
+	hasArtwork,
 }: {
 	onArtistPress: () => void
 	onPressCover?: () => void
-	coverRef: ImageRef | null
+	hasArtwork: boolean
 }) {
 	const { colors } = useTheme()
+
+	const {
+		miniTitlePosition,
+		contentRef,
+		progress,
+		cover,
+		title,
+		titleHandoff,
+		titleTravel,
+	} = usePlayerExpansion()
+
+	const artworkRef = useRef<ViewInstance>(null)
+	const titleRef = useRef<ViewInstance>(null)
+
 	const [coverArea, setCoverArea] = useState({ width: 0, height: 0 })
+
+	const maxCoverHeight = coverArea.width
+		? Math.max(0, coverArea.width - 32)
+		: undefined
+
+	function measureTargets() {
+		const content = contentRef.current
+
+		// 首轮布局还没按可用宽度限制封面高度，标题位置是临时值。
+		if (
+			!content ||
+			maxCoverHeight === undefined ||
+			coverArea.height > maxCoverHeight + 1
+		) {
+			return
+		}
+
+		artworkRef.current?.measureLayout(content, (x, y, size) => {
+			cover.set({ x: x + size / 2, y: y + size / 2, size })
+		})
+		titleRef.current?.measureLayout(content, (x, y) => title.set({ x, y }))
+	}
+
+	useLayoutEffect(measureTargets, [
+		coverArea,
+		maxCoverHeight,
+		contentRef,
+		cover,
+		title,
+	])
+
+	const spectrumReveal = useAnimatedStyle(() => ({
+		opacity: clamp((progress.value - 0.9) / 0.1, 0, 1),
+	}))
+
+	const titleReveal = useAnimatedStyle(() => {
+		const remaining = 1 - titleTravel.value
+
+		return {
+			opacity: titleHandoff.value,
+			transformOrigin: 'left top',
+			transform: [
+				{
+					translateX: (miniTitlePosition.value.x - title.value.x) * remaining,
+				},
+				{
+					translateY: (miniTitlePosition.value.y - title.value.y) * remaining,
+				},
+				{ scale: 1 - (8 / 22) * remaining },
+			],
+		}
+	})
 
 	const colorScheme = useColorScheme()
 	const isDark: boolean = colorScheme === 'dark'
@@ -47,21 +151,9 @@ export function TrackInfo({
 	const currentTrack = useCurrentTrack()
 	const isPlaying = useIsPlaying()
 	const [isTitleExpanded, setIsTitleExpanded] = useState(false)
-	const [thumbUpBurstSignal, setThumbUpBurstSignal] = useState(0)
-	const activeSkin = useActiveSkin()
 	const pureWhiteBackground = useAppStore((s) => s.settings.pureWhiteBackground)
 
 	const enableSpectrumVisualizer = useSpectrumVisualizerEnabled()
-
-	const { data: isThumbUp, isPending: isThumbUpPending } = useGetVideoIsThumbUp(
-		currentTrack?.source === 'bilibili'
-			? currentTrack?.bilibiliMetadata.bvid
-			: undefined,
-	)
-
-	const { mutate: doThumbUpAction } = useThumbUpVideo()
-
-	const isBilibiliVideo = currentTrack?.source === 'bilibili'
 
 	const { color1, color2 } = getGradientColors(
 		currentTrack?.title ?? '',
@@ -73,19 +165,6 @@ export function TrackInfo({
 		(currentTrack.title.length > 0
 			? currentTrack?.title.charAt(0).toUpperCase()
 			: undefined)
-
-	const onThumbUpPress = () => {
-		if (isThumbUpPending || !isBilibiliVideo || !currentTrack) return
-
-		if (!isThumbUp) {
-			setThumbUpBurstSignal((signal) => signal + 1)
-		}
-
-		doThumbUpAction({
-			bvid: currentTrack.bilibiliMetadata.bvid,
-			like: !isThumbUp,
-		})
-	}
 
 	useEffect(() => {
 		setIsTitleExpanded(false)
@@ -121,7 +200,7 @@ export function TrackInfo({
 							style={[
 								styles.coverContainer,
 								// Keep the original cover block height on roomy screens; shrink on small ones.
-								{ maxHeight: Math.max(0, coverArea.width - 32) },
+								{ maxHeight: maxCoverHeight },
 							]}
 							onLayout={({ nativeEvent }) => setCoverArea(nativeEvent.layout)}
 							onPress={onPressCover}
@@ -130,9 +209,10 @@ export function TrackInfo({
 								!podcast &&
 								enableSpectrumVisualizer &&
 								coverSize > 0 && (
-									<View
+									<Animated.View
 										style={[
 											StyleSheet.absoluteFill,
+											spectrumReveal,
 											{ alignItems: 'center', justifyContent: 'center' },
 										]}
 									>
@@ -141,8 +221,11 @@ export function TrackInfo({
 											size={coverSize}
 											color={colors.primary}
 										/>
-									</View>
+									</Animated.View>
 								)}
+							{!showCover && (
+								<View onLayout={() => cover.set({ x: 0, y: 0, size: 0 })} />
+							)}
 							{showCover && (
 								<TouchableOpacity
 									activeOpacity={0.8}
@@ -159,64 +242,61 @@ export function TrackInfo({
 									style={{ width: coverSize, height: coverSize }}
 									testID='player-cover'
 								>
-									<SquircleView
-										style={{
-											width: coverSize,
-											height: coverSize,
-											borderRadius: coverBorderRadius,
-											overflow: 'hidden',
-										}}
-										cornerSmoothing={SQUIRCLE_CORNER_SMOOTHING}
+									<Animated.View
+										ref={artworkRef}
+										collapsable={false}
+										onLayout={measureTargets}
+										style={[StyleSheet.absoluteFill, spectrumReveal]}
 									>
-										{pureWhiteBackground ? (
-											<View
-												style={[
-													styles.coverGradient,
-													{ backgroundColor: colors.background },
-												]}
-												testID='player-cover-placeholder'
-											>
-												<Text>
-													{onPressCover
-														? podcast
-															? '查看字幕'
-															: '查看歌词'
-														: '歌曲封面'}
-												</Text>
-											</View>
-										) : !coverRef ? (
-											<LinearGradient
-												colors={[color1, color2]}
-												style={[
-													styles.coverGradient,
-													{ borderRadius: coverBorderRadius },
-												]}
-												start={{ x: 0, y: 0 }}
-												end={{ x: 1, y: 1 }}
-											>
-												<Text
-													style={[
-														styles.coverPlaceholderText,
-														{ fontSize: Math.max(1, coverSize * 0.45) },
-													]}
-												>
-													{firstChar}
-												</Text>
-											</LinearGradient>
-										) : (
-											<Image
-												source={coverRef}
+										{(pureWhiteBackground || !hasArtwork) && (
+											<SquircleView
 												style={{
 													width: coverSize,
 													height: coverSize,
 													borderRadius: coverBorderRadius,
+													overflow: 'hidden',
 												}}
-												recyclingKey={currentTrack.uniqueKey}
-												cachePolicy={'disk'}
-												transition={300}
-											/>
+												cornerSmoothing={SQUIRCLE_CORNER_SMOOTHING}
+											>
+												{pureWhiteBackground ? (
+													<View
+														style={[
+															styles.coverGradient,
+															{ backgroundColor: colors.background },
+														]}
+														testID='player-cover-placeholder'
+													>
+														<Text>
+															{onPressCover
+																? podcast
+																	? '查看字幕'
+																	: '查看歌词'
+																: '歌曲封面'}
+														</Text>
+													</View>
+												) : (
+													<LinearGradient
+														colors={[color1, color2]}
+														style={[
+															styles.coverGradient,
+															{ borderRadius: coverBorderRadius },
+														]}
+														start={{ x: 0, y: 0 }}
+														end={{ x: 1, y: 1 }}
+													>
+														<Text
+															style={[
+																styles.coverPlaceholderText,
+																{ fontSize: Math.max(1, coverSize * 0.45) },
+															]}
+														>
+															{firstChar}
+														</Text>
+													</LinearGradient>
+												)}
+											</SquircleView>
 										)}
-									</SquircleView>
+									</Animated.View>
 								</TouchableOpacity>
 							)}
 						</Pressable>
@@ -226,54 +306,51 @@ export function TrackInfo({
 
 			<View style={styles.trackInfoContainer}>
 				<View style={styles.trackTitleContainer}>
-					<View style={styles.trackTitleTextContainer}>
-						<TouchableRipple
-							onPress={() => setIsTitleExpanded((expanded) => !expanded)}
-						>
-							<Text
-								variant='titleLarge'
-								style={styles.trackTitle}
-								numberOfLines={isTitleExpanded ? 3 : 1}
-								ellipsizeMode='tail'
-							>
-								{currentTrack.title}
-							</Text>
-						</TouchableRipple>
-						{currentTrack.artist?.name && (
+					<Animated.View
+						ref={titleRef}
+						collapsable={false}
+						onLayout={measureTargets}
+						style={styles.trackTitleTextContainer}
+					>
+						<Animated.View style={titleReveal}>
 							<TouchableRipple
-								testID='player-artist'
-								onPress={onArtistPress}
+								onPress={() => setIsTitleExpanded((expanded) => !expanded)}
 							>
 								<Text
-									variant='bodyMedium'
-									style={{ color: colors.onSurfaceVariant }}
-									numberOfLines={1}
+									variant='titleLarge'
+									style={styles.trackTitle}
+									numberOfLines={isTitleExpanded ? 3 : 1}
+									ellipsizeMode='tail'
 								>
-									{currentTrack.artist.name}
+									{currentTrack.title}
 								</Text>
 							</TouchableRipple>
-						)}
-					</View>
-					{isBilibiliVideo && (
-						<View style={styles.thumbUpButtonContainer}>
-							<SkinThumbUpBurst
-								skin={activeSkin}
-								playSignal={thumbUpBurstSignal}
-							/>
-							<IconButton
-								testID='player-thumb-up'
-								icon={isThumbUp ? 'heart' : 'heart-outline'}
-								size={24}
-								iconColor={isThumbUp ? colors.error : colors.onSurfaceVariant}
-								onPress={onThumbUpPress}
-							/>
-						</View>
+							{currentTrack.artist?.name && (
+								<TouchableRipple
+									testID='player-artist'
+									onPress={onArtistPress}
+								>
+									<Text
+										variant='bodyMedium'
+										style={{ color: colors.onSurfaceVariant }}
+										numberOfLines={1}
+									>
+										{currentTrack.artist.name}
+									</Text>
+								</TouchableRipple>
+							)}
+						</Animated.View>
+					</Animated.View>
+					{currentTrack.source === 'bilibili' && (
+						<TrackLikeButton bvid={currentTrack.bilibiliMetadata.bvid} />
 					)}
 				</View>
 			</View>
 		</View>
 	)
-}
+})
+
+TrackInfo.displayName = 'TrackInfo'
 
 const styles = StyleSheet.create({
 	container: {

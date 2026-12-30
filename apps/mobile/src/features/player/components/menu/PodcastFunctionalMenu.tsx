@@ -1,14 +1,17 @@
 import { RepeatMode } from '@bbplayer/orpheus'
 import { useRouter } from 'expo-router'
+import { memo } from 'react'
 import { Divider, List, useTheme } from 'react-native-paper'
 
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useCurrentTrackSource from '@/hooks/player/useCurrentTrackSource'
 import {
-	usePlaybackOptions,
+	useRepeatMode,
 	setPlayerRepeatMode,
 	setPlayerShuffleMode,
 } from '@/hooks/player/usePlaybackOptions'
+import { useShuffleMode } from '@/hooks/queries/orpheus'
 import { usePlayerCommentsPaneStore } from '@/hooks/stores/usePlayerCommentsPaneStore'
+import { usePlayerStore } from '@/hooks/stores/usePlayerStore'
 import { useResponsiveLayout } from '@/hooks/ui/useResponsiveLayout'
 import { toastAndLogError } from '@/utils/error-handling'
 
@@ -23,37 +26,53 @@ import {
 	type PlayerMenuContentProps,
 } from './PlayerMenuContent'
 
-export function PodcastFunctionalMenu({ onAction }: PlayerMenuContentProps) {
-	const currentTrack = useCurrentTrack()
+const HIGH_FREQ_ROW_STYLE = { paddingBottom: 12 }
+
+const PodcastCommentsButton = memo(function PodcastCommentsButton({
+	onAction,
+}: PlayerMenuContentProps) {
+	const source = useCurrentTrackSource()
 	const router = useRouter()
 	const { isTwoPane } = useResponsiveLayout()
 
+	if (source !== 'bilibili') return null
+
+	return (
+		<HighFreqButton
+			testID='player-menu-comments'
+			label='评论区'
+			icon='comment-text-outline'
+			onPress={() =>
+				onAction(() => {
+					const currentTrack = usePlayerStore.getState().internalTrack
+
+					if (currentTrack?.source !== 'bilibili') return
+
+					// 宽屏播放器里评论以侧边面板展示，不另开页面。
+					if (isTwoPane) {
+						usePlayerCommentsPaneStore.setState({ isOpen: true })
+
+						return
+					}
+
+					router.navigate({
+						pathname: '/comments/[bvid]',
+						params: { bvid: currentTrack.bilibiliMetadata.bvid },
+					})
+				})
+			}
+		/>
+	)
+})
+
+export const PodcastFunctionalMenu = memo(function PodcastFunctionalMenu({
+	onAction,
+}: PlayerMenuContentProps) {
 	return (
 		<>
-			<HighFreqRow style={{ paddingBottom: 12 }}>
+			<HighFreqRow style={HIGH_FREQ_ROW_STYLE}>
 				<PlayerDownloadButton onAction={onAction} />
-				{currentTrack?.source === 'bilibili' && (
-					<HighFreqButton
-						testID='player-menu-comments'
-						label='评论区'
-						icon='comment-text-outline'
-						onPress={() =>
-							onAction(() => {
-								// 宽屏播放器里评论以侧边面板展示，不另开页面。
-								if (isTwoPane) {
-									usePlayerCommentsPaneStore.setState({ isOpen: true })
-
-									return
-								}
-
-								router.navigate({
-									pathname: '/comments/[bvid]',
-									params: { bvid: currentTrack.bilibiliMetadata.bvid },
-								})
-							})
-						}
-					/>
-				)}
+				<PodcastCommentsButton onAction={onAction} />
 			</HighFreqRow>
 			<PlayerModeSwitch onAction={onAction} />
 			<PodcastPlaybackSettings />
@@ -63,13 +82,14 @@ export function PodcastFunctionalMenu({ onAction }: PlayerMenuContentProps) {
 			<ShareSongAction onAction={onAction} />
 		</>
 	)
-}
+})
 
 const report = (error: unknown) =>
 	toastAndLogError('更新播放设置失败', error, 'Player.Mode')
 
-function PodcastPlaybackSettings() {
-	const { shuffle, repeat } = usePlaybackOptions()
+const PodcastPlaybackSettings = memo(function PodcastPlaybackSettings() {
+	const { data: shuffle = false } = useShuffleMode()
+	const repeat = useRepeatMode()
 	const { colors } = useTheme()
 
 	return (
@@ -129,4 +149,4 @@ function PodcastPlaybackSettings() {
 			/>
 		</>
 	)
-}
+})

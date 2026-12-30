@@ -39,10 +39,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
 	beatSkipLabel,
 	echoSkipLabel,
+	effectLabels,
+	programStats,
+	transitionLabel,
 	skipReasonLabel,
 	TRANSITION_MODE_LABELS,
 } from '@/features/player/utils/transition'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { MAX_WIDTH } from '@/hooks/ui/useResponsiveLayout'
 import { AUTOMIX_FEEDBACK_ENABLED_KEY } from '@/lib/player/transitionFeedback'
 import { mmkv } from '@/utils/mmkv-instance'
@@ -91,6 +94,11 @@ const MODE_LABEL_MAP = new Map<string, string>(
 )
 
 const outcomeLabel = (k: string) => OUTCOME_LABEL_MAP.get(k) ?? k
+
+function generationLabel(generation: number) {
+	return 'Gen ' + (generation >= 60 ? (generation / 10).toFixed(1) : generation)
+}
+
 const modeLabel = (k: string) => MODE_LABEL_MAP.get(k) ?? k
 
 function parseRecords(json: string): TransitionHistoryRecord[] {
@@ -679,9 +687,27 @@ function Stats({
 			done,
 			beatMix,
 			outcomes: countBy(records, (r) => r.outcome),
-			modes: countBy(done, (r) => r.plan?.mode),
+			modes: countBy(done, (r) => r.plan && transitionLabel(r.plan)),
 			sources: countBy(done, (r) => r.plan?.source),
-			beatSkips: countBy(done, (r) => r.plan?.beatSkip ?? 'beat_mix'),
+			beatSkips: countBy(done, (r) =>
+				r.plan?.mode === 'beat_mix'
+					? 'beat_mix'
+					: (r.plan?.beatSkip ?? '未对拍'),
+			),
+			effects: countBy(
+				done.flatMap((r) => (r.plan ? effectLabels(r.plan) : [])),
+				(label) => label,
+			),
+			generations: countBy(done, (r) => {
+				const model = r.automix
+
+				if (!model?.modelGeneration) return null
+
+				return (
+					generationLabel(model.modelGeneration) +
+					(model.usedModel === false ? ' · 回退' : '')
+				)
+			}),
 			skipReasons: countBy(
 				records.filter((r) => r.outcome !== 'done'),
 				(r) => `${r.outcome}:${r.reason ?? '?'}`,
@@ -775,13 +801,22 @@ function Stats({
 				{s.modes.map(([key, n]) => (
 					<CountRow
 						key={key}
-						label={modeLabel(key)}
+						label={key}
 						count={n}
 						total={doneN}
 						theme={theme}
 					/>
 				))}
 				<Divider style={styles.divider} />
+				{s.generations.map(([key, n]) => (
+					<CountRow
+						key={key}
+						label={key}
+						count={n}
+						total={doneN}
+						theme={theme}
+					/>
+				))}
 				{s.sources.map(([key, n]) => (
 					<CountRow
 						key={key}
@@ -812,6 +847,24 @@ function Stats({
 					</>
 				) : null}
 			</Card>
+			{s.effects.length > 0 && (
+				<Card
+					title='叠加效果'
+					subtitle='同一次过渡可以组合多种效果'
+					icon='tune'
+					theme={theme}
+				>
+					{s.effects.map(([key, n]) => (
+						<CountRow
+							key={key}
+							label={key}
+							count={n}
+							total={doneN}
+							theme={theme}
+						/>
+					))}
+				</Card>
+			)}
 			<Card
 				title='对拍'
 				subtitle={`对拍 ${s.beatMix.length} 次`}
@@ -983,7 +1036,7 @@ function RecordDetail({
 
 	if (p) {
 		rows.push(
-			['方式', `${TRANSITION_MODE_LABELS[p.mode] ?? p.mode} · ${p.source}`],
+			['方式', `${transitionLabel(p)} · ${p.source}`],
 			[
 				'没对拍',
 				p.beatSkip ? `${beatSkipLabel(p.beatSkip)}（${p.beatSkip}）` : '—',
@@ -1001,6 +1054,8 @@ function RecordDetail({
 				`${fmt(p.inOffsetMs, 0, 'ms')} / ${fmt(p.inFadeMs, 0, 'ms')}`,
 			],
 		)
+
+		for (const { label, value } of programStats(p)) rows.push([label, value])
 
 		if (p.mode === 'beat_mix') {
 			rows.push(
@@ -1069,7 +1124,7 @@ function RecordDetail({
 		rows.push(
 			[
 				'模型',
-				`${a.modelGeneration ? `v${a.modelGeneration} · ` : ''}${modeLabel(a.modelMode.toLowerCase())} ${fmt(a.modelCutMs / 1000, 2, 's')} · 分 ${fmt(a.modelScore, 2)} → ${fmt(a.biasedScore, 2)}${a.usedModel === false ? ' · 未采用（回退）' : ''}`,
+				`${a.modelGeneration ? `${generationLabel(a.modelGeneration)} · ` : ''}${a.usedModel && p ? transitionLabel(p) : modeLabel(a.modelMode.toLowerCase())} ${fmt(a.modelCutMs / 1000, 2, 's')} · 分 ${fmt(a.modelScore, 2)} → ${fmt(a.biasedScore, 2)}${a.usedModel === false ? ' · 未采用（回退）' : ''}`,
 			],
 			['偏置', bias || '无'],
 			[
@@ -1107,7 +1162,14 @@ function RecordItem({
 
 	const summary =
 		record.outcome === 'done' && p
-			? `${TRANSITION_MODE_LABELS[p.mode] ?? p.mode}${p.mode === 'beat_mix' && p.mixBeats ? ` ${p.mixBeats}拍` : ''}${p.wash ? ' · 冲刷' : ''}${p.beatSkip ? ` · ${beatSkipLabel(p.beatSkip)}` : ''}`
+			? [
+					transitionLabel(p) + (p.mixBeats ? ' ' + p.mixBeats + ' 拍' : ''),
+					...effectLabels(p),
+					p.wash && '冲刷',
+					beatSkipLabel(p.beatSkip),
+				]
+					.filter(Boolean)
+					.join(' · ')
 			: `${OUTCOME_LABELS[record.outcome]}${record.reason ? ` · ${reasonLabel(record)}` : ''}`
 
 	const from = `${trackName(record.from)}${record.from?.artist ? ` · ${record.from.artist}` : ''}`
@@ -1142,7 +1204,7 @@ function RecordItem({
 					/>
 					<Text
 						variant='titleSmall'
-						numberOfLines={1}
+						numberOfLines={2}
 						style={styles.recordTitle}
 					>
 						{summary}
@@ -1193,7 +1255,7 @@ export default function TransitionDebugScreen() {
 	const theme = useTheme()
 	const router = useRouter()
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const [tab, setTab] = useState<Tab>('records')
 	const [records, setRecords] = useState<TransitionHistoryRecord[]>([])
 
@@ -1334,7 +1396,7 @@ export default function TransitionDebugScreen() {
 		await Orpheus.clearTransitionHistory()
 		setRecords([])
 		setStatsRecords([])
-		setCounts({ total: 0, outcomes: {} })
+		setCounts((previous) => ({ ...previous, total: 0, outcomes: {} }))
 		setHasMore(false)
 		toast.success('已清空')
 	}
@@ -1395,7 +1457,16 @@ export default function TransitionDebugScreen() {
 		<View style={styles.container}>
 			<Appbar.Header elevated={false}>
 				<Appbar.BackAction onPress={() => router.back()} />
-				<Appbar.Content title='过渡调试' />
+				<Appbar.Content
+					title={
+						counts?.modelGeneration === undefined
+							? '过渡调试'
+							: '过渡调试 · ' +
+								(counts.modelGeneration === null
+									? '规则回退'
+									: generationLabel(counts.modelGeneration))
+					}
+				/>
 				<Appbar.Action
 					icon='refresh'
 					onPress={refresh}

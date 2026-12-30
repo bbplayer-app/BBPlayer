@@ -271,14 +271,6 @@ export default ({ config }: ConfigContext): ExpoConfig => {
 				assets: ['./assets/images/media3_notification_small_icon.png'],
 			}),
 			expoFont(),
-			[
-				'react-native-edge-to-edge',
-				{
-					android: {
-						parentTheme: 'Material3',
-					},
-				},
-			],
 			expoWebBrowser(),
 			expoSqlite(),
 			expoRouter(),

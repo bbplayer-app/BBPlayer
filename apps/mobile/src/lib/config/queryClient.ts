@@ -3,7 +3,7 @@ import { QueryCache, QueryClient } from '@tanstack/react-query'
 import { router } from 'expo-router'
 
 import { type WebDavBackupConfig } from '@/hooks/queries/backup'
-import { WebDavError } from '@/lib/backup/webdav-client'
+import { WebDavError } from '@/lib/backup/webdav-error'
 import { ThirdPartyError } from '@/lib/errors'
 import { BilibiliApiError } from '@/lib/errors/thirdparty/bilibili'
 import { toastAndLogError } from '@/utils/error-handling'

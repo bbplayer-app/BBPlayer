@@ -413,6 +413,7 @@ export default function UploaderPage() {
 				style={[styles.searchbarContainer, searchbarAnimatedStyle]}
 			>
 				<SearchBar
+					mode='view'
 					placeholder='搜索歌曲'
 					onChangeText={setSearchQuery}
 					value={searchQuery}

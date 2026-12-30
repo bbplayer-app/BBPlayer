@@ -27,15 +27,15 @@ minimumReleaseAgeExclude:
   - miniflare@5.20261110.0-beta
   - wrangler@4.160.0
 patchedDependencies:
-  '@ark/schema': patches/@ark__schema.patch
+  '@expo/ui@59.0.6': patches/@expo__ui@59.0.6.patch
   '@nandorojo/galeria@3.1.0': patches/@nandorojo__galeria@3.1.0.patch
   '@react-native-masked-view/masked-view': patches/@react-native-masked-view__masked-view.patch
-  expo-updates@58.0.21: patches/expo-updates@58.0.21.patch
-  metro-runtime@0.87.1: patches/metro-runtime@0.87.1.patch
-  metro@0.87.1: patches/metro@0.87.1.patch
+  expo-observe@59.0.5: patches/expo-observe@59.0.5.patch
+  expo-sqlite@59.0.3: patches/expo-sqlite@59.0.3.patch
+  expo-updates@59.0.3: patches/expo-updates@59.0.3.patch
   number-flow-react-native@0.5.1: patches/number-flow-react-native@0.5.1.patch
-  react-native-gesture-handler@3.5.0: patches/react-native-gesture-handler@3.5.0.patch
-  react-native-pager-view@10.0.0: patches/react-native-pager-view@10.0.0.patch
-  react-native-paper@5.15.4: patches/react-native-paper@5.15.4.patch
-  react-native-screens@4.30.1: patches/react-native-screens@4.30.1.patch
+  react-native-gesture-handler@3.5.2: patches/react-native-gesture-handler@3.5.2.patch
+  react-native-pager-view@10.0.4: patches/react-native-pager-view@10.0.4.patch
+  react-native-paper@5.15.5: patches/react-native-paper@5.15.5.patch
+  react-native-screens@4.31.0: patches/react-native-screens@4.31.0.patch
   rn-newarch-svga-player@1.1.16: patches/rn-newarch-svga-player@1.1.16.patch

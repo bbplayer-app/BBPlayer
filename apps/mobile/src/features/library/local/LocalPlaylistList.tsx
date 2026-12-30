@@ -8,8 +8,9 @@ import { MenuView } from '@/components/common/FunctionalMenu'
 import IconButton from '@/components/common/IconButton'
 import { DataFetchingError } from '@/features/library/shared/DataFetchingError'
 import { useLibraryGrid } from '@/features/library/shared/useLibraryGrid'
+import { usePlaylistReturnTarget } from '@/features/library/shared/usePlaylistReturnTarget'
 import { LocalPlaylistListSkeleton } from '@/features/library/skeletons/LibraryTabSkeleton'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import {
 	usePlaylistLists,
 	useSearchPlaylists,
@@ -17,7 +18,9 @@ import {
 import useAppStore from '@/hooks/stores/useAppStore'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import { useMenuActions } from '@/hooks/ui/useMenuActions'
+import { selectBatchSyncTargets } from '@/lib/facades/syncBilibiliPlaylist/batch'
 import type { Playlist } from '@/types/core/media'
+import toast from '@/utils/toast'
 
 import LocalPlaylistItem from './LocalPlaylistItem'
 
@@ -41,21 +44,32 @@ const MERGE_PLAYLIST_ICON = Icon.select({
 	android: import('@expo/material-symbols/merge.xml'),
 })
 
-const renderPlaylistItem = ({
-	item,
-}: {
-	item: Playlist & { isToView?: boolean }
-}) => <LocalPlaylistItem item={item} />
+const SYNC_ALL_ICON = Icon.select({
+	ios: 'arrow.triangle.2.circlepath',
+	android: import('@expo/material-symbols/sync.xml'),
+})
 
 const LocalPlaylistListComponent = memo(() => {
 	const { colors } = useTheme()
 	const { columns } = useLibraryGrid()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const [refreshing, setRefreshing] = useState(false)
 	const [searchQuery, setSearchQuery] = useState('')
 	const deferredSearchQuery = useDeferredValue(searchQuery)
 	const openModal = useModalStore((state) => state.open)
 	const hasBilibiliCookie = useAppStore((state) => state.hasBilibiliCookie)
+
+	const { listRef, rememberPlaylist } = usePlaylistReturnTarget(haveTrack)
+
+	const renderPlaylistItem = useCallback(
+		({ item }: { item: Playlist & { isToView?: boolean } }) => (
+			<LocalPlaylistItem
+				item={item}
+				onOpen={rememberPlaylist}
+			/>
+		),
+		[rememberPlaylist],
+	)
 
 	const {
 		data: playlists,
@@ -103,6 +117,18 @@ const LocalPlaylistListComponent = memo(() => {
 		setRefreshing(false)
 	}
 
+	const handleSyncAll = () => {
+		const targets = selectBatchSyncTargets(playlists ?? [])
+
+		if (targets.length === 0) {
+			toast.info('还没有从 Bilibili 同步来的歌单')
+
+			return
+		}
+
+		openModal('SyncAllFromBilibili', { targets }, { dismissible: false })
+	}
+
 	const menuActions = useMenuActions([
 		{
 			title: '新建播放列表',
@@ -123,7 +149,12 @@ const LocalPlaylistListComponent = memo(() => {
 		{
 			title: '动态合并歌单',
 			image: MERGE_PLAYLIST_ICON,
-			onPress: () => openModal('MergePlaylists', undefined),
+			onPress: () => openModal('MergePlaylists', {}),
+		},
+		{
+			title: '同步全部歌单',
+			image: SYNC_ALL_ICON,
+			onPress: handleSyncAll,
 		},
 	])
 
@@ -179,6 +210,7 @@ const LocalPlaylistListComponent = memo(() => {
 				}}
 			>
 				<LegendList
+					ref={listRef}
 					numColumns={columns}
 					contentContainerStyle={{ paddingBottom: haveTrack ? 90 : 10 }}
 					showsVerticalScrollIndicator={false}

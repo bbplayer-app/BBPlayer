@@ -1,12 +1,7 @@
-import {
-	Canvas,
-	Path,
-	Skia,
-	type SkPathBuilder,
-} from '@shopify/react-native-skia'
 import dayjs from 'dayjs'
 import { type ReactNode, useMemo } from 'react'
 import { Pressable, StyleSheet } from 'react-native'
+import { Canvas, Path, Skia, type SkPathBuilder } from 'react-native-skia'
 import Svg, { Text as SvgText } from 'react-native-svg'
 
 import type { HeatMapProps } from '../types'

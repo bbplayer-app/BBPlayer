@@ -21,7 +21,7 @@ import { useSettingsSplit } from '@/components/layout/SettingsNavigation'
 import StorageUsageChart, {
 	type StorageSegment,
 } from '@/features/storage/StorageUsageChart'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { useStorageUsage } from '@/hooks/queries/native/storage'
 import { useScreenTransitionReady } from '@/hooks/router/useScreenTransitionReady'
 import useAppStore from '@/hooks/stores/useAppStore'
@@ -70,7 +70,7 @@ export default function StorageSettingsPage() {
 	const split = useSettingsSplit()
 	const colors = useTheme().colors
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const isAndroid = Platform.OS === 'android'
 	const isReady = useScreenTransitionReady()
 	const [isClearing, setIsClearing] = useState(false)

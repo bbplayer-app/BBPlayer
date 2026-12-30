@@ -1,14 +1,35 @@
 package expo.modules.orpheus.service
 
+import expo.modules.orpheus.mixer.BandIsolator
+import expo.modules.orpheus.mixer.MixSide
+import expo.modules.orpheus.mixer.MixTarget
+import expo.modules.orpheus.mixer.TempoRamp
+import expo.modules.orpheus.mixer.TransitionShape
 import kotlin.math.abs
+import kotlin.math.roundToLong
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
 
+internal data class ExitWindow(
+    val outgoing: Double,
+    val incoming: Double,
+    val after: Double,
+    val riseDb: Double,
+) {
+    // Preserve a receding vocal across the swap. A competing voice or attack needs space.
+    val score: Double
+        get() {
+            if (outgoing < 0.4 || incoming >= 0.75) return 0.0
+            val decline = (outgoing - after).coerceAtLeast(0.0)
+            return decline * (1 - 0.5 * incoming) * (1 - riseDb.coerceIn(0.0, 12.0) / 24)
+        }
+}
+
 /**
- * 把一次候选过渡解析成 [FeatureSchema] 的 37 维向量。
+ * 把一次候选过渡解析成 [FeatureSchema] 指定版本的向量。
  *
  * 只依赖已经解码好的 [Envelope] 和可选的整曲语义数据；不读数据库、不做 Android IO，
  * 因此离线 bench 和手机上可以调用同一个实现。
@@ -33,8 +54,26 @@ object TransitionFeatureResolver {
         plan: TransitionPlanner.Plan,
         tail: SideProfile,
         head: SideProfile,
+        version: Int = FeatureSchema.VERSION,
     ): DoubleArray {
-        val f = FeatureSchema.blank()
+        if (version == FeatureSchema.PROGRAM_VERSION) {
+            val cost = if (plan.automation == null) null else tail.envelope?.let {
+                TransitionContinuity.create(it, head.envelope)?.measure(plan)
+            }
+            return ProgramFeatures.resolve(plan, tail, head, cost)
+        }
+        return resolveEnvelope(plan, tail, head, version, includeGlobal = true)
+    }
+
+    internal fun resolveEnvelope(
+        plan: TransitionPlanner.Plan,
+        tail: SideProfile,
+        head: SideProfile,
+        version: Int,
+        includeGlobal: Boolean,
+    ): DoubleArray {
+        val f = DoubleArray(FeatureSchema.names(version).size) { Double.NaN }
+        val legacy = version == FeatureSchema.LEGACY_VERSION
         val mode = plan.mode
 
         f[FeatureSchema.IS_BEAT_MIX] = bool(mode == TransitionPlanner.Mode.BEAT_MIX)
@@ -45,7 +84,7 @@ object TransitionFeatureResolver {
         f[FeatureSchema.IS_FADE_IN] = bool(mode == TransitionPlanner.Mode.FADE_IN)
 
         val overlap = overlapWindow(plan)
-        val speed = if (plan.mode == TransitionPlanner.Mode.BEAT_MIX) plan.auxSpeed.coerceAtLeast(0.1) else 1.0
+        val speed = if (plan.scheduleByMedia) plan.auxSpeed.coerceAtLeast(0.1) else 1.0
         val overlapSec = overlap?.let { (it.second - it.first).coerceAtLeast(0) / 1000.0 / speed } ?: 0.0
         f[FeatureSchema.OVERLAP_SEC] = overlapSec
         f[FeatureSchema.OVERLAP_BEATS] = plan.mixBeats?.toDouble() ?: Double.NaN
@@ -63,7 +102,9 @@ object TransitionFeatureResolver {
 
         val tailVocal = tail.envelope?.vocal
         val headVocal = head.envelope?.vocal
-        if (overlap == null) {
+        if (!legacy) {
+            routedFeatures(f, plan, tail.envelope, head.envelope)
+        } else if (overlap == null) {
             // 没有重叠窗口时，重叠时长和能量鼓包的真实值就是 0，而不是“缺失”。
             // 均值没有窗口可统计，仍保留为 NaN，避免被模型读成“交接时完全没人声”。
             f[FeatureSchema.WIN_VOCAL_OVERLAP_SEC] = 0.0
@@ -99,14 +140,26 @@ object TransitionFeatureResolver {
         f[FeatureSchema.WIN_LOUD_JUMP_ABS_DB] =
             if (aEdge != null && bEdge != null) abs(bEdge - aEdge) else Double.NaN
 
-        // 对拍候选是按拍点直接摆好的，残差为 0；其他模式记录为了对齐把入口挪了多远
-        f[FeatureSchema.GRID_ALIGN_ERR_MS] = plan.beats?.let {
-            if (plan.mode == TransitionPlanner.Mode.BEAT_MIX) 0.0 else abs(it.shiftMs).toDouble()
-        } ?: Double.NaN
-        f[FeatureSchema.IS_PHRASE_ALIGNED] = if (plan.beats == null) {
-            Double.NaN
+        if (legacy) {
+            // 对拍候选是按拍点直接摆好的，残差为 0；其他模式记录为了对齐把入口挪了多远
+            f[FeatureSchema.GRID_ALIGN_ERR_MS] = plan.beats?.let {
+                if (plan.scheduleByMedia) 0.0 else abs(it.shiftMs).toDouble()
+            } ?: Double.NaN
+            f[FeatureSchema.IS_PHRASE_ALIGNED] = if (plan.beats == null) {
+                Double.NaN
+            } else {
+                bool(plan.tailGrid != null && plan.headGrid != null && plan.tailGrid != "beat" && plan.headGrid != "beat")
+            }
         } else {
-            bool(plan.tailGrid != null && plan.headGrid != null && plan.tailGrid != "beat" && plan.headGrid != "beat")
+            f[FeatureSchema.TAIL_GRID_LEVEL] = gridLevel(plan.tailGrid)
+            f[FeatureSchema.HEAD_GRID_LEVEL] = gridLevel(plan.headGrid)
+            f[FeatureSchema.DENSITY_OVERLAP] =
+                min(plan.tailDensityDb ?: Double.NaN, plan.headDensityDb ?: Double.NaN)
+            if (mode == TransitionPlanner.Mode.BEAT_MIX && plan.beats != null) {
+                // beatMix 枚举原速或精确匹配速度，按交接中点至边缘估计累计漂移。
+                val residual = if (speed == 1.0) plan.beats.tempoDiffPct / 100 else 0.0
+                f[FeatureSchema.MAX_BEAT_DRIFT_MS] = plan.outFadeMs * residual
+            }
         }
 
         val tailBpm = tail.envelope?.beats?.bpm
@@ -144,6 +197,8 @@ object TransitionFeatureResolver {
 
         f[FeatureSchema.A_PERC] = finiteOrNaN(tail.envelope?.beats?.grid?.percussion)
         f[FeatureSchema.B_PERC] = finiteOrNaN(head.envelope?.beats?.grid?.percussion)
+        // Program scoring only uses local features. Skip two whole-envelope sorts per candidate.
+        if (!includeGlobal) return f
         f[FeatureSchema.MACRO_LOUD_DIFF_ABS_DB] = macroLoudDiff(tail, head)
 
         f[FeatureSchema.EFFNET_COSINE_SIM] =
@@ -153,10 +208,120 @@ object TransitionFeatureResolver {
         f[FeatureSchema.GENRE_ROCK_MAX] = genreExtreme(tail.tags, head.tags, "rock", min = false)
         f[FeatureSchema.GENRE_BALLAD_MAX] = balladMax(tail.tags, head.tags)
 
-        f[FeatureSchema.A_BLOCK_MS] = tail.envelope?.blockUs?.takeIf { it > 0 }?.let { it / 1000.0 } ?: Double.NaN
-        f[FeatureSchema.B_BLOCK_MS] = head.envelope?.blockUs?.takeIf { it > 0 }?.let { it / 1000.0 } ?: Double.NaN
+        if (legacy) {
+            f[FeatureSchema.A_BLOCK_MS] = tail.envelope?.blockUs?.takeIf { it > 0 }?.let { it / 1000.0 } ?: Double.NaN
+            f[FeatureSchema.B_BLOCK_MS] = head.envelope?.blockUs?.takeIf { it > 0 }?.let { it / 1000.0 } ?: Double.NaN
+        }
+        return f
+    }
 
-        return FeatureSchema.check(f)
+    private fun gridLevel(label: String?): Double = when (label) {
+        "beat" -> 0.0
+        "bar" -> 1.0
+        "half_phrase" -> 2.0
+        "phrase" -> 3.0
+        else -> Double.NaN
+    }
+
+    /** 换低音前后各两拍，分别映射到出歌和入歌的媒体时间。 */
+    internal fun exitWindow(
+        plan: TransitionPlanner.Plan, tail: Envelope?, head: Envelope?, pivot: Long, beat: Long,
+    ): ExitWindow? = exitWindow(
+        plan.cutMs, plan.inStartMs, plan.auxSpeed, plan.transitionShape(1_000_000).inOffsetFrames,
+        tail, head, pivot, beat,
+    )
+
+    internal fun exitWindow(
+        cutMs: Long, inStartMs: Long, speed: Double, offset: Long,
+        tail: Envelope?, head: Envelope?, pivot: Long, beat: Long,
+    ): ExitWindow? {
+        val voiceA = tail?.vocal ?: return null
+        val voiceB = head?.vocal ?: return null
+        val ramp = TempoRamp.DURATION_MS * 1000.0
+        fun outgoing(us: Long) = cutMs * 1000 +
+            TempoRamp.outputToInput(us.toDouble(), speed, ramp).roundToLong()
+        fun incoming(us: Long) = inStartMs * 1000 + us - offset
+        val start = pivot - 2 * beat
+        val end = pivot + 2 * beat
+        if (voiceA.at(outgoing(start)) == null || voiceA.at(outgoing(end)) == null ||
+            voiceB.at(incoming(start)) == null || voiceB.at(incoming(end)) == null) return null
+        val beforeDb = meanPowerDb(head, incoming(start) / 1000.0, incoming(pivot) / 1000.0) ?: return null
+        val afterDb = meanPowerDb(head, incoming(pivot) / 1000.0, incoming(end) / 1000.0) ?: return null
+        val window = ExitWindow(
+            meanVocal(voiceA, outgoing(start), outgoing(pivot)) ?: return null,
+            meanVocal(voiceB, incoming(start), incoming(end)) ?: return null,
+            meanVocal(voiceA, outgoing(pivot), outgoing(end)) ?: return null,
+            afterDb - beforeDb,
+        )
+        return window.takeIf { it.score.isFinite() && it.riseDb.isFinite() }
+    }
+
+    /** 整个双轨干声区间，包括下一首已推满、上一首尚未退完的部分。 */
+    private fun routedFeatures(f: DoubleArray, plan: TransitionPlanner.Plan, tail: Envelope?, head: Envelope?) {
+        val rate = 48_000
+        val shape = plan.transitionShape(rate)
+        val start = shape.inOffsetFrames
+        val end = shape.holdFrames + shape.fadeFrames
+        val length = (end - start).coerceAtLeast(0L)
+        f[FeatureSchema.OVERLAP_SEC] = length.toDouble() / rate
+        if (length == 0L) {
+            f[FeatureSchema.ROUTED_VOCAL_OVERLAP_SEC] = 0.0
+            f[FeatureSchema.ROUTED_VOCAL_OVERLAP_MEAN] = 0.0
+            f[FeatureSchema.FADED_ENERGY_BUMP_DB] = 0.0
+            return
+        }
+        val automation = plan.automation?.compile(rate)
+        val bands = FloatArray(3)
+        val ramp = TempoRamp.DURATION_MS * rate / 1000.0
+        val step = WINDOW_STEP_US * rate / 1_000_000
+        var vocalFrames = 0L
+        var conflict = 0.0
+        var peakPower = 0.0
+        var cursor = start
+        while (cursor < end) {
+            val width = min(step, end - cursor)
+            val frame = cursor + width / 2
+            cursor += width
+            val media = TempoRamp.outputToInput(frame.toDouble(), plan.auxSpeed, ramp)
+            val aUs = plan.cutMs * 1000 + (media * 1_000_000 / rate).roundToLong()
+            val bUs = plan.inStartMs * 1000 + (frame - start) * 1_000_000 / rate
+            val gainA = shape.outgoingGain(frame).toDouble() * (automation?.value(MixSide.OUT, MixTarget.GAIN, frame) ?: 1f)
+            val gainB = shape.incomingGain(frame).toDouble() * (automation?.value(MixSide.IN, MixTarget.GAIN, frame) ?: 1f)
+            val a = tail?.vocal?.at(aUs)
+            val b = head?.vocal?.at(bUs)
+            if (a != null && b != null) {
+                shape.outgoingBands(frame, bands)
+                val midA = gainA * bands[BandIsolator.MID] * (automation?.value(MixSide.OUT, MixTarget.MID, frame) ?: 1f)
+                shape.incomingBands(frame, bands)
+                val midB = gainB * bands[BandIsolator.MID] * (automation?.value(MixSide.IN, MixTarget.MID, frame) ?: 1f)
+                conflict += width * midA * midB * a * b
+                vocalFrames += width
+            }
+            val dbA = tail?.let { blockValue(it, aUs / 1000.0) }
+            val dbB = head?.let { blockValue(it, bUs / 1000.0) }
+            if (dbA != null && dbB != null) {
+                val power = gainA * gainA * 10.0.pow(dbA / 10) + gainB * gainB * 10.0.pow(dbB / 10)
+                peakPower = max(peakPower, power)
+            }
+        }
+        // 缺失的模型窗口不能当成无人声。曲线覆盖不足一半时保留缺失值。
+        if (vocalFrames * 2 >= length) {
+            f[FeatureSchema.ROUTED_VOCAL_OVERLAP_SEC] = conflict / rate
+            f[FeatureSchema.ROUTED_VOCAL_OVERLAP_MEAN] = conflict / vocalFrames
+        }
+        f[FeatureSchema.WIN_VOCAL_A_MEAN] = meanVocal(tail?.vocal,
+            plan.cutMs * 1000 + (TempoRamp.outputToInput(start.toDouble(), plan.auxSpeed, ramp) * 1_000_000 / rate).roundToLong(),
+            plan.cutMs * 1000 + (TempoRamp.outputToInput(end.toDouble(), plan.auxSpeed, ramp) * 1_000_000 / rate).roundToLong(),
+        ) ?: Double.NaN
+        f[FeatureSchema.WIN_VOCAL_B_MEAN] = meanVocal(head?.vocal, plan.inStartMs * 1000,
+            plan.inStartMs * 1000 + length * 1_000_000 / rate,
+        ) ?: Double.NaN
+        if (peakPower > 0) {
+            val aRef = meanPowerDb(tail, plan.cutMs - EDGE_SEC * 1000, plan.cutMs.toDouble())
+            val bRef = meanPowerDb(head, plan.inStartMs.toDouble(), plan.inStartMs + EDGE_SEC * 1000)
+            val ref = listOfNotNull(aRef, bRef).maxOrNull() ?: return
+            f[FeatureSchema.FADED_ENERGY_BUMP_DB] = 10 * log10(peakPower) - ref
+        }
     }
 
     private fun bool(value: Boolean): Double = if (value) 1.0 else 0.0
@@ -207,7 +372,7 @@ object TransitionFeatureResolver {
         return if (n == 0) null else 10 * log10(sum / n)
     }
 
-    private fun loudP90(env: Envelope?): Double? {
+    internal fun loudP90(env: Envelope?): Double? {
         val values = env?.db?.asSequence()
             ?.filter { it.isFinite() && it > FLOOR_DB }
             ?.map { it.toDouble() }
@@ -360,4 +525,24 @@ object TransitionFeatureResolver {
         val y = score(b) ?: return Double.NaN
         return max(x, y)
     }
+}
+
+/** 预定的输出帧时间轴。运行中的 Android 混音器还会根据解码进度微调。 */
+internal fun TransitionPlanner.Plan.transitionShape(rate: Int, duckGain: Float = VocalDuck.gain(this)): TransitionShape {
+    fun frames(ms: Long) = ms * rate / 1000
+    val ramp = TempoRamp.DURATION_MS * rate / 1000.0
+    fun media(ms: Long): Long =
+        TempoRamp.inputToOutput(frames(ms).toDouble(), auxSpeed, ramp).roundToLong()
+    return TransitionShape(
+        holdFrames = media(outHoldMs),
+        fadeFrames = frames(outFadeMs).coerceAtLeast(1),
+        inOffsetFrames = media(inOffsetMs),
+        inFadeFrames = frames(inFadeMs),
+        bassSwapFrames = bassSwapMs?.let { media(it) } ?: -1L,
+        bassRampFrames = (TransitionShape.BASS_SWAP_RAMP_US * rate / 1_000_000).coerceAtLeast(1),
+        echoDelayFrames = echoDelayMs?.let { frames(it) } ?: 0L,
+        washBeforeFrames = if (wash) frames(TransitionPlanner.WASH_BEFORE_MS) else 0L,
+        washAfterFrames = if (wash) frames(TransitionPlanner.WASH_AFTER_MS) else 0L,
+        vocalDuckGain = duckGain,
+    )
 }

@@ -5,7 +5,7 @@ buildscript {
     dependencies {
         classpath("org.jetbrains.kotlin:kotlin-serialization:${kotlinVersion}")
         // Room 的注解处理（分析缓存库，见 service/AnalysisDatabase.kt）；版本跟着根项目的 Kotlin 走
-        classpath("com.google.devtools.ksp:symbol-processing-gradle-plugin:${rootProject.findProperty('kspVersion') ?: '2.2.10-2.0.2'}")
+        classpath("com.google.devtools.ksp:symbol-processing-gradle-plugin:${rootProject.findProperty('kspVersion') ?: '2.3.7'}")
     }
 }
 
@@ -61,11 +61,14 @@ android {
     lintOptions {
         abortOnError false
     }
-    kotlinOptions {
-        freeCompilerArgs += [
+}
+
+kotlin {
+    compilerOptions {
+        freeCompilerArgs.addAll(
             "-opt-in=kotlin.io.encoding.ExperimentalEncodingApi",
             "-opt-in=kotlinx.serialization.ExperimentalSerializationApi"
-        ]
+        )
     }
 }
 
@@ -76,6 +79,8 @@ ksp {
 }
 
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20180813'
     implementation project(':bbplayer-native')
     implementation 'com.github.HChenX:SuperLyricApi:2.4'
     implementation "androidx.media3:media3-exoplayer:1.9.0"

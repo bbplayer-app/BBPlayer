@@ -7,7 +7,7 @@ import { Appbar, Divider, Searchbar, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import ActivityIndicator from '@/components/common/ActivityIndicator'
-import useCurrentTrack from '@/hooks/player/useCurrentTrack'
+import useHasCurrentTrack from '@/hooks/player/useHasCurrentTrack'
 import { useOpenSourceLibraries } from '@/hooks/queries/native/licenses'
 
 // 列表里同时有 JS 包和原生库，自己的 workspace 包不算第三方组件
@@ -78,7 +78,7 @@ export default function OpenSourceLicensesPage() {
 	const router = useRouter()
 	const { colors } = useTheme()
 	const insets = useSafeAreaInsets()
-	const haveTrack = useCurrentTrack()
+	const haveTrack = useHasCurrentTrack()
 	const { data, isPending, isError } = useOpenSourceLibraries()
 	const [query, setQuery] = useState('')
 	const [expandedId, setExpandedId] = useState<string | null>(null)
