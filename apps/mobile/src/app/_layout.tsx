@@ -453,6 +453,10 @@ function RootLayout() {
 								options={{ headerShown: false }}
 							/>
 							<Stack.Screen
+								name='history/log'
+								options={{ headerShown: false }}
+							/>
+							<Stack.Screen
 								name='download'
 								options={{ headerShown: false }}
 							/>
