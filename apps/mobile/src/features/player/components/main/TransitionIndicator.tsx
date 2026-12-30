@@ -35,7 +35,7 @@ import { prefetchTransitionTrack } from '@/features/player/hooks/useTransitionTr
 import {
 	formatCountdown,
 	transitionDetail,
-	TRANSITION_MODE_LABELS,
+	transitionLabel,
 } from '@/features/player/utils/transition'
 import * as Haptics from '@/utils/haptics'
 
@@ -135,7 +135,7 @@ function ChipCountdown({ plan }: { plan: TransitionPlan }) {
 function ChipText({ info }: { info: TransitionInfo }) {
 	const { colors } = useTheme()
 	const plan = info.plan
-	const name = plan ? TRANSITION_MODE_LABELS[plan.mode] : '过渡'
+	const name = plan ? transitionLabel(plan) : '过渡'
 	const style = { color: colors.onSurfaceVariant }
 
 	if (info.phase === 'planned' && plan) {
@@ -508,9 +508,7 @@ export const TransitionIndicator = memo(function TransitionIndicator({
 		),
 	}))
 
-	const title = panelInfo.plan
-		? TRANSITION_MODE_LABELS[panelInfo.plan.mode]
-		: '过渡'
+	const title = panelInfo.plan ? transitionLabel(panelInfo.plan) : '过渡'
 
 	return (
 		<>

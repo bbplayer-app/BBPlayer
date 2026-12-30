@@ -13,6 +13,26 @@ import kotlin.math.sqrt
  * 混音的纯 DSP 部分：过渡曲线、低音交换滤波、压中频、功率归一和限幅、环形缓冲。
  * 不依赖 Android / Media3，[OrpheusMixer] 实时用，桌面评测台（automix-lab/bench，仓库外）离线用同一份代码。
  */
+/** 线性变速斜坡。单位可用帧或时间，但输入和斜坡必须一致。 */
+internal object TempoRamp {
+    const val DURATION_MS = 2500L
+
+    fun outputToInput(output: Double, target: Double, ramp: Double): Double {
+        if (target == 1.0) return output
+        val elapsed = minOf(output, ramp)
+        return elapsed + (target - 1) * elapsed * elapsed / (2 * ramp) + (output - elapsed) * target
+    }
+
+    fun inputToOutput(input: Double, target: Double, ramp: Double, initial: Double = 1.0): Double {
+        if (input <= 0 || initial == target) return input / initial
+        val rampInput = ramp * (initial + target) / 2
+        if (input >= rampInput) return ramp + (input - rampInput) / target
+        // 用有理化的二次方程根，避免变速幅度很小时两数相减丢精度。
+        val step = (target - initial) / ramp
+        return 2 * input / (initial + sqrt(initial * initial + 2 * step * input))
+    }
+}
+
 /** 下一首第 [k] 帧的淡入增益：等功率曲线 sin */
 internal fun fadeInGain(k: Long, frames: Long): Float =
     if (k >= frames) 1f else sin(PI / 2 * k / frames).toFloat()
@@ -118,7 +138,11 @@ internal open class TransitionShape(
      * 中频从进来到换低音那拍平滑推满，低音在换低音那拍才放出来。整体淡入另外乘 [incomingGain]
      */
     fun incomingBands(k: Long, dst: FloatArray) {
-        val swapStart = if (bassSwapFrames >= 0) bassSwapFrames - bassRampFrames / 2 else inOffsetFrames + inFadeFrames
+        if (bassSwapFrames < 0) {
+            dst.fill(1f)
+            return
+        }
+        val swapStart = bassSwapFrames - bassRampFrames / 2
         dst[BandIsolator.LOW] = 1f - outgoingLow(k)
         dst[BandIsolator.MID] = smoothRamp(k, inOffsetFrames, swapStart)
         dst[BandIsolator.HIGH] = 1f

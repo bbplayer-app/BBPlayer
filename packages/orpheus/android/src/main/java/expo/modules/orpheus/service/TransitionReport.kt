@@ -1,5 +1,6 @@
 package expo.modules.orpheus.service
 
+import expo.modules.orpheus.mixer.MixTarget
 import kotlin.math.log10
 import kotlin.math.pow
 
@@ -17,6 +18,23 @@ object TransitionReport {
 
     fun plan(plan: TransitionPlanner.Plan): Map<String, Any?> = mapOf(
         "mode" to plan.mode.name.lowercase(),
+        "program" to plan.automation?.let { program ->
+            mapOf(
+                "delayMs" to program.delayUs.takeIf {
+                    program.lanes.any { lane -> lane.target == MixTarget.DELAY_SEND }
+                }?.div(1000.0),
+                "tailMs" to program.tailUs / 1000.0,
+                "lanes" to program.lanes.map { lane ->
+                    mapOf(
+                        "side" to lane.side.name.lowercase(),
+                        "target" to lane.target.name.lowercase(),
+                        "points" to lane.points.map { point ->
+                            mapOf("ms" to point.us / 1000.0, "value" to point.value.toDouble())
+                        },
+                    )
+                },
+            )
+        },
         "source" to plan.source,
         "beatSkip" to plan.beatSkip,
         "cutMs" to plan.cutMs.toDouble(),

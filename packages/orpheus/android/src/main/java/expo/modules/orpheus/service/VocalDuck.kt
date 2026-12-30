@@ -21,7 +21,7 @@ object VocalDuck {
     fun gainForClash(clash: Double?): Float =
         10.0.pow(MAX_DB * amount(clash) / 20.0).toFloat()
 
-    /** 只有 BEAT_MIX 会 duck；其余模式返回 1 */
+    /** Gen 8 通过自动化控制中频，避免再次衰减 */
     fun gain(plan: TransitionPlanner.Plan): Float =
-        if (plan.mode == TransitionPlanner.Mode.BEAT_MIX) gainForClash(plan.vocalClash) else 1f
+        if (plan.automation == null && plan.mode == TransitionPlanner.Mode.BEAT_MIX) gainForClash(plan.vocalClash) else 1f
 }
