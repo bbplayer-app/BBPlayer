@@ -8,12 +8,16 @@ function dismiss() {
 }
 
 export default function SegmentSheet({
+	description,
+	footer,
 	title,
 	onDone,
 	saving,
 	children,
 	onClose,
 }: {
+	description?: ReactNode
+	footer?: (dismiss: () => void) => React.ReactElement
 	title: string
 	onDone?: (dismiss: () => void) => void
 	saving?: boolean
@@ -31,6 +35,7 @@ export default function SegmentSheet({
 			detents={['auto']}
 			cornerRadius={24}
 			backgroundColor={colors.elevation.level1}
+			footer={footer?.(dismiss)}
 			scrollableRef={scroll}
 			onDidDismiss={onClose}
 			style={{ flex: 1 }}
@@ -74,6 +79,8 @@ export default function SegmentSheet({
 						</>
 					)}
 				</View>
+
+				{description}
 				<ScrollView
 					ref={scroll}
 					nestedScrollEnabled
@@ -81,8 +88,8 @@ export default function SegmentSheet({
 					contentContainerStyle={{
 						paddingHorizontal: 20,
 						paddingTop: 8,
-						paddingBottom: 48,
-						gap: 14,
+						paddingBottom: footer ? 12 : 48,
+						gap: footer ? 4 : 14,
 					}}
 				>
 					{children(dismiss)}

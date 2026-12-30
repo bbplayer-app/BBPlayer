@@ -25,7 +25,7 @@ interface Props {
 	stop: () => void
 	sample: (point: number, until?: number) => void
 	status: PreviewStatus
-	preview: (range: SegmentRange) => void
+	preview: (range: SegmentRange, next?: SegmentRange) => void
 	close: () => void
 	apply: (end: number, start: number) => void
 }
@@ -46,6 +46,12 @@ export default function BoundaryEditor({
 }: Props) {
 	const { colors } = useTheme()
 	const playing = useStore(status, (state) => state.active)
+
+	const joining = useStore(
+		status,
+		(state) => state.active && state.kind === 'transition',
+	)
+
 	const loading = useStore(status, (state) => state.loading)
 	const [edge, setEdge] = useState(1)
 	const [endMs, setEnd] = useState(previous.endMs)
@@ -67,6 +73,8 @@ export default function BoundaryEditor({
 
 	const result = useRef<SegmentRange | undefined>(undefined)
 	const gap = startMs - endMs
+	const outro = { startMs: Math.max(previous.startMs, endMs - 3000), endMs }
+	const intro = { startMs, endMs: Math.min(next.endMs, startMs + 3000) }
 	const overlapStart = Math.max(startMs, previous.startMs)
 	const overlapEnd = Math.min(endMs, next.endMs)
 
@@ -236,31 +244,29 @@ export default function BoundaryEditor({
 					</GestureHandlerRootView>
 					<Button
 						mode='contained-tonal'
-						disabled={!valid}
-						loading={loading}
-						icon={playing ? 'stop' : 'play'}
+						disabled={joining || (!playing && !valid)}
+						loading={!joining && loading}
+						icon={playing && !joining ? 'stop' : 'play'}
 						onPress={() =>
-							playing
-								? stop()
-								: preview(
-										edge === 0
-											? {
-													startMs: Math.max(previous.startMs, endMs - 3000),
-													endMs,
-												}
-											: {
-													startMs,
-													endMs: Math.min(next.endMs, startMs + 3000),
-												},
-									)
+							playing ? stop() : preview(edge === 0 ? outro : intro)
 						}
 					>
-						{playing
+						{playing && !joining
 							? '停止试听'
 							: edge === 0
 								? '试听上一首结尾'
 								: '试听下一首开头'}
 					</Button>
+					{gap > 0 && (
+						<Button
+							disabled={!joining && (playing || !valid)}
+							loading={joining && loading}
+							icon={joining ? 'stop' : 'play'}
+							onPress={() => (joining ? stop() : preview(outro, intro))}
+						>
+							{joining ? '停止试听' : '试听跳过后的效果'}
+						</Button>
+					)}
 				</>
 			)}
 		</SegmentSheet>

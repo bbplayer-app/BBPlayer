@@ -81,7 +81,7 @@ interface Options {
 	ab: SegmentRange
 	original: SegmentRange
 	loop: boolean
-	position: number
+	trimCursor: CutCursor
 	pieces: Piece[]
 	cursor: CutCursor
 	reset: () => void
@@ -94,7 +94,7 @@ export function useSegmentDraft({
 	ab,
 	original,
 	loop,
-	position,
+	trimCursor,
 	pieces,
 	cursor,
 	reset,
@@ -124,8 +124,11 @@ export function useSegmentDraft({
 	}, [key])
 
 	useLayoutEffect(() => {
-		function schedule({ index, point }: ReturnType<CutCursor['getState']>) {
+		function schedule() {
 			if (finished.current) return
+
+			const { index, point } = cursor.getState()
+			const position = trimCursor.getState().point
 
 			const hasAB =
 				loop ||
@@ -153,10 +156,16 @@ export function useSegmentDraft({
 			timer.current = setTimeout(flush, 450)
 		}
 
-		if (mounted.current) schedule(cursor.getState())
+		if (mounted.current) schedule()
 		mounted.current = true
 
-		return cursor.subscribe(schedule)
+		const unsubscribeCuts = cursor.subscribe(schedule)
+		const unsubscribeTrim = trimCursor.subscribe(schedule)
+
+		return () => {
+			unsubscribeCuts()
+			unsubscribeTrim()
+		}
 	}, [
 		ab,
 		cursor,
@@ -167,7 +176,7 @@ export function useSegmentDraft({
 		mode,
 		original,
 		pieces,
-		position,
+		trimCursor,
 	])
 
 	useLayoutEffect(() => {

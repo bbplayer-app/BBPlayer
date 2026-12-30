@@ -598,6 +598,7 @@ interface BilibiliCommentsResponse {
 		name: string
 	}
 	replies: BilibiliCommentItem[] | null
+	top_replies?: BilibiliCommentItem[] | null
 	top: {
 		upper: BilibiliCommentItem | null
 		admin: BilibiliCommentItem | null

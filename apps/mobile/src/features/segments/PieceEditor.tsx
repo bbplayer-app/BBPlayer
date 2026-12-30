@@ -26,12 +26,12 @@ import {
 	type SegmentRange,
 } from './timeline'
 import type { useCuts } from './useCuts'
+import type { PreviewStatus } from './useSegmentPreview'
 
 export default function PieceEditor({
 	cuts,
 	duration,
-	active,
-	loading,
+	status,
 	originalCover,
 	onDelete,
 	preview,
@@ -39,13 +39,22 @@ export default function PieceEditor({
 }: {
 	cuts: ReturnType<typeof useCuts>
 	duration: number
-	active: boolean
-	loading: boolean
+	status: PreviewStatus
 	originalCover?: string | null
 	onDelete: () => void
 	preview: (range: SegmentRange) => void
 	close: () => void
 }) {
+	const active = useStore(
+		status,
+		(state) => state.active && state.kind === 'range',
+	)
+
+	const loading = useStore(
+		status,
+		(state) => state.loading && state.kind === 'range',
+	)
+
 	const { pieces, cursor } = cuts
 	const index = useStore(cursor, (state) => state.index)
 	const piece = pieces[index]
@@ -325,7 +334,7 @@ export default function PieceEditor({
 										dismiss()
 									}}
 								>
-									删除此段
+									移除此段
 								</Button>
 							</View>
 						</>

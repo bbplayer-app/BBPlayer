@@ -9,9 +9,14 @@ import toast from '@/utils/toast'
 
 import type { SegmentRange } from './timeline'
 
-type Listen = 'sample' | 'continuous' | 'piece' | 'range'
+type Listen = 'sample' | 'continuous' | 'piece' | 'range' | 'transition'
 
-type PreviewState = { active: boolean; loading: boolean; kind: Listen }
+type PreviewState = {
+	active: boolean
+	loading: boolean
+	kind: Listen
+	pieceIndex?: number
+}
 
 export type PreviewStatus = StoreApi<PreviewState>
 
@@ -30,7 +35,13 @@ export function useSegmentPreview(
 	)
 
 	const current = useRef<
-		{ id: string; update: (ms: number) => void; startMs: number } | undefined
+		| {
+				id: string
+				update: (ms: number) => void
+				startMs: number
+				onEnded?: () => void
+		  }
+		| undefined
 	>(undefined)
 
 	// A paused session retains its item and buffer. Only leaving the editor or
@@ -68,6 +79,12 @@ export function useSegmentPreview(
 					return
 				}
 
+				if (event.state === 'ended' && request.onEnded) {
+					request.onEnded()
+
+					return
+				}
+
 				if (event.state === 'ended') request.update(request.startMs)
 
 				status.setState({ active: false, loading: false })
@@ -97,7 +114,13 @@ export function useSegmentPreview(
 		}, [status, fail, release]),
 	)
 
-	function play({ startMs, endMs }: SegmentRange, kind: Listen = 'range') {
+	function play(
+		{ startMs, endMs }: SegmentRange,
+		target:
+			| { kind: Exclude<Listen, 'piece'> }
+			| { kind: 'piece'; pieceIndex: number } = { kind: 'range' },
+		onEnded?: () => void,
+	) {
 		const url = getInternalPlayUri(track)
 
 		if (!url || !('previewPlay' in Orpheus)) {
@@ -116,8 +139,13 @@ export function useSegmentPreview(
 		}
 
 		const id = String(++nextRequest)
-		current.current = { id, update: onPosition, startMs }
-		status.setState({ active: true, loading: true, kind })
+		current.current = { id, update: onPosition, startMs, onEnded }
+		status.setState({
+			active: true,
+			loading: true,
+			kind: target.kind,
+			pieceIndex: target.kind === 'piece' ? target.pieceIndex : undefined,
+		})
 		onPosition(startMs)
 		void Orpheus.previewPlay(source, id, startMs, endMs, false).catch(() =>
 			fail(id),

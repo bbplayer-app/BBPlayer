@@ -1,4 +1,7 @@
-import { useTracedInfiniteQuery } from '@/hooks/utils/useTracedQuery'
+import {
+	useTracedInfiniteQuery,
+	useTracedQuery,
+} from '@/hooks/utils/useTracedQuery'
 import { bilibiliApi } from '@/lib/api/bilibili/api'
 import { returnOrThrowAsync } from '@/utils/neverthrow-utils'
 
@@ -9,6 +12,19 @@ export const commentQueryKeys = {
 	reply: (bvid: string, rpid: number) =>
 		[...commentQueryKeys.all, 'reply', bvid, rpid] as const,
 } as const
+
+// Keep timeline discovery independent of the number of cached comment pages.
+export function useTopComments(bvid: string) {
+	return useTracedQuery({
+		span: { name: 'bilibili.comment.top' },
+		queryKey: [...commentQueryKeys.all, 'top', bvid],
+		queryFn: ({ signal, span }) =>
+			returnOrThrowAsync(
+				bilibiliApi.withTrace(span).getComments({ bvid, next: 0, signal }),
+			),
+		staleTime: 5 * 60 * 1000,
+	})
+}
 
 export function useComments(bvid: string, mode = 3) {
 	return useTracedInfiniteQuery({

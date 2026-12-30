@@ -105,7 +105,7 @@ export default function CreatePlaylistModal({
 
 	return (
 		<>
-			<Dialog.Title>创建播放列表</Dialog.Title>
+			<Dialog.Title>创建歌单</Dialog.Title>
 			<Dialog.Content style={styles.content}>
 				<TextInput
 					label='标题'

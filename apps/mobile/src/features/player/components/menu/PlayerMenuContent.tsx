@@ -303,7 +303,7 @@ export const SharedTrackActions = memo(function SharedTrackActions({
 			<AddToLocalPlaylistItem onAction={onAction} />
 			<List.Item
 				testID='player-menu-segments'
-				title='曲目切分与 AB 循环'
+				title='编辑播放片段'
 				left={(props) => (
 					<List.Icon
 						{...props}

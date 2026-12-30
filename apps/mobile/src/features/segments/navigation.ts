@@ -28,7 +28,7 @@ export async function openSegmentEditor(track: Track, remote = false) {
 
 export function segmentMenuItem(track: Track, remote = false) {
 	return {
-		title: '曲目切分与 AB 循环',
+		title: '编辑播放片段',
 		testID: 'track-menu-segments',
 		leadingIcon: scissors,
 		onPress: () => openSegmentEditor(track, remote),

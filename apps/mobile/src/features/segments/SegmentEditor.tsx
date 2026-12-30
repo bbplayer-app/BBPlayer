@@ -2,6 +2,7 @@ import { useFocusEffect, useRouter } from 'expo-router'
 import {
 	memo,
 	useCallback,
+	useEffect,
 	useLayoutEffect,
 	useMemo,
 	useRef,
@@ -9,6 +10,12 @@ import {
 	type RefObject,
 } from 'react'
 import { FlatList, Pressable, StyleSheet, View } from 'react-native'
+import {
+	GestureDetector,
+	useCompetingGestures,
+	usePanGesture,
+	useTapGesture,
+} from 'react-native-gesture-handler'
 import Swipeable from 'react-native-gesture-handler/ReanimatedSwipeable'
 import {
 	Appbar,
@@ -24,10 +31,13 @@ import {
 } from 'react-native-paper'
 import Animated, {
 	type SharedValue,
+	useAnimatedReaction,
+	useDerivedValue,
 	useAnimatedStyle,
 	useSharedValue,
 } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { scheduleOnRN } from 'react-native-worklets'
 import { createStore, useStore } from 'zustand'
 
 import CoverWithPlaceHolder from '@/components/common/CoverWithPlaceHolder'
@@ -40,9 +50,9 @@ import type { Track } from '@/types/core/media'
 import toast from '@/utils/toast'
 
 import BoundaryEditor from './BoundaryEditor'
+import CutTimeline from './CutTimeline'
 import PieceEditor from './PieceEditor'
 import SegmentImport from './SegmentImport'
-import SegmentTimeline from './SegmentTimeline'
 import { createSegments, saveRange } from './storage'
 import {
 	adjustRange,
@@ -144,7 +154,7 @@ function RangeDialog({
 					<TextInput
 						mode='outlined'
 						style={{ backgroundColor: colors.surface }}
-						label='A · 起点'
+						label='起点'
 						value={start}
 						onChangeText={setStart}
 						autoFocus
@@ -152,7 +162,7 @@ function RangeDialog({
 					<TextInput
 						mode='outlined'
 						style={{ backgroundColor: colors.surface }}
-						label='B · 终点'
+						label='终点'
 						value={end}
 						onChangeText={setEnd}
 					/>
@@ -216,60 +226,146 @@ function PlaybackButton({
 	)
 }
 
+function isFollowing(state: ReturnType<PreviewStatus['getState']>) {
+	return state.active && state.kind === 'continuous'
+}
+
+function SplitButtons({
+	status,
+	splitHere,
+	beginRemoval,
+}: {
+	status: PreviewStatus
+	splitHere: () => Promise<void>
+	beginRemoval: () => void
+}) {
+	const following = useStore(status, isFollowing)
+
+	return (
+		<View style={styles.row}>
+			<Button
+				style={{ flex: 1 }}
+				mode='contained'
+				contentStyle={{ height: 46 }}
+				icon='content-cut'
+				onPress={() => void splitHere()}
+			>
+				{following ? '按播放位置切分' : '在此切分'}
+			</Button>
+			{!following && (
+				<Button
+					mode='contained-tonal'
+					contentStyle={{ height: 46 }}
+					onPress={beginRemoval}
+				>
+					跳过一段
+				</Button>
+			)}
+		</View>
+	)
+}
+
+function TrimButtons({
+	status,
+	cursor,
+	range,
+	mark,
+}: {
+	status: PreviewStatus
+	cursor: CutCursor
+	range: SegmentRange
+	mark: (start: boolean) => void
+}) {
+	const following = useStore(status, isFollowing)
+	const position = useStore(cursor, (state) => state.point)
+	const { startMs, endMs } = range
+
+	return (
+		<View style={styles.row}>
+			<Button
+				mode='contained-tonal'
+				style={{ flex: 1 }}
+				disabled={!following && (position >= endMs || position === startMs)}
+				onPress={() => mark(true)}
+			>
+				设为起点
+			</Button>
+			<Button
+				mode='contained-tonal'
+				style={{ flex: 1 }}
+				disabled={!following && (position <= startMs || position === endMs)}
+				onPress={() => mark(false)}
+			>
+				设为终点
+			</Button>
+		</View>
+	)
+}
+
 interface Removal extends SegmentRange {
 	anchor: number
 	cursor: CutCursor
 }
 
-function RemovalActions({
+function RemovalEdges({
+	removal,
 	switchEdge,
+}: {
+	removal: Removal
+	switchEdge: () => void
+}) {
+	const point = useStore(removal.cursor, (state) => state.point)
+	const start = Math.min(removal.anchor, point)
+	const end = Math.max(removal.anchor, point)
+
+	return (
+		<View style={styles.row}>
+			{['起点', '终点'].map((label, i) => {
+				const active = i === (point < removal.anchor ? 0 : 1)
+
+				return (
+					<Button
+						key={label}
+						mode={active ? 'contained-tonal' : 'outlined'}
+						compact
+						style={{ flex: 1 }}
+						accessibilityState={{ selected: active }}
+						onPress={() => {
+							if (!active) switchEdge()
+						}}
+					>
+						{label} {formatTimestamp(i === 0 ? start : end)}
+					</Button>
+				)
+			})}
+		</View>
+	)
+}
+
+function RemovalActions({
 	removal,
 	cancel,
 	confirm,
 }: {
 	removal: Removal
-	switchEdge: () => void
 	cancel: () => void
 	confirm: () => void
 }) {
-	const point = useStore(removal.cursor, (state) => state.point)
-	const start = Math.min(removal.anchor, point)
-	const end = Math.max(removal.anchor, point)
-	const length = end - start
+	const length = useStore(removal.cursor, (state) =>
+		Math.abs(state.point - removal.anchor),
+	)
 
 	return (
-		<View style={styles.stack}>
-			<View style={styles.row}>
-				{['起点', '终点'].map((label, i) => {
-					const active = i === (point < removal.anchor ? 0 : 1)
-
-					return (
-						<Button
-							key={label}
-							mode={active ? 'contained-tonal' : 'outlined'}
-							compact
-							style={{ flex: 1 }}
-							accessibilityState={{ selected: active }}
-							onPress={() => {
-								if (!active) switchEdge()
-							}}
-						>
-							{label} {formatTimestamp(i === 0 ? start : end)}
-						</Button>
-					)
-				})}
-			</View>
-			<View style={styles.row}>
-				<Button onPress={cancel}>取消</Button>
-				<Button
-					mode='contained'
-					style={{ flex: 1 }}
-					disabled={!length}
-					onPress={confirm}
-				>
-					{length ? '确认去掉 ' + describeDuration(length) : '确认去掉'}
-				</Button>
-			</View>
+		<View style={styles.row}>
+			<Button onPress={cancel}>取消</Button>
+			<Button
+				mode='contained'
+				style={{ flex: 1 }}
+				disabled={!length}
+				onPress={confirm}
+			>
+				{length ? '确认跳过 ' + describeDuration(length) : '确认跳过'}
+			</Button>
 		</View>
 	)
 }
@@ -277,11 +373,223 @@ function RemovalActions({
 interface RowActions {
 	undo: () => void
 	listen: (index: number) => void
+	seekPiece: (index: number, position: number) => void
 	join: (index: number) => void
 	remove: (index: number) => void
 	toggle: (index: number) => void
 	locate: (index: number) => void
 	edit: (index: number) => void
+}
+
+function PieceElapsed({
+	fraction,
+	duration,
+}: {
+	fraction: SharedValue<number>
+	duration: number
+}) {
+	const { colors } = useTheme()
+	const [seconds, setSeconds] = useState(0)
+
+	useAnimatedReaction(
+		() => Math.floor((fraction.get() * duration) / 1000),
+		(current, previous) => {
+			if (current !== previous) scheduleOnRN(setSeconds, current)
+		},
+	)
+
+	return (
+		<Text
+			variant='bodySmall'
+			style={{ color: colors.onSurfaceVariant, fontVariant: ['tabular-nums'] }}
+		>
+			{formatTimestamp(seconds * 1000, 'second')}
+		</Text>
+	)
+}
+
+function PieceProgress({
+	item,
+	previewMs,
+	onSeek,
+}: {
+	item: Piece
+	previewMs: SharedValue<number>
+	onSeek: (position: number) => void
+}) {
+	const { colors } = useTheme()
+	const { startMs, endMs } = item
+	const duration = endMs - startMs
+	const dragging = useSharedValue(-1)
+
+	const fraction = useDerivedValue(() => {
+		if (dragging.get() >= 0) return dragging.get()
+
+		return Math.min(1, Math.max(0, (previewMs.get() - startMs) / duration))
+	})
+
+	const [width, setWidth] = useState(0)
+
+	const at = (x: number) => {
+		'worklet'
+
+		return Math.min(1, Math.max(0, x / Math.max(1, width)))
+	}
+
+	const seek = (x: number) => {
+		'worklet'
+		scheduleOnRN(onSeek, startMs + Math.round(at(x) * duration))
+	}
+
+	const pan = usePanGesture({
+		activeOffsetX: [-3, 3],
+		failOffsetY: [-10, 10],
+		shouldCancelWhenOutside: false,
+		onUpdate: (event) => dragging.set(at(event.x)),
+		onDeactivate: (event) => {
+			if (!event.canceled) seek(event.x)
+			dragging.set(-1)
+		},
+	})
+
+	const tap = useTapGesture({
+		onDeactivate: (event) => {
+			if (!event.canceled) seek(event.x)
+		},
+	})
+
+	const gesture = useCompetingGestures(pan, tap)
+	const fill = useAnimatedStyle(() => ({ width: width * fraction.get() }))
+
+	const thumb = useAnimatedStyle(() => ({
+		transform: [{ translateX: width * fraction.get() }],
+	}))
+
+	return (
+		<View
+			style={[styles.row, { paddingHorizontal: 16, marginTop: -7, gap: 12 }]}
+		>
+			<PieceElapsed
+				fraction={fraction}
+				duration={duration}
+			/>
+			<GestureDetector gesture={gesture}>
+				<View
+					accessible
+					accessibilityLabel='片段试听进度'
+					accessibilityRole='adjustable'
+					accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+					onAccessibilityAction={({ nativeEvent }) =>
+						onSeek(
+							Math.max(
+								startMs,
+								Math.min(
+									endMs,
+									previewMs.get() +
+										(nativeEvent.actionName === 'increment' ? 5000 : -5000),
+								),
+							),
+						)
+					}
+					onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+					style={{ flex: 1, height: 36, justifyContent: 'center' }}
+				>
+					<View
+						style={{
+							height: 3,
+							borderRadius: 2,
+							backgroundColor: colors.outlineVariant,
+						}}
+					>
+						<Animated.View
+							style={[
+								fill,
+								{ height: 3, borderRadius: 2, backgroundColor: colors.primary },
+							]}
+						/>
+						<Animated.View
+							style={[
+								thumb,
+								{
+									position: 'absolute',
+									top: -4,
+									left: -5.5,
+									width: 11,
+									height: 11,
+									borderRadius: 6,
+									backgroundColor: colors.primary,
+								},
+							]}
+						/>
+					</View>
+				</View>
+			</GestureDetector>
+			<Text
+				variant='bodySmall'
+				style={{
+					color: colors.onSurfaceVariant,
+					fontVariant: ['tabular-nums'],
+				}}
+			>
+				{formatTimestamp(duration, 'second')}
+			</Text>
+		</View>
+	)
+}
+
+interface PiecePlaybackProps {
+	i: number
+	status: PreviewStatus
+	actions: RefObject<RowActions>
+}
+
+function PiecePlayButton({ i, status, actions }: PiecePlaybackProps) {
+	const playing = useStore(
+		status,
+		(state) => state.active && state.pieceIndex === i,
+	)
+
+	const loading = useStore(
+		status,
+		(state) => state.active && state.pieceIndex === i && state.loading,
+	)
+
+	return (
+		<IconButton
+			loading={loading}
+			icon={playing ? 'stop' : 'play'}
+			accessibilityLabel={
+				(playing ? '停止试听' : '试听') + '第 ' + (i + 1) + ' 首'
+			}
+			onPress={() => actions.current.listen(i)}
+		/>
+	)
+}
+
+function PieceProgressSlot({
+	i,
+	status,
+	actions,
+	item,
+	previewMs,
+}: PiecePlaybackProps & {
+	item: Piece
+	previewMs: SharedValue<number>
+}) {
+	const playing = useStore(
+		status,
+		(state) => state.active && state.pieceIndex === i,
+	)
+
+	if (!playing) return null
+
+	return (
+		<PieceProgress
+			item={item}
+			previewMs={previewMs}
+			onSeek={(position) => actions.current.seekPiece(i, position)}
+		/>
+	)
 }
 
 const PieceRow = memo(function PieceRow({
@@ -291,7 +599,7 @@ const PieceRow = memo(function PieceRow({
 	overlaps,
 	gap,
 	canRemove,
-	playing,
+	previewMs,
 	status,
 	actions,
 }: {
@@ -301,14 +609,13 @@ const PieceRow = memo(function PieceRow({
 	overlaps: boolean
 	gap?: number
 	canRemove: boolean
-	playing: boolean
+	previewMs: SharedValue<number>
 	status: PreviewStatus
 	actions: RefObject<RowActions>
 }) {
 	const { colors } = useTheme()
 
 	const [swiped, setSwiped] = useState(false)
-	const loading = useStore(status, (state) => playing && state.loading)
 
 	const highlight = useAnimatedStyle(() => ({
 		backgroundColor:
@@ -359,99 +666,105 @@ const PieceRow = memo(function PieceRow({
 					/>
 				</Pressable>
 			)}
-			<Swipeable
-				key={item.startMs + '-' + item.endMs}
-				containerStyle={{
-					overflow: 'hidden',
-					borderRadius: 14,
-				}}
-				enabled={canRemove}
-				overshootRight={false}
-				onSwipeableOpen={() => setSwiped(true)}
-				onSwipeableWillClose={() => setSwiped(false)}
-				renderRightActions={(progress, _, swipe) =>
-					canRemove && (
-						<Animated.View style={{ opacity: progress }}>
-							<Pressable
-								accessibilityRole='button'
-								importantForAccessibility={
-									swiped ? 'yes' : 'no-hide-descendants'
-								}
-								accessibilityElementsHidden={!swiped}
-								disabled={!swiped}
-								accessible={swiped}
-								accessibilityLabel={
-									swiped ? '移除第 ' + (i + 1) + ' 首' : undefined
-								}
-								style={{
-									flex: 1,
-									backgroundColor: colors.error,
-									justifyContent: 'center',
-									paddingHorizontal: 22,
-									borderRadius: 14,
-								}}
-								onPress={() => {
-									setSwiped(false)
-									swipe.reset()
-									actions.current.remove(i)
-								}}
-							>
-								<Text style={{ color: colors.onError }}>移除</Text>
-							</Pressable>
-						</Animated.View>
-					)
-				}
-			>
-				<Animated.View style={[styles.row, styles.item, highlight]}>
-					<UniversalCheckbox
-						status={item.excluded ? 'unchecked' : 'checked'}
-						onPress={() => actions.current.toggle(i)}
-					/>
-					<Pressable
-						accessibilityRole='button'
-						accessibilityLabel={'定位第 ' + (i + 1) + ' 首 ' + item.title}
-						style={{ flex: 1, paddingVertical: 10, gap: 3 }}
-						onPress={() => {
-							actions.current.locate(i)
-						}}
-					>
-						<Text
-							variant='titleSmall'
-							numberOfLines={1}
-						>
-							{i + 1}. {item.title}
-						</Text>
-						<Text
-							variant='bodySmall'
-							style={{
-								color: colors.onSurfaceVariant,
-								fontVariant: ['tabular-nums'],
+			<Animated.View style={[{ borderRadius: 14 }, highlight]}>
+				<Swipeable
+					key={item.startMs + '-' + item.endMs}
+					containerStyle={{
+						overflow: 'hidden',
+						borderRadius: 14,
+					}}
+					enabled={canRemove}
+					overshootRight={false}
+					onSwipeableOpen={() => setSwiped(true)}
+					onSwipeableWillClose={() => setSwiped(false)}
+					renderRightActions={(progress, _, swipe) =>
+						canRemove && (
+							<Animated.View style={{ opacity: progress }}>
+								<Pressable
+									accessibilityRole='button'
+									importantForAccessibility={
+										swiped ? 'yes' : 'no-hide-descendants'
+									}
+									accessibilityElementsHidden={!swiped}
+									disabled={!swiped}
+									accessible={swiped}
+									accessibilityLabel={
+										swiped ? '移除第 ' + (i + 1) + ' 首' : undefined
+									}
+									style={{
+										flex: 1,
+										backgroundColor: colors.error,
+										justifyContent: 'center',
+										paddingHorizontal: 22,
+										borderRadius: 14,
+									}}
+									onPress={() => {
+										setSwiped(false)
+										swipe.reset()
+										actions.current.remove(i)
+									}}
+								>
+									<Text style={{ color: colors.onError }}>移除</Text>
+								</Pressable>
+							</Animated.View>
+						)
+					}
+				>
+					<Animated.View style={[styles.row, styles.item, highlight]}>
+						<UniversalCheckbox
+							status={item.excluded ? 'unchecked' : 'checked'}
+							onPress={() => actions.current.toggle(i)}
+						/>
+						<Pressable
+							accessibilityRole='button'
+							accessibilityLabel={'定位第 ' + (i + 1) + ' 首 ' + item.title}
+							style={{ flex: 1, paddingVertical: 10, gap: 3 }}
+							onPress={() => {
+								actions.current.locate(i)
 							}}
 						>
-							{formatTimestamp(item.startMs, 'second')} –{' '}
-							{formatTimestamp(item.endMs, 'second')}
-							{overlaps && (
-								<Text style={{ color: colors.primary }}> · 重叠</Text>
-							)}
-						</Text>
-					</Pressable>
-					<IconButton
-						loading={loading}
-						icon={playing ? 'stop' : 'play'}
-						accessibilityLabel={
-							(playing ? '停止试听' : '试听') + '第 ' + (i + 1) + ' 首'
-						}
-						onPress={() => actions.current.listen(i)}
-					/>
-					<IconButton
-						icon='pencil-outline'
-						accessibilityLabel={'编辑第 ' + (i + 1) + ' 首'}
-						onPress={() => {
-							actions.current.edit(i)
-						}}
-					/>
-				</Animated.View>
-			</Swipeable>
+							<Text
+								variant='titleSmall'
+								numberOfLines={1}
+							>
+								{i + 1}. {item.title}
+							</Text>
+							<Text
+								variant='bodySmall'
+								style={{
+									color: colors.onSurfaceVariant,
+									fontVariant: ['tabular-nums'],
+								}}
+							>
+								{formatTimestamp(item.startMs, 'second')} –{' '}
+								{formatTimestamp(item.endMs, 'second')}
+								{overlaps && (
+									<Text style={{ color: colors.primary }}> · 重叠</Text>
+								)}
+							</Text>
+						</Pressable>
+						<PiecePlayButton
+							i={i}
+							status={status}
+							actions={actions}
+						/>
+						<IconButton
+							icon='pencil-outline'
+							accessibilityLabel={'编辑第 ' + (i + 1) + ' 首'}
+							onPress={() => {
+								actions.current.edit(i)
+							}}
+						/>
+					</Animated.View>
+				</Swipeable>
+				<PieceProgressSlot
+					i={i}
+					status={status}
+					item={item}
+					previewMs={previewMs}
+					actions={actions}
+				/>
+			</Animated.View>
 		</>
 	)
 })
@@ -487,8 +800,19 @@ function EditorSession({
 	const original = track.playbackRange
 	const draftKey = 'segment-draft:v1:' + track.uniqueKey
 	const [draft] = useState(() => readDraft(draftKey, durationMs))
-	const [mode, setMode] = useState(draft?.mode ?? 'ab')
+	const bilibili = track.source === 'bilibili'
+
+	const [mode, setMode] = useState(
+		draft?.mode ?? (bilibili && !original ? 'segments' : 'ab'),
+	)
+
+	const [splitView, setSplitView] = useState<'start' | 'list' | 'manual'>(
+		bilibili && !draft?.cuts ? 'start' : 'manual',
+	)
+
 	const splitting = mode === 'segments'
+	const choosing = splitting && splitView === 'start'
+	const editingCuts = splitting && !choosing
 	const [loop, setLoop] = useState(draft?.ab?.loop ?? false)
 
 	const [baseline] = useState(() => ({
@@ -517,8 +841,12 @@ function EditorSession({
 
 	const included = pieces.filter((item) => !item.excluded)
 	const [focus, setFocus] = useState<SegmentRange>()
-	const [position, setPosition] = useState(draft?.ab?.position ?? ab.startMs)
-	const [abPoint, setAbPoint] = useState(position)
+
+	const [trimCursor] = useState(() =>
+		createStore(() => ({ index: 0, point: draft?.ab?.position ?? ab.startMs })),
+	)
+
+	const trimIndex = useSharedValue(0)
 
 	const saved = useSegmentDraft({
 		key: draftKey,
@@ -527,7 +855,7 @@ function EditorSession({
 		ab,
 		original: baseline,
 		loop,
-		position: abPoint,
+		trimCursor,
 		pieces,
 		cursor,
 		reset,
@@ -538,40 +866,31 @@ function EditorSession({
 	const [editPiece, setEditPiece] = useState(false)
 	const previewMs = useSharedValue(-1)
 
-	const preview = useSegmentPreview(track, (ms) => {
-		if (splitting) previewMs.set(ms)
-		else setPosition(ms)
-	})
+	const preview = useSegmentPreview(track, (ms) => previewMs.set(ms))
 
 	const [saving, setSaving] = useState(false)
 	const busy = useRef(false)
+	const [completed, setCompleted] = useState(false)
 	usePreventRemove(saving, () => toast.show('正在保存，请稍候'))
 	const { startMs, endMs } = ab
-	const inside = position > startMs && position < endMs
 
 	const [auto, setAuto] = useState(true)
 	const [removal, setRemoval] = useState<Removal>()
-	const timelineCursor = removal?.cursor ?? cursor
+	const timelineCursor = splitting ? (removal?.cursor ?? cursor) : trimCursor
 	// Short previews update only the transport buttons and native playhead.
 	const { status } = preview
 
-	const rangeLoading = useStore(
-		status,
-		(state) => state.kind === 'range' && state.loading,
-	)
-
-	const activeMode = useStore(status, (state) =>
-		state.active && state.kind !== 'sample' ? state.kind : undefined,
-	)
-
+	const following = useSharedValue(false)
 	useLayoutEffect(
 		() =>
-			status.subscribe((state) => {
+			status.subscribe((state, previous) => {
+				if (isFollowing(state) !== isFollowing(previous))
+					following.set(isFollowing(state))
+
 				if (!state.active) previewMs.set(-1)
 			}),
-		[status, previewMs],
+		[status, previewMs, following],
 	)
-	const [playingRow, setPlayingRow] = useState<number>()
 	const [joint, setJoint] = useState<number>()
 
 	const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -583,24 +902,20 @@ function EditorSession({
 	}, [])
 
 	useFocusEffect(useCallback(() => cancelPending, [cancelPending]))
-	const following = activeMode === 'continuous'
 
 	function stop() {
 		cancelPending()
 
-		setPlayingRow(undefined)
-		previewMs.set(-1)
-
-		if (!splitting && status.getState().active) setAbPoint(position)
 		preview.pause()
 	}
 
-	function sample(point: number, until = Math.min(durationMs, point + 3000)) {
+	function sample(point: number, limit?: number) {
+		const until = limit ?? Math.min(durationMs, point + 3000)
 		cancelPending()
 
 		if (until <= point) return
 		timer.current = setTimeout(
-			() => preview.play({ startMs: point, endMs: until }, 'sample'),
+			() => preview.play({ startMs: point, endMs: until }, { kind: 'sample' }),
 			160,
 		)
 	}
@@ -614,11 +929,32 @@ function EditorSession({
 		stop()
 		timelineCursor.setState({ index, point })
 
-		if (auto) sample(point)
+		if (auto)
+			sample(point, Math.min(point + 3000, splitting ? durationMs : endMs))
+	}
+
+	function currentPoint() {
+		const live = isFollowing(status.getState()) ? previewMs.get() : -1
+
+		return live >= 0 ? live : timelineCursor.getState().point
+	}
+
+	function mark(start: boolean) {
+		const point = currentPoint()
+
+		if (adjust(start ? point : startMs, start ? endMs : point))
+			trimCursor.setState({ point })
+		else toast.show('起点需要早于终点')
 	}
 
 	function locate(ms: number) {
 		const { index } = timelineCursor.getState()
+
+		if (!splitting) {
+			move(0, Math.max(0, Math.min(ms, durationMs)))
+
+			return
+		}
 
 		if (removal) {
 			move(index, Math.max(removal.startMs, Math.min(removal.endMs, ms)))
@@ -649,7 +985,7 @@ function EditorSession({
 
 		let at = cursor.getState()
 
-		if (following) {
+		if (isFollowing(status.getState())) {
 			const request = revision.current
 			const point = await preview.position()
 
@@ -673,12 +1009,24 @@ function EditorSession({
 			at = { index, point }
 		} else stop()
 
-		if (!cuts.split(at)) toast.show('请把剪刀移到片段内部')
+		if (!cuts.split(at)) toast.show('请在片段内部选择切分位置')
 	}
 
 	async function togglePlayback() {
 		if (!status.getState().active) {
 			cancelPending()
+
+			if (!splitting) {
+				const position = trimCursor.getState().point
+				const inside = position > startMs && position < endMs
+				preview.play(
+					{ startMs: inside ? position : startMs, endMs },
+					{ kind: 'continuous' },
+				)
+
+				return
+			}
+
 			const from = timelineCursor.getState().point
 
 			if (from >= durationMs) {
@@ -689,19 +1037,20 @@ function EditorSession({
 
 			preview.play(
 				{ startMs: from, endMs: durationMs },
-				removal ? 'range' : 'continuous',
+				{ kind: removal ? 'range' : 'continuous' },
 			)
 
 			return
 		}
 
-		if (following && !status.getState().loading) {
+		if (isFollowing(status.getState()) && !status.getState().loading) {
 			const request = revision.current
 			const point = await preview.position()
 
 			if (request !== revision.current) return
 
-			if (point !== undefined) {
+			if (point !== undefined && !splitting) trimCursor.setState({ point })
+			else if (point !== undefined) {
 				const index = pieces.findIndex(
 					(p) => p.startMs <= point && p.endMs > point,
 				)
@@ -713,17 +1062,15 @@ function EditorSession({
 		stop()
 	}
 
-	function play(range: SegmentRange) {
+	function play(range: SegmentRange, next?: SegmentRange) {
 		cancelPending()
 
 		if (status.getState().active && status.getState().kind === 'range') stop()
+		else if (next)
+			preview.play(range, { kind: 'transition' }, () =>
+				preview.play(next, { kind: 'transition' }),
+			)
 		else preview.play(range)
-	}
-
-	function seek(ms: number) {
-		stop()
-		setPosition(ms)
-		setAbPoint(ms)
 	}
 
 	function adjust(start: number, end: number) {
@@ -731,7 +1078,7 @@ function EditorSession({
 
 		if (!adjustRange([ab], 0, range, durationMs)) return false
 		stop()
-		setAbPoint(position)
+
 		setAB(range)
 
 		return true
@@ -748,18 +1095,20 @@ function EditorSession({
 		setJoint(undefined)
 		cancelPending()
 
-		if (!following) stop()
+		if (!isFollowing(status.getState())) stop()
 		cuts.restore(false)
 	}
 
 	const rowActions: RowActions = {
 		undo,
 		toggle(i) {
-			if (!following) stop()
+			if (!isFollowing(status.getState())) stop()
 			cuts.toggle(i)
 		},
 		listen(i) {
-			if (activeMode === 'piece' && playingRow === i) {
+			const state = status.getState()
+
+			if (state.active && state.pieceIndex === i) {
 				stop()
 
 				return
@@ -767,8 +1116,24 @@ function EditorSession({
 
 			cancelPending()
 
-			setPlayingRow(i)
-			preview.play(pieces[i], 'piece')
+			preview.play(pieces[i], { kind: 'piece', pieceIndex: i })
+		},
+		seekPiece(i, targetMs) {
+			const state = status.getState()
+
+			if (!state.active || state.pieceIndex !== i) return
+			const piece = pieces[i]
+
+			if (targetMs >= piece.endMs) {
+				stop()
+
+				return
+			}
+
+			preview.play(
+				{ startMs: Math.max(piece.startMs, targetMs), endMs: piece.endMs },
+				{ kind: 'piece', pieceIndex: i },
+			)
 		},
 		join(i) {
 			stop()
@@ -776,10 +1141,11 @@ function EditorSession({
 		},
 		remove(i) {
 			stop()
-			beforeDelete.current = pieces
+			beforeDelete.current = { pieces, message: '已移除曲目' }
 			cuts.remove(false, i)
 		},
 		locate(i) {
+			setSplitView('manual')
 			select(i)
 			list.current?.scrollToOffset({ offset: 0, animated: true })
 		},
@@ -790,7 +1156,10 @@ function EditorSession({
 	}
 
 	const actions = useRef(rowActions)
-	const beforeDelete = useRef<Piece[] | undefined>(undefined)
+
+	const beforeDelete = useRef<{ pieces: Piece[]; message: string } | undefined>(
+		undefined,
+	)
 
 	function beginRemoval() {
 		stop()
@@ -798,7 +1167,7 @@ function EditorSession({
 		const piece = pieces[index]
 
 		if (point < piece.startMs || point >= piece.endMs) {
-			toast.show('请在要去掉的片段开头定位')
+			toast.show('请在要跳过的片段内定位')
 
 			return
 		}
@@ -829,21 +1198,26 @@ function EditorSession({
 			return
 		}
 
-		beforeDelete.current = pieces
+		beforeDelete.current = {
+			pieces,
+			message: '已跳过 ' + describeDuration(Math.abs(point - removal.anchor)),
+		}
 		setRemoval(undefined)
 	}
 
 	// Only the immediately preceding deletion can be undone by this toast.
 	useFocusEffect(
 		useCallback(() => {
-			if (!beforeDelete.current || pieces === beforeDelete.current) return
+			if (!beforeDelete.current || pieces === beforeDelete.current.pieces)
+				return
+			const { message } = beforeDelete.current
 			beforeDelete.current = undefined
 
 			if (!splitting || saving || editPiece || removal || joint !== undefined)
 				return
 			let valid = true
 
-			const id = toast.show('已移除片段', {
+			const id = toast.show(message, {
 				action: {
 					label: '撤销',
 					onClick: () => {
@@ -861,19 +1235,26 @@ function EditorSession({
 
 	const renderPiece = useCallback(
 		({ item, index: i }: { item: Piece; index: number }) => (
-			<PieceRow
-				item={item}
-				i={i}
-				selectedIndex={selectedIndex}
-				overlaps={overlaps.indices.has(i)}
-				gap={i > 0 ? item.startMs - pieces[i - 1].endMs : undefined}
-				canRemove={pieces.length > 1}
-				playing={activeMode === 'piece' && playingRow === i}
-				status={status}
-				actions={actions}
-			/>
+			<View
+				pointerEvents={removal ? 'none' : 'auto'}
+				accessibilityElementsHidden={!!removal}
+				importantForAccessibility={removal ? 'no-hide-descendants' : 'auto'}
+				style={{ opacity: removal ? 0.45 : 1 }}
+			>
+				<PieceRow
+					item={item}
+					i={i}
+					selectedIndex={selectedIndex}
+					overlaps={overlaps.indices.has(i)}
+					gap={i > 0 ? item.startMs - pieces[i - 1].endMs : undefined}
+					canRemove={pieces.length > 1}
+					previewMs={previewMs}
+					status={status}
+					actions={actions}
+				/>
+			</View>
 		),
-		[selectedIndex, overlaps, pieces, activeMode, playingRow, status],
+		[selectedIndex, overlaps, pieces, status, removal, previewMs],
 	)
 
 	useLayoutEffect(() => {
@@ -905,8 +1286,20 @@ function EditorSession({
 			await preview.release()
 
 			if (playlistId !== undefined) {
-				await createSegments(track, included, playlistId)
-				toast.success('已创建 ' + included.length + ' 首曲目')
+				const title = await createSegments(track, included, playlistId)
+				toast.success(
+					'已将 ' + included.length + ' 首曲目保存到「' + title + '」',
+					{
+						action: {
+							label: '查看歌单',
+							onClick: () =>
+								router.navigate({
+									pathname: '/playlist/local/[id]',
+									params: { id: String(playlistId) },
+								}),
+						},
+					},
+				)
 			} else {
 				await saveRange(track, resetRange ? null : ab, !resetRange && loop)
 				toast.success(resetRange ? '已恢复原曲' : '已保存播放区间')
@@ -919,10 +1312,158 @@ function EditorSession({
 			return
 		}
 
+		setCompleted(true)
 		saved(playlistId !== undefined)
 		setSaving(false)
-		requestAnimationFrame(() => router.back())
 	}
+
+	useEffect(() => {
+		if (!completed || saving) return
+		const frame = requestAnimationFrame(() => router.back())
+
+		return () => cancelAnimationFrame(frame)
+	}, [completed, saving, router])
+
+	const importer = (
+		<SegmentImport
+			onManual={choosing ? () => setSplitView('manual') : undefined}
+			track={track}
+			durationMs={durationMs}
+			onOpen={stop}
+			onImport={(chapters) => {
+				stop()
+				setFocus({ startMs: 0, endMs: durationMs })
+				setJoint(undefined)
+				cuts.replace(chapters)
+				setSplitView('list')
+			}}
+		/>
+	)
+
+	const timeline = (
+		<View
+			style={[
+				styles.panel,
+				{
+					backgroundColor: colors.elevation.level1,
+				},
+			]}
+		>
+			<CutTimeline
+				key={mode}
+				duration={durationMs}
+				pieces={splitting ? pieces : [ab]}
+				positionStore={timelineCursor}
+				overlaps={splitting ? overlaps.spans : []}
+				gaps={splitting ? overlaps.gaps : []}
+				selectedIndex={splitting ? selectedIndex : trimIndex}
+				focus={splitting ? focus : undefined}
+				previewMs={previewMs}
+				onStart={stop}
+				auto={auto}
+				onToggleAuto={toggleAuto}
+				following={following}
+				limits={removal && { startMs: removal.startMs, endMs: removal.endMs }}
+				removeFrom={removal?.anchor}
+				onEditTime={() => {
+					setEditTime({ ...timelineCursor.getState(), point: currentPoint() })
+					stop()
+				}}
+				onPoint={move}
+				onTrim={
+					splitting
+						? undefined
+						: (start, end, point) => {
+								if (adjust(start, end)) {
+									trimCursor.setState({ point })
+
+									if (auto)
+										sample(
+											point === end ? Math.max(start, end - 3000) : start,
+											point === end ? end : Math.min(end, start + 3000),
+										)
+								}
+							}
+				}
+				onJoin={
+					splitting
+						? (i, ms) => {
+								cuts.moveJoin(i, ms)
+
+								if (auto) sample(ms)
+							}
+						: undefined
+				}
+			/>
+			<View style={styles.transport}>
+				{[-100, 0, 100].map((delta) =>
+					delta === 0 ? (
+						<PlaybackButton
+							key={delta}
+							status={status}
+							onPress={() => void togglePlayback()}
+						/>
+					) : (
+						<Button
+							key={delta}
+							mode='contained-tonal'
+							buttonColor={colors.surfaceVariant}
+							textColor={colors.onSurfaceVariant}
+							labelStyle={{ marginHorizontal: 2, fontSize: 13 }}
+							compact
+							style={{ minWidth: 0, flex: 1 }}
+							onPress={() => locate(currentPoint() + delta)}
+						>
+							{(delta > 0 ? '+' : '−') + Math.abs(delta) / 1000 + 's'}
+						</Button>
+					),
+				)}
+			</View>
+			{splitting ? (
+				removal ? (
+					<RemovalEdges
+						removal={removal}
+						switchEdge={() => {
+							stop()
+							const { index, point } = removal.cursor.getState()
+							setRemoval({
+								...removal,
+								anchor: point,
+								cursor: createStore(() => ({
+									index,
+									point: removal.anchor,
+								})),
+							})
+						}}
+					/>
+				) : (
+					<SplitButtons
+						status={status}
+						splitHere={splitHere}
+						beginRemoval={beginRemoval}
+					/>
+				)
+			) : (
+				<>
+					<TrimButtons
+						status={status}
+						cursor={trimCursor}
+						range={ab}
+						mark={mark}
+					/>
+					<Button
+						icon='pencil-outline'
+						onPress={() => {
+							stop()
+							setEditing(true)
+						}}
+					>
+						{formatTimestamp(startMs)} – {formatTimestamp(endMs)}
+					</Button>
+				</>
+			)}
+		</View>
+	)
 
 	const controls = (
 		<View style={styles.stack}>
@@ -961,188 +1502,26 @@ function EditorSession({
 					{ value: 'segments', label: '拆成多首' },
 				]}
 			/>
-			<View
-				style={[
-					styles.panel,
-					{
-						backgroundColor: splitting
-							? colors.elevation.level1
-							: colors.surfaceVariant,
-					},
-				]}
-			>
-				{!splitting && (
-					<Text
-						variant='labelLarge'
-						style={{ textAlign: 'center', fontVariant: ['tabular-nums'] }}
-					>
-						播放头 {formatTimestamp(position)}
-					</Text>
-				)}
-				<SegmentTimeline
-					key={track.playbackRange?.sourceKey ?? track.uniqueKey}
-					durationMs={durationMs}
-					positionMs={position}
-					startMs={startMs}
-					endMs={endMs}
-					minStartMs={0}
-					maxEndMs={durationMs}
-					onSeek={seek}
-					onChange={adjust}
-					cuts={
-						splitting
-							? {
-									pieces,
-									positionStore: timelineCursor,
-									overlaps: overlaps.spans,
-									gaps: overlaps.gaps,
-									selectedIndex,
-									focus,
-									previewMs,
-
-									onStart: stop,
-									auto,
-									onToggleAuto: toggleAuto,
-									following,
-									limits: removal && {
-										startMs: removal.startMs,
-										endMs: removal.endMs,
-									},
-									removeFrom: removal?.anchor,
-									onEditTime: () => {
-										stop()
-										setEditTime(timelineCursor.getState())
-									},
-									onPoint: move,
-									onJoin: (i, ms) => {
-										cuts.moveJoin(i, ms)
-
-										if (auto) sample(ms)
-									},
-								}
-							: undefined
-					}
-				/>
-				{splitting ? (
-					<>
-						<View style={styles.transport}>
-							{[-100, 0, 100].map((delta) =>
-								delta === 0 ? (
-									<PlaybackButton
-										key={delta}
-										status={status}
-										onPress={() => void togglePlayback()}
-									/>
-								) : (
-									<Button
-										key={delta}
-										mode='contained-tonal'
-										buttonColor={colors.surfaceVariant}
-										textColor={colors.onSurfaceVariant}
-										labelStyle={{ marginHorizontal: 2, fontSize: 13 }}
-										compact
-										style={{ minWidth: 0, flex: 1 }}
-										onPress={() =>
-											locate(
-												(following
-													? previewMs.get()
-													: timelineCursor.getState().point) + delta,
-											)
-										}
-									>
-										{(delta > 0 ? '+' : '−') + Math.abs(delta) / 1000 + 's'}
-									</Button>
-								),
-							)}
-						</View>
-						{removal ? (
-							<RemovalActions
-								removal={removal}
-								switchEdge={() => {
-									stop()
-									const { index, point } = removal.cursor.getState()
-									setRemoval({
-										...removal,
-										anchor: point,
-										cursor: createStore(() => ({
-											index,
-											point: removal.anchor,
-										})),
-									})
-								}}
-								cancel={() => {
-									stop()
-									setRemoval(undefined)
-								}}
-								confirm={finishRemoval}
-							/>
-						) : (
-							<View style={styles.row}>
-								<Button
-									style={{ flex: 1 }}
-									mode='contained'
-									contentStyle={{ height: 46 }}
-									icon='content-cut'
-									onPress={() => void splitHere()}
-								>
-									{following ? '按播放位置切分' : '在此切分'}
-								</Button>
-								{!following && (
-									<Button
-										mode='contained-tonal'
-										contentStyle={{ height: 46 }}
-										onPress={beginRemoval}
-									>
-										去掉一段
-									</Button>
-								)}
-							</View>
-						)}
-					</>
-				) : (
-					<>
-						<Button onPress={() => setEditing(true)}>
-							A {formatTimestamp(startMs)} — B {formatTimestamp(endMs)}　调整
-						</Button>
-						<View style={[styles.row, { justifyContent: 'center' }]}>
-							<Button
-								compact
-								disabled={position >= endMs || position === startMs}
-								onPress={() => adjust(position, endMs)}
-							>
-								设为起点
-							</Button>
-							<Button
-								mode='contained'
-								loading={rangeLoading}
-								onPress={() => {
-									const from = inside ? position : startMs
-
-									if (activeMode !== 'range') setPosition(from)
-									play({ startMs: from, endMs })
-								}}
-							>
-								{activeMode === 'range'
-									? '停止试听'
-									: inside
-										? '从此试听'
-										: '试听'}
-							</Button>
-							<Button
-								compact
-								disabled={position <= startMs || position === endMs}
-								onPress={() => adjust(startMs, position)}
-							>
-								设为终点
-							</Button>
-						</View>
-					</>
-				)}
-			</View>
+			{choosing && importer}
+			{editingCuts && !removal && pieces.length > 1 && (
+				<Button
+					mode='contained-tonal'
+					icon={splitView === 'list' ? 'chevron-down' : 'chevron-up'}
+					onPress={() => {
+						stop()
+						setSplitView(splitView === 'list' ? 'manual' : 'list')
+					}}
+				>
+					{splitView === 'list' ? '展开时间轴微调' : '收起时间轴'}
+				</Button>
+			)}
+			{(!splitting ||
+				(editingCuts && (splitView === 'manual' || pieces.length === 1))) &&
+				timeline}
 			{!splitting && (
 				<View style={[styles.stack, { paddingBottom: insets.bottom + 16 }]}>
 					<View style={[styles.row, { justifyContent: 'space-between' }]}>
-						<Text variant='bodyLarge'>保存后单曲循环</Text>
+						<Text variant='bodyLarge'>保存后循环播放（AB 循环）</Text>
 						<UniversalSwitch
 							value={loop}
 							onValueChange={setLoop}
@@ -1151,14 +1530,14 @@ function EditorSession({
 					<Button
 						mode='contained'
 						loading={saving}
-						disabled={saving}
+						disabled={saving || completed}
 						onPress={() => void save()}
 					>
 						{loop ? '保存并循环播放' : '保存播放片段'}
 					</Button>
 					{original && (
 						<Button
-							disabled={saving}
+							disabled={saving || completed}
 							onPress={() => void save(undefined, true)}
 						>
 							重置为完整原曲
@@ -1166,28 +1545,26 @@ function EditorSession({
 					)}
 				</View>
 			)}
-			{splitting && !removal && (
-				<View style={[styles.row, { flexWrap: 'wrap' }]}>
+			{editingCuts && (
+				<View
+					pointerEvents={removal ? 'none' : 'auto'}
+					accessibilityElementsHidden={!!removal}
+					importantForAccessibility={removal ? 'no-hide-descendants' : 'auto'}
+					style={[
+						styles.row,
+						{ opacity: removal ? 0.45 : 1, flexWrap: 'wrap' },
+					]}
+				>
 					<Text
 						variant='titleMedium'
 						style={{ flex: 1 }}
 					>
 						曲目 · {pieces.length} 首
 					</Text>
-					<SegmentImport
-						track={track}
-						durationMs={durationMs}
-						onOpen={stop}
-						onImport={(chapters) => {
-							stop()
-							setFocus({ startMs: 0, endMs: durationMs })
-							setJoint(undefined)
-							cuts.replace(chapters)
-						}}
-					/>
+					{importer}
 				</View>
 			)}
-			{splitting &&
+			{editingCuts &&
 				!removal &&
 				pieces.length === 1 &&
 				pieces[0].startMs === 0 &&
@@ -1197,7 +1574,7 @@ function EditorSession({
 						variant='bodySmall'
 						style={{ color: colors.onSurfaceVariant, marginBottom: 8 }}
 					>
-						拖到歌曲分界处切分，遇到串场或聊天可选「去掉一段」。
+						拖到歌曲分界处切分，遇到串场或聊天可选「跳过一段」。
 					</Text>
 				)}
 		</View>
@@ -1206,7 +1583,7 @@ function EditorSession({
 	return (
 		<>
 			<EditorHeader>
-				{splitting && !removal && (
+				{editingCuts && !removal && (
 					<>
 						<Appbar.Action
 							icon='undo'
@@ -1222,7 +1599,7 @@ function EditorSession({
 								setJoint(undefined)
 								cancelPending()
 
-								if (!following) stop()
+								if (!isFollowing(status.getState())) stop()
 								cuts.restore(true)
 							}}
 						/>
@@ -1231,12 +1608,11 @@ function EditorSession({
 			</EditorHeader>
 			<View
 				style={styles.screen}
-				pointerEvents={saving ? 'none' : 'auto'}
+				pointerEvents={saving || completed ? 'none' : 'auto'}
 			>
 				<FlatList
 					ref={list}
-					data={splitting && !removal ? pieces : []}
-
+					data={editingCuts ? pieces : []}
 					initialNumToRender={6}
 					windowSize={5}
 					removeClippedSubviews={false}
@@ -1244,7 +1620,7 @@ function EditorSession({
 					contentContainerStyle={styles.content}
 					renderItem={renderPiece}
 				/>
-				{splitting && !removal && (
+				{editingCuts && (
 					<View
 						style={[
 							styles.footer,
@@ -1255,22 +1631,33 @@ function EditorSession({
 							},
 						]}
 					>
-						<Button
-							mode='contained'
-							icon='playlist-plus'
-							contentStyle={{ height: 48 }}
-							disabled={saving || !included.length}
-							loading={saving}
-							onPress={() => {
-								stop()
-								openModal('BatchAddTracksToLocalPlaylist', {
-									localOnly: track.source === 'local',
-									onSelect: (id) => void save(id),
-								})
-							}}
-						>
-							保存 {included.length} 首到歌单
-						</Button>
+						{removal ? (
+							<RemovalActions
+								removal={removal}
+								cancel={() => {
+									stop()
+									setRemoval(undefined)
+								}}
+								confirm={finishRemoval}
+							/>
+						) : (
+							<Button
+								mode='contained'
+								icon='playlist-plus'
+								contentStyle={{ height: 48 }}
+								disabled={saving || completed || !included.length}
+								loading={saving}
+								onPress={() => {
+									stop()
+									openModal('BatchAddTracksToLocalPlaylist', {
+										localOnly: track.source === 'local',
+										onSelect: (id) => void save(id),
+									})
+								}}
+							>
+								保存 {included.length} 首到歌单
+							</Button>
+						)}
 					</View>
 				)}
 				{editing && (
@@ -1313,8 +1700,7 @@ function EditorSession({
 						onDelete={() => rowActions.remove(cursor.getState().index)}
 						duration={durationMs}
 						cuts={cuts}
-						active={activeMode === 'range'}
-						loading={rangeLoading}
+						status={status}
 						preview={play}
 						close={() => {
 							stop()

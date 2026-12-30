@@ -4,6 +4,7 @@ import { createStore, type StoreApi } from 'zustand'
 import type { Track } from '@/types/core/media'
 import * as Haptics from '@/utils/haptics'
 
+import type { ImportChapter } from './commentTimeline'
 import {
 	adjustBoundary,
 	cutPiece,
@@ -195,7 +196,7 @@ export function useCuts(track: Track, duration: number, saved?: SavedCuts) {
 		commit(next, index, point)
 	}
 
-	function replace(chapters: (SegmentRange & { title: string })[]) {
+	function replace(chapters: ImportChapter[]) {
 		commit(
 			chapters.map((chapter) => ({
 				...chapter,

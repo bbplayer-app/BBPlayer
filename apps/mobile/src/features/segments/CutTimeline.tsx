@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import AnimateableText from 'react-native-animateable-text'
 import {
@@ -11,6 +11,7 @@ import { Icon, Text, useTheme } from 'react-native-paper'
 import Animated, {
 	createAnimatedComponent,
 	useAnimatedProps,
+	useAnimatedReaction,
 	useAnimatedStyle,
 	useSharedValue,
 	useDerivedValue,
@@ -40,12 +41,13 @@ export interface CutControls {
 
 	previewMs: SharedValue<number>
 	onPoint: (index: number, ms: number) => void
+	onTrim?: (start: number, end: number, point: number) => void
 	onJoin?: (right: number, ms: number) => void
 	onEditTime: () => void
 	onStart: () => void
 	auto: boolean
 	onToggleAuto: () => void
-	following?: boolean
+	following?: SharedValue<boolean>
 	limits?: SegmentRange
 	removeFrom?: number
 }
@@ -122,16 +124,22 @@ function TimeButton({
 }) {
 	const { colors } = useTheme()
 
-	const point = useStore(positionStore, (state) => state.point)
+	const [time, setTime] = useState(() =>
+		formatTimestamp(positionStore.getState().point),
+	)
 
-	const time = useAnimatedProps(() => ({
-		text: formatTimestamp(clamp(Math.round(display.get()), 0, duration)),
-	}))
+	useAnimatedReaction(
+		() => Math.floor(clamp(Math.round(display.get()), 0, duration) / 100),
+		(tenths, previous) => {
+			if (tenths !== previous)
+				scheduleOnRN(setTime, formatTimestamp(tenths * 100))
+		},
+	)
 
 	return (
 		<Pressable
 			accessibilityRole='button'
-			accessibilityLabel={'输入切分时间 ' + formatTimestamp(point)}
+			accessibilityLabel={'定位时间 ' + time}
 			onPress={onEditTime}
 			style={styles.time}
 		>
@@ -139,8 +147,7 @@ function TimeButton({
 				pointerEvents='none'
 				style={{ flexShrink: 1 }}
 			>
-				<AnimateableText
-					animatedProps={time}
+				<Text
 					numberOfLines={1}
 					adjustsFontSizeToFit
 					style={{
@@ -150,7 +157,9 @@ function TimeButton({
 						fontWeight: '600',
 						fontVariant: ['tabular-nums'],
 					}}
-				/>
+				>
+					{time}
+				</Text>
 			</View>
 			<Icon
 				source='pencil-outline'
@@ -175,6 +184,26 @@ function OverlapHint({ positionStore }: Pick<CutControls, 'positionStore'>) {
 	)
 }
 
+function SkipHint({ store, anchor }: { store: CutCursor; anchor: number }) {
+	const empty = useStore(store, (state) => state.point === anchor)
+	const { colors } = useTheme()
+
+	return (
+		<Text
+			style={{
+				color: colors.onSurfaceVariant,
+				textAlign: 'center',
+				fontSize: 12,
+				marginVertical: 4,
+			}}
+		>
+			{empty
+				? '左右拖动时间轴，选出要跳过的部分'
+				: '将跳过红色部分 · 点起点或终点微调'}
+		</Text>
+	)
+}
+
 const SelectedBand = createAnimatedComponent(Rect)
 
 export default function CutTimeline({
@@ -188,6 +217,7 @@ export default function CutTimeline({
 	previewMs,
 	onPoint,
 	onJoin,
+	onTrim,
 	onEditTime,
 	onStart,
 	following,
@@ -222,13 +252,16 @@ export default function CutTimeline({
 	const committed = useSharedValue(positionStore.getInitialState().point)
 	const cursor = useSharedValue(positionStore.getInitialState().point)
 	const join = useSharedValue(-1)
+	const trimming = !!onTrim
+	const directDrag = useRef(false)
+	const edge = useSharedValue<'start' | 'end' | null>(null)
 	const active = useSharedValue(false)
 	const previousX = useSharedValue(0)
 	const speed = useSharedValue(1)
 	const fine = useSharedValue(false)
 
 	const display = useDerivedValue(() =>
-		following && !active.get() && !fine.get() && previewMs.get() >= 0
+		following?.get() && !active.get() && !fine.get() && previewMs.get() >= 0
 			? previewMs.get()
 			: cursor.get(),
 	)
@@ -243,19 +276,32 @@ export default function CutTimeline({
 	)
 
 	useLayoutEffect(() => {
-		function sync({ point }: { point: number }) {
+		function sync({ point }: { point: number }, previous?: { point: number }) {
 			committed.set(point)
-			cursor.set(withTiming(point, { duration: 135 }))
+			// Playback already moved the visible playhead to this point.
+			cursor.set(
+				following?.get() ? point : withTiming(point, { duration: 135 }),
+			)
+
+			const margin = previous && !directDrag.current ? span * 0.12 : 0
 
 			if (point < left || point > left + span) {
 				setView({ zoom, left: clamp(point - span / 2, 0, duration - span) })
+			} else if (margin && zoom > 1) {
+				const origin = clamp(
+					clamp(left, point - span + margin, point - margin),
+					0,
+					duration - span,
+				)
+
+				if (origin !== left) setView({ zoom, left: origin })
 			}
 		}
 
 		sync(positionStore.getState())
 
 		return positionStore.subscribe(sync)
-	}, [positionStore, committed, cursor, left, span, duration, zoom])
+	}, [positionStore, committed, cursor, following, left, span, duration, zoom])
 
 	useEffect(() => {
 		if (!focus) return
@@ -318,6 +364,7 @@ export default function CutTimeline({
 			pinching.set(true)
 			cursor.set(committed.get())
 			join.set(-1)
+			edge.set(null)
 		},
 		onUpdate: (event) => {
 			focal.set(event.focalX)
@@ -365,10 +412,41 @@ export default function CutTimeline({
 			return
 		}
 
-		cursor.set(proposed)
+		if (edge.get() === 'start')
+			cursor.set(Math.min(proposed, ranges[0].endMs - 1))
+		else if (edge.get() === 'end')
+			cursor.set(Math.max(proposed, ranges[0].startMs + 1))
+		else cursor.set(proposed)
 	}
 
-	function finish(right: number, ms: number) {
+	function finishDrag(
+		right: number,
+		ms: number,
+		handle: 'start' | 'end' | null,
+	) {
+		// Store subscriptions run synchronously. Keep the overview fixed under the finger.
+		directDrag.current = true
+		finish(right, ms, handle)
+		directDrag.current = false
+	}
+
+	function finish(right: number, ms: number, handle: 'start' | 'end' | null) {
+		if (handle && onTrim) {
+			onTrim(
+				handle === 'start' ? ms : ranges[0].startMs,
+				handle === 'end' ? ms : ranges[0].endMs,
+				ms,
+			)
+
+			return
+		}
+
+		if (onTrim) {
+			onPoint(0, ms)
+
+			return
+		}
+
 		if (right > 0) {
 			onJoin?.(right, ms)
 			cursor.set(committed.get())
@@ -435,6 +513,21 @@ export default function CutTimeline({
 				}
 			}
 
+			edge.set(null)
+
+			if (trimming && event.y < 32) {
+				const startX = ((ranges[0].startMs - left) * width) / span
+				const endX = ((ranges[0].endMs - left) * width) / span
+				const a = startX >= 0 ? Math.abs(startX - event.x) : Infinity
+				const b = endX <= width ? Math.abs(endX - event.x) : Infinity
+
+				if (Math.min(a, b) <= 20) {
+					const close = a < 20 && b < 20 && endX - startX < 12
+					const start = close ? event.y < 16 : a <= b
+					edge.set(start ? 'start' : 'end')
+				}
+			}
+
 			join.set(target)
 			const at = left + (event.x / width) * span
 
@@ -449,11 +542,15 @@ export default function CutTimeline({
 				(Math.abs(current - at) * width) / span <= 12
 
 			cursor.set(
-				target > 0
-					? ranges[target].startMs
-					: grab
-						? current
-						: clamp(at, limits?.startMs ?? 0, limits?.endMs ?? duration),
+				edge.get() === 'start'
+					? ranges[0].startMs
+					: edge.get() === 'end'
+						? ranges[0].endMs
+						: target > 0
+							? ranges[target].startMs
+							: grab
+								? current
+								: clamp(at, limits?.startMs ?? 0, limits?.endMs ?? duration),
 			)
 			scheduleOnRN(onStart)
 		},
@@ -479,7 +576,14 @@ export default function CutTimeline({
 		onFinalize: (event) => {
 			if (pinching.get() || (event.canceled && active.get()))
 				cursor.set(committed.get())
-			else scheduleOnRN(finish, join.get(), Math.round(cursor.get()))
+			else
+				scheduleOnRN(
+					finishDrag,
+					join.get(),
+					Math.round(cursor.get()),
+					edge.get(),
+				)
+			edge.set(null)
 			join.set(-1)
 			speed.set(1)
 			active.set(false)
@@ -518,7 +622,7 @@ export default function CutTimeline({
 			if (!fine.get()) return
 
 			if (event.canceled) cursor.set(committed.get())
-			else scheduleOnRN(finish, -1, Math.round(cursor.get()))
+			else scheduleOnRN(finish, -1, Math.round(cursor.get()), null)
 			fine.set(false)
 			speed.set(1)
 		},
@@ -536,17 +640,6 @@ export default function CutTimeline({
 					formatTimestamp(point - ranges[right - 1].startMs) +
 					'   ·   右段 ' +
 					formatTimestamp(ranges[right].endMs - point),
-			}
-		}
-
-		if (removeFrom !== undefined) {
-			const length = Math.abs(Math.round(cursor.get()) - removeFrom)
-
-			return {
-				text:
-					length > 0
-						? '红色部分将被去掉 · 点起点或终点微调'
-						: '向左或向右拖动，选中要去掉的部分',
 			}
 		}
 
@@ -571,7 +664,7 @@ export default function CutTimeline({
 	})
 
 	const thumb = useAnimatedStyle(() => ({
-		opacity: join.get() > 0 ? 0 : 1,
+		opacity: join.get() > 0 || edge.get() ? 0 : 1,
 		transform: [
 			{
 				translateX:
@@ -613,15 +706,35 @@ export default function CutTimeline({
 		}
 	})
 
-	const highlight = useAnimatedProps(() => {
+	const selection = useDerivedValue(() => {
 		const range = ranges[selectedIndex.get()]
 
-		if (!range) return { x: 0, width: 0 }
-		const x = clamp(((range.startMs - left) * width) / span, 0, width)
-		const end = clamp(((range.endMs - left) * width) / span, 0, width)
+		if (!range) return { start: 0, end: 0 }
+		const start = edge.get() === 'start' ? cursor.get() : range.startMs
+		const end = edge.get() === 'end' ? cursor.get() : range.endMs
 
-		return { x, width: end - x }
+		return {
+			start: ((start - left) * width) / span,
+			end: ((end - left) * width) / span,
+		}
 	})
+
+	const highlight = useAnimatedProps(() => {
+		const { start, end } = selection.get()
+		const x = clamp(start, 0, width)
+
+		return { x, width: clamp(end, 0, width) - x }
+	})
+
+	const startHandle = useAnimatedStyle(() => ({
+		opacity: selection.get().start < 0 ? 0 : 1,
+		transform: [{ translateX: selection.get().start }],
+	}))
+
+	const endHandle = useAnimatedStyle(() => ({
+		opacity: selection.get().end > width ? 0 : 1,
+		transform: [{ translateX: selection.get().end - 16 }],
+	}))
 
 	const boundary = !onJoin && limits !== undefined
 
@@ -786,7 +899,7 @@ export default function CutTimeline({
 			</View>
 			<GestureDetector gesture={gesture}>
 				<View
-					testID='cut-progress'
+					testID={trimming ? 'segment-range' : 'cut-progress'}
 					accessible
 					onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
 					accessibilityLabel='拖动进度条定位，上滑降低速度'
@@ -817,7 +930,7 @@ export default function CutTimeline({
 											strokeWidth={1.5}
 										/>
 									)}
-									{bands.path && (
+									{!trimming && bands.path && (
 										<Path
 											d={bands.path}
 											fill={colors.surfaceVariant}
@@ -848,6 +961,33 @@ export default function CutTimeline({
 										</SvgText>
 									))}
 								</Svg>
+								{trimming &&
+									[
+										{ style: startHandle, icon: 'chevron-right' },
+										{ style: endHandle, icon: 'chevron-left' },
+									].map(({ style, icon }) => (
+										<Animated.View
+											key={icon}
+											style={[
+												{
+													position: 'absolute',
+													top: 0,
+													width: 16,
+													height: HEIGHT,
+													justifyContent: 'center',
+													backgroundColor: colors.primary,
+													borderRadius: 4,
+												},
+												style,
+											]}
+										>
+											<Icon
+												size={16}
+												color={colors.onPrimary}
+												source={icon}
+											/>
+										</Animated.View>
+									))}
 								{removeFrom !== undefined && (
 									<Animated.View
 										style={[
@@ -904,49 +1044,55 @@ export default function CutTimeline({
 				<Text variant='labelSmall'>
 					{formatDurationToHHMMSS(Math.floor(left / 1000))}
 				</Text>
-				<View
-					style={{
-						flexDirection: 'row',
-						alignItems: 'center',
-						gap: 5,
-						flexShrink: 1,
-					}}
-				>
-					<View
-						style={{
-							width: 11,
-							height: 11,
-							borderRadius: 3,
-							backgroundColor: colors.primaryContainer,
-						}}
-					/>
-					<Text
-						variant='labelSmall'
-						style={{ color: colors.onSurfaceVariant }}
-					>
-						{boundary ? '正在调整' : '当前曲目'}
-					</Text>
-					{bands.stripes.length > 0 && (
-						<>
-							<Svg
-								width={13}
-								height={11}
-							>
-								<Path
-									d='M0 6L6 0M0 11L11 0M5 11L13 3M10 11L13 8'
-									stroke={colors.outline}
-									strokeWidth={1.5}
-								/>
-							</Svg>
+				{trimming ? (
+					<Text variant='labelSmall'>拖动两端截取片段</Text>
+				) : (
+					(ranges.length > 1 || bands.stripes.length > 0) && (
+						<View
+							style={{
+								flexDirection: 'row',
+								alignItems: 'center',
+								gap: 5,
+								flexShrink: 1,
+							}}
+						>
+							<View
+								style={{
+									width: 11,
+									height: 11,
+									borderRadius: 3,
+									backgroundColor: colors.primaryContainer,
+								}}
+							/>
 							<Text
 								variant='labelSmall'
 								style={{ color: colors.onSurfaceVariant }}
 							>
-								已跳过
+								{boundary ? '正在调整' : '当前曲目'}
 							</Text>
-						</>
-					)}
-				</View>
+							{bands.stripes.length > 0 && (
+								<>
+									<Svg
+										width={13}
+										height={11}
+									>
+										<Path
+											d='M0 6L6 0M0 11L11 0M5 11L13 3M10 11L13 8'
+											stroke={colors.outline}
+											strokeWidth={1.5}
+										/>
+									</Svg>
+									<Text
+										variant='labelSmall'
+										style={{ color: colors.onSurfaceVariant }}
+									>
+										已跳过
+									</Text>
+								</>
+							)}
+						</View>
+					)
+				)}
 				<Text variant='labelSmall'>
 					{formatDurationToHHMMSS(Math.floor((left + span) / 1000))}
 				</Text>
@@ -997,18 +1143,25 @@ export default function CutTimeline({
 					/>
 				</View>
 			</GestureDetector>
-			<AnimateableText
-				animatedProps={hint}
-				numberOfLines={1}
-				adjustsFontSizeToFit
-				style={{
-					color: colors.onSurfaceVariant,
-					textAlign: 'center',
-					fontSize: 12,
-					fontVariant: ['tabular-nums'],
-					marginVertical: 4,
-				}}
-			/>
+			{removeFrom !== undefined ? (
+				<SkipHint
+					store={positionStore}
+					anchor={removeFrom}
+				/>
+			) : (
+				<AnimateableText
+					animatedProps={hint}
+					numberOfLines={1}
+					adjustsFontSizeToFit
+					style={{
+						color: colors.onSurfaceVariant,
+						textAlign: 'center',
+						fontSize: 12,
+						fontVariant: ['tabular-nums'],
+						marginVertical: 4,
+					}}
+				/>
+			)}
 			{bands.overlay && !limits ? (
 				<View
 					style={{

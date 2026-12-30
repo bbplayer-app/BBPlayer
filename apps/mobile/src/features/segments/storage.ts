@@ -136,10 +136,10 @@ export async function createSegments(
 		}
 	})
 
-	const shared = await db.transaction(async (tx) => {
+	const target = await db.transaction(async (tx) => {
 		const playlist = await tx.query.playlists.findFirst({
 			where: { id: playlistId, type: 'local' },
-			columns: { shareId: true, shareRole: true },
+			columns: { title: true, shareId: true, shareRole: true },
 		})
 
 		if (
@@ -192,10 +192,12 @@ export async function createSegments(
 			})
 		}
 
-		return Boolean(playlist.shareId)
+		return playlist
 	})
 
 	invalidateTracks()
 
-	if (shared) playlistSyncWorker.triggerSync()
+	if (target.shareId) playlistSyncWorker.triggerSync()
+
+	return target.title
 }
