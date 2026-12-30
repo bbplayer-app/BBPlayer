@@ -40,6 +40,11 @@ function makeRange(
 		sourceDuration,
 		sourceKey: track.playbackRange?.sourceKey ?? track.uniqueKey,
 		segmentId,
+		sourceCoverUrl: track.playbackRange?.segmentId
+			? track.playbackRange.sourceCoverUrl
+			: segmentId
+				? track.coverUrl
+				: undefined,
 	}
 }
 

@@ -22,6 +22,7 @@ export interface PlaybackRange {
 	sourceDuration: number // seconds
 	sourceKey: string
 	segmentId?: string // only independent tracks have a new identity
+	sourceCoverUrl?: string | null // original artwork when the segment was created
 }
 
 interface BaseTrack {

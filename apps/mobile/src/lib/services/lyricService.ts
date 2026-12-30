@@ -4,10 +4,7 @@ import type { Span } from '@sentry/react-native'
 import * as FileSystem from 'expo-file-system'
 import { errAsync, okAsync, Result, ResultAsync } from 'neverthrow'
 
-import {
-	inheritSegmentLyrics,
-	playbackLyricLines,
-} from '@/features/player/utils/lyricTimeline'
+import { playbackLyricLines } from '@/features/player/utils/lyricTimeline'
 import { useAppStore } from '@/hooks/stores/useAppStore'
 import { bilibiliApi } from '@/lib/api/bilibili/api'
 import {
@@ -250,7 +247,7 @@ class LyricService {
 		return this.readCachedLyrics(track.uniqueKey, span).orElse(() => {
 			span.setAttribute('lyrics.cache', 'miss')
 
-			const match = ResultAsync.fromSafePromise(fetchNetInfo()).andThen(
+			return ResultAsync.fromSafePromise(fetchNetInfo()).andThen(
 				(networkState) => {
 					if (isActuallyOffline(networkState)) {
 						return errAsync(
@@ -261,24 +258,6 @@ class LyricService {
 					return fetchFromNetwork()
 				},
 			)
-
-			if (!range?.segmentId) return match
-
-			// Only inherit on a miss. Keep the derived copy in memory until
-			// the user explicitly edits it or saves a segment offset.
-			return match.orElse((error) => {
-				if (error.type !== 'LyricNotFound') return errAsync(error)
-
-				return this.readCachedLyrics(range.sourceKey, span)
-					.andThen((source) =>
-						Result.fromThrowable(
-							() => inheritSegmentLyrics(source, range, track.uniqueKey),
-							() => error,
-						)(),
-					)
-					.andThen((lyrics) => (lyrics ? okAsync(lyrics) : errAsync(error)))
-					.mapErr(() => error)
-			})
 		})
 	}
 
