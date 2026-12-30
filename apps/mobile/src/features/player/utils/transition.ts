@@ -1,5 +1,6 @@
 import type {
 	TransitionBeats,
+	TransitionLane,
 	TransitionMode,
 	TransitionPlan,
 } from '@bbplayer/orpheus'
@@ -11,6 +12,64 @@ export const TRANSITION_MODE_LABELS: Record<TransitionMode, string> = {
 	hard_cut: '直接切换',
 	fade_in: '淡入',
 	echo_out: '回声收尾',
+}
+
+const EFFECTS: Record<TransitionLane['target'], string> = {
+	gain: '增益调整',
+	low: '低频调整',
+	mid: '中频避让',
+	high: '高频调整',
+	high_pass_hz: '高通',
+	low_pass_hz: '低通',
+	delay_send: '延迟',
+	reverb_send: '混响',
+}
+
+export function transitionLabel(plan: TransitionPlan) {
+	if (plan.program && plan.mode === 'echo_out') return '延迟混音'
+
+	return TRANSITION_MODE_LABELS[plan.mode] ?? plan.mode
+}
+
+export function effectLabels(plan: TransitionPlan) {
+	return [
+		...new Set(
+			plan.program?.lanes.map((lane) => EFFECTS[lane.target] ?? lane.target),
+		),
+	]
+}
+
+export function programStats(plan: TransitionPlan) {
+	const program = plan.program
+
+	if (!program) return []
+
+	const rows = program.lanes.map(({ side, target, points }) => {
+		const hz = target === 'high_pass_hz' || target === 'low_pass_hz'
+
+		const values = points.map(({ value }) =>
+			hz
+				? value === 0
+					? '旁通'
+					: Math.round(value) + 'Hz'
+				: Math.round(value * 100) + '%',
+		)
+
+		return {
+			label: (side === 'out' ? '出曲' : '入曲') + (EFFECTS[target] ?? target),
+			value: values.join(' → '),
+		}
+	})
+
+	if (!rows.length) rows.push({ label: '附加效果', value: '无' })
+
+	if (program.delayMs != null)
+		rows.push({ label: '延迟间隔', value: Math.round(program.delayMs) + ' ms' })
+
+	if (program.tailMs > 0)
+		rows.push({ label: '效果尾音', value: Math.round(program.tailMs) + ' ms' })
+
+	return rows
 }
 
 /** 没有做成对拍混音的原因 */
@@ -82,10 +141,10 @@ const WASH_CLOSE_MS = 30
 
 /**
  * 上一首在切点之后的媒体时长换成实际听到的时长。
- * 只有对拍混音会让上一首变速：倍率从 1 线性变到 auxSpeed，用 auxRampMs。
+ * 各模式都按实际变速计划换算，倍率在 auxRampMs 内从 1 线性变到 auxSpeed。
  */
 export function outgoingWallMs(plan: TransitionPlan, mediaMs: number) {
-	const s = plan.mode === 'beat_mix' ? (plan.auxSpeed ?? 1) : 1
+	const s = plan.auxSpeed ?? 1
 
 	if (Math.abs(s - 1) < 1e-6 || mediaMs <= 0) return mediaMs
 
@@ -104,7 +163,7 @@ export function outgoingWallMs(plan: TransitionPlan, mediaMs: number) {
 
 /** 实际时长换回上一首的媒体时长，outgoingWallMs 的反函数 */
 export function outgoingMediaMs(plan: TransitionPlan, wallMs: number) {
-	const s = plan.mode === 'beat_mix' ? (plan.auxSpeed ?? 1) : 1
+	const s = plan.auxSpeed ?? 1
 
 	if (Math.abs(s - 1) < 1e-6 || wallMs <= 0) return wallMs
 
@@ -220,7 +279,7 @@ export function transitionDetail(
 		const beat = bassSwapBeat(plan, tailBeats)
 		const swap = beat === null ? '' : ` · 第 ${beat} 拍换低音`
 
-		return `${plan.mixBeats} 拍交接${swap} · LR4 三段`
+		return `${plan.mixBeats} 拍交接${swap}`
 	}
 
 	const overlap = transitionOverlapMs(plan)

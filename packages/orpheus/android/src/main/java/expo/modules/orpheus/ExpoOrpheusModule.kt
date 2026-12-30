@@ -500,8 +500,10 @@ class ExpoOrpheusModule : Module() {
 
         // 过渡历史总条数和按 outcome 的条数，调试页筛选计数用
         AsyncFunction("getTransitionCounts") Coroutine { ->
-            withServiceAndPlayerOnMainThread { service, _ -> service.transitionHistory }
-                .let { history -> withContext(Dispatchers.IO) { history.counts() } }
+            val service = withServiceAndPlayerOnMainThread { service, _ -> service }
+            withContext(Dispatchers.IO) {
+                service.transitionHistory.counts() + ("modelGeneration" to service.autoMixGeneration)
+            }
         }
 
         AsyncFunction("clearTransitionHistory") Coroutine { ->
