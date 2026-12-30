@@ -41,17 +41,16 @@ import { useDoubleTapScrollToTop } from '@/hooks/ui/useDoubleTapScrollToTop'
 import { usePlaylistBackgroundColor } from '@/hooks/ui/usePlaylistBackgroundColor'
 import { useDebouncedValue } from '@/hooks/utils/useDebouncedValue'
 import { bv2av } from '@/lib/api/bilibili/utils'
-import {
-	getPlaybackPauseIntentRevision,
-	getPlaybackQueueRevision,
-} from '@/lib/player/playbackSession'
+import { syncFacade } from '@/lib/facades/syncBilibiliPlaylist'
 import type {
 	BilibiliUserInfo,
 	BilibiliUserUploadedVideosOrder,
 	BilibiliUserUploadedVideosResponse,
 } from '@/types/apis/bilibili'
 import type { BilibiliTrack, Track } from '@/types/core/media'
+import { toastAndLogError } from '@/utils/error-handling'
 import { resolveBilibiliImageUrl } from '@/utils/imageUrl'
+import { addToQueue } from '@/utils/player'
 import { formatMMSSToSeconds } from '@/utils/time'
 import toast from '@/utils/toast'
 
@@ -149,7 +148,6 @@ export default function UploaderPage() {
 		useState<BilibiliUserUploadedVideosOrder>('pubdate')
 
 	const [isPlayingTopTracks, setIsPlayingTopTracks] = useState(false)
-	const playingTopTracksRef = useRef(false)
 
 	const searchbarHeight = useSharedValue(0)
 	const debouncedQuery = useDebouncedValue(searchQuery, 200)
@@ -221,7 +219,7 @@ export default function UploaderPage() {
 		secondaryButtonIconColor,
 	} = usePlaylistBackgroundColor(coverRef, theme.dark, colors.background)
 
-	const { playTrack, playTracks } = useRemotePlaylist()
+	const { playTrack } = useRemotePlaylist()
 	const isTopTracksBusy = isTopUploadedVideosFetching || isPlayingTopTracks
 
 	const collectionItems = useMemo(
@@ -235,25 +233,16 @@ export default function UploaderPage() {
 		[spaceCollections],
 	)
 
-	const handlePlayTopTracks = async () => {
-		if (
-			playingTopTracksRef.current ||
-			isTopUploadedVideosFetching ||
-			!uploaderUserInfo
-		) {
-			return
-		}
+	const handlePlayUploaderTop50 = async () => {
+		if (isTopTracksBusy || !uploaderUserInfo) return
 
-		playingTopTracksRef.current = true
 		setIsPlayingTopTracks(true)
-		const expectedQueueRevision = getPlaybackQueueRevision()
-		const expectedPauseIntentRevision = getPlaybackPauseIntentRevision()
 
 		try {
 			const result = await refetchTopUploadedVideos()
 
 			if (result.isError || !result.data) {
-				toast.error('获取热门作品失败')
+				toast.error('获取 UP 主作品失败')
 
 				return
 			}
@@ -268,14 +257,21 @@ export default function UploaderPage() {
 				return
 			}
 
-			await playTracks(
-				topTracks,
-				true,
-				expectedQueueRevision,
-				expectedPauseIntentRevision,
-			)
+			try {
+				await syncFacade.addUploaderTracksToLocal(uploaderUserInfo, topTracks)
+			} catch (error) {
+				toastAndLogError('将作品录入本地失败', error, 'UI.Playlist.Remote')
+
+				return
+			}
+
+			await addToQueue({
+				tracks: topTracks,
+				playNow: true,
+				clearQueue: true,
+				playNext: false,
+			})
 		} finally {
-			playingTopTracksRef.current = false
 			setIsPlayingTopTracks(false)
 		}
 	}
@@ -453,7 +449,7 @@ export default function UploaderPage() {
 							}
 							secondaryButtonText={playButtonText}
 							secondaryButtonIcon='play-circle'
-							onClickSecondaryButton={() => void handlePlayTopTracks()}
+							onClickSecondaryButton={() => void handlePlayUploaderTop50()}
 							disableSecondaryButton={isTopTracksBusy}
 							id={Number(mid)}
 							primaryButtonColor={primaryButtonColor}

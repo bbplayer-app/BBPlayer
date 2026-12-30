@@ -58,7 +58,6 @@ import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
 import useAppStore from '@/hooks/stores/useAppStore'
 import { usePlayerQueueSheetStore } from '@/hooks/stores/usePlayerQueueSheetStore'
 import { NativeTabRailWidthContext } from '@/hooks/ui/useResponsiveLayout'
-import { markPlaybackPaused } from '@/lib/player/playbackSession'
 import {
 	NOW_PLAYING_BAR_HEIGHT,
 	NOW_PLAYING_BAR_MARGIN,
@@ -123,7 +122,6 @@ const playPause = async (showingPause: boolean) => {
 	void Haptics.performHaptics(Haptics.AndroidHaptics.Context_Click)
 
 	if (showingPause) {
-		markPlaybackPaused()
 		void Orpheus.pause()
 	} else {
 		await Orpheus.play()
