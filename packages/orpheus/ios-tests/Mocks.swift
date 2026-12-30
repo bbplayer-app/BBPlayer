@@ -97,6 +97,7 @@ final class AVPlayerItem {
     enum Status { case unknown, readyToPlay, failed }
     let asset: AVAsset
     var status: Status = .unknown
+    var forwardPlaybackEndTime: CMTime?
     var duration = CMTime(seconds: .nan, preferredTimescale: 1)
     var error: Error?
     var loadedTimeRanges: [TimeRangeValue] = []
@@ -194,6 +195,11 @@ final class AVPlayer {
         seek(to: time)
     }
 
+    func seek(to time: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime, completionHandler: @escaping (Bool) -> Void) {
+        seek(to: time, toleranceBefore: toleranceBefore, toleranceAfter: toleranceAfter)
+        completionHandler(true)
+    }
+
     // MARK: Driven by the harness
 
     private func set(_ status: TimeControlStatus) {
@@ -225,7 +231,7 @@ final class AVPlayer {
     /// The current item plays through. The caller still has to post the notification.
     func reachEnd() {
         guard let item = currentItem else { return }
-        now = item.duration.seconds
+        now = item.forwardPlaybackEndTime?.seconds ?? item.duration.seconds
         item.atEnd = true
         rate = 0
         set(.paused)

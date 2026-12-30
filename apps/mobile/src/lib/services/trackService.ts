@@ -7,7 +7,6 @@ import * as schema from '@/lib/db/schema'
 import { ServiceError } from '@/lib/errors'
 import {
 	DatabaseError,
-	createNotImplementedError,
 	createTrackNotFound,
 	createValidationError,
 } from '@/lib/errors/service'
@@ -83,6 +82,7 @@ export class TrackService {
 			artist: dbTrack.artist,
 			coverUrl: dbTrack.coverUrl,
 			duration: dbTrack.duration,
+			playbackRange: dbTrack.playbackRange,
 			createdAt: dbTrack.createdAt,
 			source: dbTrack.source,
 			updatedAt: dbTrack.updatedAt,
@@ -156,6 +156,7 @@ export class TrackService {
 								artistId: payload.artistId,
 								coverUrl: payload.coverUrl,
 								duration: payload.duration,
+								playbackRange: payload.playbackRange,
 								uniqueKey: uniqueKey.value,
 							})
 							.returning({ id: schema.tracks.id }),
@@ -228,6 +229,7 @@ export class TrackService {
 								artistId: dataToUpdate.artistId,
 								coverUrl: dataToUpdate.coverUrl,
 								duration: dataToUpdate.duration,
+								playbackRange: dataToUpdate.playbackRange,
 							} satisfies Omit<UpdateTrackPayloadBase, 'id'>)
 							.where(eq(schema.tracks.id, id)),
 				)
@@ -574,6 +576,7 @@ export class TrackService {
 							artistId: payload.artistId,
 							coverUrl: payload.coverUrl,
 							duration: payload.duration,
+							playbackRange: payload.playbackRange,
 							uniqueKey: uniqueKey,
 							source: payload.source,
 						}) satisfies CreateTrackPayloadBase & {
@@ -629,9 +632,17 @@ export class TrackService {
 									)
 								}
 
+								const metadata = (payload as CreateBilibiliTrackPayload)
+									.bilibiliMetadata
+
+								// A hydrated source may carry its own trackId. Each clip needs its own FK.
 								return {
 									trackId,
-									...(payload as CreateBilibiliTrackPayload).bilibiliMetadata,
+									bvid: metadata.bvid,
+									cid: metadata.cid,
+									isMultiPage: metadata.isMultiPage,
+									mainTrackTitle: metadata.mainTrackTitle,
+									videoIsValid: metadata.videoIsValid,
 								}
 							},
 						)
@@ -652,7 +663,21 @@ export class TrackService {
 					}
 
 					case 'local': {
-						throw createNotImplementedError('处理 local source 的逻辑尚未实现')
+						const values = processedPayloads.map(({ uniqueKey, payload }) => {
+							if (payload.source !== 'local')
+								throw createValidationError('source 不一致')
+
+							return {
+								trackId: finalUniqueKeyToIdMap.get(uniqueKey)!,
+								localPath: payload.localMetadata.localPath,
+							}
+						})
+
+						await this.db
+							.insert(schema.localMetadata)
+							.values(values)
+							.onConflictDoNothing()
+						break
 					}
 				}
 
@@ -855,78 +880,36 @@ export class TrackService {
 		})
 	}
 
-	/**
-	 * 获取所有歌曲的总播放时长。
-	 * - 当 `onlyCompleted` 为 `true` (默认) 时, 计算方法为 `duration * playCount` (仅统计完整播放)。
-	 * - 当 `onlyCompleted` 为 `false` 时, 计算方法为每条播放记录中 `durationPlayed` 的总和。
-	 * @param options.onlyCompleted 是否仅统计完整播放（completed=true），默认 true
-	 * @returns ResultAsync 包含总播放时长（秒）或一个错误。
-	 */
+	/** 按每次播放记录累加秒数，避免调整 AB 后按新时长重算旧记录。 */
 	public getTotalPlaybackDuration(options?: {
 		onlyCompleted?: boolean
 	}): ResultAsync<number, DatabaseError> {
 		const onlyCompleted = options?.onlyCompleted ?? true
 
-		if (onlyCompleted) {
-			const playCountSql = this.db
-				.select({
-					trackId: schema.playHistory.trackId,
-					count: count().as('count'),
-				})
-				.from(schema.playHistory)
-				.where(eq(schema.playHistory.completed, true))
-				.groupBy(schema.playHistory.trackId)
-				.as('play_counts')
+		const operation = onlyCompleted
+			? 'total_playback_duration.completed'
+			: 'total_playback_duration.all'
 
-			return ResultAsync.fromPromise(
-				traceSpan(
-					this.traceParent,
-					dbSpan(
-						'SELECT',
-						['tracks', 'play_history'],
-						'total_playback_duration.completed',
-					),
-					() =>
-						this.db
-							.select({
-								totalDuration:
-									sql<number>`sum(${schema.tracks.duration} * ${playCountSql.count})`.mapWith(
-										Number,
-									),
-							})
-							.from(schema.tracks)
-							.innerJoin(
-								playCountSql,
-								eq(schema.tracks.id, playCountSql.trackId),
+		return ResultAsync.fromPromise(
+			traceSpan(
+				this.traceParent,
+				dbSpan('SELECT', 'play_history', operation),
+				() =>
+					this.db
+						.select({
+							totalDuration: sum(schema.playHistory.durationPlayed).mapWith(
+								Number,
 							),
-				),
-				(e) => new DatabaseError('获取总播放时长失败', { cause: e }),
-			).andThen((rows) => {
-				const totalDuration = rows[0]?.totalDuration
-
-				return okAsync(totalDuration ?? 0)
-			})
-		} else {
-			return ResultAsync.fromPromise(
-				traceSpan(
-					this.traceParent,
-					dbSpan('SELECT', 'play_history', 'total_playback_duration.all'),
-					() =>
-						this.db
-							.select({
-								totalDuration: sum(schema.playHistory.durationPlayed).mapWith(
-									Number,
-								),
-							})
-							.from(schema.playHistory),
-				),
-				(e) => new DatabaseError('获取总播放时长失败', { cause: e }),
-			).andThen((rows) => {
-				const totalDuration = rows[0]?.totalDuration
-
-				return okAsync(totalDuration ?? 0)
-			})
-		}
+						})
+						.from(schema.playHistory)
+						.where(
+							onlyCompleted
+								? eq(schema.playHistory.completed, true)
+								: undefined,
+						),
+			),
+			(e) => new DatabaseError('获取总播放时长失败', { cause: e }),
+		).map((rows) => rows[0]?.totalDuration ?? 0)
 	}
 
 	/**

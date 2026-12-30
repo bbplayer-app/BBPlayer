@@ -1,3 +1,5 @@
+import type { trackInputSchema } from './validators/playlists'
+
 /** JWT payload 结构 */
 export interface JwtTokenPayload {
 	sub: string // BBPlayer account id
@@ -27,16 +29,7 @@ export type ChangeOperation =
 			operation_at: number
 	  }
 
-export interface TrackInput {
-	unique_key: string
-	title: string
-	artist_name?: string
-	artist_id?: string
-	cover_url?: string
-	duration?: number
-	bilibili_bvid: string
-	bilibili_cid?: string
-}
+export type TrackInput = typeof trackInputSchema.infer
 
 /** GET /api/playlists/:id/changes — 响应体单条变更 */
 export type ChangeEvent =

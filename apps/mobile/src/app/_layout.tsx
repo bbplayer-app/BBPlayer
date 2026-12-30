@@ -216,13 +216,16 @@ function RootLayout() {
 	}, [])
 
 	useEffect(() => {
+		// Restoring a native queue immediately reads tracks, including newly migrated columns.
+		if (!migrationsSuccess) return
+
 		endStartupPhase('app.startup.root_mount')
 		measureStartupPhase('app.startup.init', runAppInit)
 		// 首屏没能在超时前可交互（例如直接落地在非标签页）时，也把已经记下的阶段补记上去
 		runAfterStartup(flushStartupPhases)
 		// oxlint-disable-next-line react-you-might-not-need-an-effect/no-initialize-state, set-state-in-effect
 		setIsReady(true)
-	}, [])
+	}, [migrationsSuccess])
 
 	useEffect(() => {
 		if (__DEV__ || !Updates.isEnabled) {
@@ -373,6 +376,14 @@ function RootLayout() {
 							<Stack.Screen
 								name='transition-debug'
 								options={{ headerShown: false }}
+							/>
+
+							<Stack.Screen
+								name='track-segments'
+								options={{
+									headerShown: false,
+									presentation: 'fullScreenModal',
+								}}
 							/>
 
 							<Stack.Screen

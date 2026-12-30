@@ -1,16 +1,17 @@
-import { DownloadState, Orpheus } from '@bbplayer/orpheus'
+import { Orpheus } from '@bbplayer/orpheus'
 import { useCallback } from 'react'
 import type { MMKV } from 'react-native-mmkv'
 import { useMMKVBoolean } from 'react-native-mmkv'
 
 import { alert } from '@/components/modals/AlertModal'
 import type { PlaylistSort } from '@/features/playlist/local/sort'
+import { playableOfflineKeysFor } from '@/lib/player/downloads'
 import { playlistService } from '@/lib/services/playlistService'
 import type { Track } from '@/types/core/media'
+import { downloadKey } from '@/utils/downloadKey'
 import { toastAndLogError } from '@/utils/error-handling'
 import { storage } from '@/utils/mmkv'
 import { addToQueue } from '@/utils/player'
-import { getInternalPlayUri } from '@/utils/player'
 import toast from '@/utils/toast'
 
 const SCOPE = 'UI.Playlist.Local.Player'
@@ -42,38 +43,18 @@ export function useLocalPlaylistPlayer(
 
 			if (isOffline) {
 				const originalLength = tracks.length
-				const urisToCheck: { uniqueKey: string; uri: string }[] = []
-				const keys = new Set<string>()
 
-				for (const track of tracks) {
-					if (track.source === 'local') {
-						keys.add(track.uniqueKey)
-						continue
-					}
-
-					const uri = getInternalPlayUri(track)
-
-					if (uri) {
-						urisToCheck.push({ uniqueKey: track.uniqueKey, uri })
-					}
-				}
-
-				const validUris = new Set(
-					Orpheus.getLruCachedUris(urisToCheck.map((u) => u.uri)),
+				const ids = new Set(
+					tracks.flatMap((track) =>
+						track.source === 'local' ? [] : [downloadKey(track)],
+					),
 				)
 
-				const downloadStatus = await Orpheus.getDownloadStatusByIds(
-					urisToCheck.map((u) => u.uniqueKey),
-				)
+				const downloadStatus = ids.size
+					? await Orpheus.getDownloadStatusByIds([...ids])
+					: undefined
 
-				for (const item of urisToCheck) {
-					if (
-						validUris.has(item.uri) ||
-						downloadStatus?.[item.uniqueKey] === DownloadState.COMPLETED
-					) {
-						keys.add(item.uniqueKey)
-					}
-				}
+				const keys = playableOfflineKeysFor(tracks, downloadStatus)
 
 				tracks = tracks.filter((t) => keys.has(t.uniqueKey))
 

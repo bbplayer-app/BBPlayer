@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 
 import { useBilibiliPlayerInfo } from '@/features/player/hooks/useBilibiliPlayerInfo'
+import { clipTimedLines } from '@/features/player/utils/lyricTimeline'
 import {
 	selectSubtitle,
 	subtitleLines,
@@ -19,7 +20,8 @@ export function usePlayerSubtitles(active: boolean) {
 	)
 
 	const [selection, setSelection] = useState<{ key: string; id: string }>()
-	const key = `${player.metadata?.bvid}:${player.cid}`
+	const range = player.track?.playbackRange
+	const key = `${player.metadata?.bvid}:${player.cid}:${player.trackId}:${range?.startMs}:${range?.endMs}`
 
 	const tracks = (
 		player.metadata ? (player.info.data?.subtitle?.subtitles ?? []) : []
@@ -47,7 +49,11 @@ export function usePlayerSubtitles(active: boolean) {
 		meta: { silent: true },
 	})
 
-	const lines = useMemo(() => subtitleLines(content.data), [content.data])
+	const lines = useMemo(() => {
+		const cues = subtitleLines(content.data)
+
+		return range ? clipTimedLines(cues, range.startMs, range.endMs) : cues
+	}, [content.data, range])
 
 	return {
 		key,

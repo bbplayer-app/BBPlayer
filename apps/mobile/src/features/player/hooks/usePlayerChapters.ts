@@ -20,9 +20,12 @@ export function usePlayerChapters() {
 	const { track, trackId, enabled, info } = player
 	const duration = nativeDuration > 0 ? nativeDuration : (track?.duration ?? 0)
 
+	const range = track?.playbackRange
+
 	const chapters = useMemo(
-		() => (enabled ? normalizeChapters(info.data?.view_points, duration) : []),
-		[enabled, info.data?.view_points, duration],
+		() =>
+			enabled ? normalizeChapters(info.data?.view_points, duration, range) : [],
+		[enabled, info.data?.view_points, duration, range],
 	)
 
 	return {

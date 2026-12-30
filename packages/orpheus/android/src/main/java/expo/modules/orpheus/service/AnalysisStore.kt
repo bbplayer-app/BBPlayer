@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.room.Room
 import expo.modules.bbplayernative.telemetry.NativeLog
 import expo.modules.orpheus.telemetry.LogTags
+import expo.modules.orpheus.util.mediaIdFromPlaybackKey
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -475,12 +476,14 @@ class AnalysisStore(
         val sourceKey = dao.recentSourceKey(mediaId) ?: return@submit emptyList()
         val self = dao.vector(mediaId, sourceKey, model, DTYPE_F32, START_FULL)
             ?.let { unit(decodeF32(it.vector)) } ?: return@submit emptyList()
+        val currentId = mediaIdFromPlaybackKey(mediaId)
         dao.vectors(model, DTYPE_F32, START_FULL)
             .asSequence()
-            .filter { it.mediaId != mediaId }
             .mapNotNull { row ->
+                val id = mediaIdFromPlaybackKey(row.mediaId)
+                if (id == currentId) return@mapNotNull null
                 val v = unit(decodeF32(row.vector))
-                if (v.size != self.size) null else row.mediaId to dot(self, v)
+                if (v.size != self.size) null else id to dot(self, v)
             }
             .sortedByDescending { it.second }
             // 同一首歌可能存了几个变体，只留最像的那份

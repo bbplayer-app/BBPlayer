@@ -2,15 +2,16 @@ import type { Result } from 'neverthrow'
 import { err, ok } from 'neverthrow'
 
 import type { ServiceError } from '@/lib/errors'
-import {
-	createNotImplementedError,
-	createValidationError,
-} from '@/lib/errors/service'
+import { createValidationError } from '@/lib/errors/service'
 import type { TrackSourceData } from '@/types/services/track'
 
 export default function generateUniqueTrackKey(
 	payload: TrackSourceData,
 ): Result<string, ServiceError> {
+	if (payload.playbackRange?.segmentId) {
+		return ok(`segment::${payload.playbackRange.segmentId}`)
+	}
+
 	switch (payload.source) {
 		case 'bilibili': {
 			const biliMeta = payload.bilibiliMetadata
@@ -25,12 +26,9 @@ export default function generateUniqueTrackKey(
 		}
 
 		case 'local': {
-			// const localMeta = payload.localMetadata
-			// return ok(`${payload.source}::${localMeta.localPath}`)
-			// 基于 localPath 的业务主键太不可靠，考虑基于文件生成 hash
-			return err(
-				createNotImplementedError(`未实现 local source 的 uniqueKey 生成`),
-			)
+			return payload.localMetadata.localPath
+				? ok(`local::${encodeURIComponent(payload.localMetadata.localPath)}`)
+				: err(createValidationError('本地音频路径不存在'))
 		}
 
 		default:

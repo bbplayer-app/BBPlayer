@@ -1,3 +1,4 @@
+import type { ChangeOperation } from '@bbplayer/backend'
 import { and, asc, eq, inArray } from 'drizzle-orm'
 
 import useAppStore from '@/hooks/stores/useAppStore'
@@ -5,22 +6,18 @@ import { api as bbplayerApi } from '@/lib/api/bbplayer/client'
 import db from '@/lib/db/db'
 import * as schema from '@/lib/db/schema'
 import { playlistService } from '@/lib/services/playlistService'
+import {
+	isVirtualKey,
+	toSharedTrack,
+	type SharedTrackSource,
+} from '@/lib/services/sharedTrack'
 import log from '@/utils/log'
 
 const logger = log.extend('PlaylistSyncWorker')
 
 type QueueRow = typeof schema.playlistSyncQueue.$inferSelect
 
-type TrackMeta = {
-	trackId: number
-	uniqueKey: string
-	title: string
-	artistName?: string | null
-	artistId?: string | null
-	coverUrl?: string | null
-	duration?: number | null
-	bvid?: string | null
-	cid?: number | null
+type TrackMeta = SharedTrackSource & {
 	sortKey?: string | null
 }
 
@@ -271,68 +268,28 @@ class PlaylistSyncWorker {
 		rows: QueueRow[],
 		metaMap: Map<number, TrackMeta>,
 	) {
-		type SyncChange =
-			| {
-					op: 'upsert'
-					track: {
-						unique_key: string
-						title: string
-						artist_name?: string
-						artist_id?: string
-						cover_url?: string
-						duration?: number
-						bilibili_bvid: string
-						bilibili_cid?: string
-					}
-					sort_key: string
-					operation_at: number
-			  }
-			| {
-					op: 'remove'
-					track_unique_key: string
-					operation_at: number
-			  }
-			| {
-					op: 'reorder'
-					track_unique_key: string
-					sort_key: string
-					operation_at: number
-			  }
-
 		const invalidRowIds: number[] = []
 		const validRowIds = new Set<number>()
-		const changes: SyncChange[] = []
+		const changes: ChangeOperation[] = []
 
 		for (const row of rows) {
 			const payload = this.parsePayload(row.payload)
-			let rowValid = true
-			const rowChanges: SyncChange[] = []
+			const rowChanges: ChangeOperation[] = []
 
 			if (row.operation === 'add_tracks') {
 				const ids = (payload.trackIds as number[]) || []
 
-				if (ids.length === 0) rowValid = false
-
 				for (const tid of ids) {
 					const meta = metaMap.get(tid)
 
-					if (!meta || !meta.sortKey || !meta.bvid) {
-						rowValid = false
-						break
-					}
+					if (!meta?.sortKey) continue
+					const track = toSharedTrack(meta)
+
+					if (!track) continue
 
 					rowChanges.push({
 						op: 'upsert',
-						track: {
-							unique_key: meta.uniqueKey,
-							title: meta.title,
-							artist_name: meta.artistName ?? undefined,
-							artist_id: meta.artistId ?? undefined,
-							cover_url: meta.coverUrl ?? undefined,
-							duration: meta.duration ?? undefined,
-							bilibili_bvid: meta.bvid,
-							bilibili_cid: meta.cid?.toString(),
-						},
+						track,
 						sort_key: meta.sortKey,
 						operation_at: this.toMillis(row.operationAt),
 					})
@@ -340,15 +297,10 @@ class PlaylistSyncWorker {
 			} else if (row.operation === 'remove_tracks') {
 				const ids = (payload.removedTrackIds as number[]) || []
 
-				if (ids.length === 0) rowValid = false
-
 				for (const tid of ids) {
 					const meta = metaMap.get(tid)
 
-					if (!meta) {
-						rowValid = false
-						break
-					}
+					if (!meta?.bvid || isVirtualKey(meta.uniqueKey)) continue
 
 					rowChanges.push({
 						op: 'remove',
@@ -360,9 +312,7 @@ class PlaylistSyncWorker {
 				const tid = payload.trackId as number
 				const meta = metaMap.get(tid)
 
-				if (!meta || !meta.sortKey) {
-					rowValid = false
-				} else {
+				if (meta?.sortKey && meta.bvid && !isVirtualKey(meta.uniqueKey)) {
 					rowChanges.push({
 						op: 'reorder',
 						track_unique_key: meta.uniqueKey,
@@ -372,7 +322,7 @@ class PlaylistSyncWorker {
 				}
 			}
 
-			if (rowValid && rowChanges.length > 0) {
+			if (rowChanges.length > 0) {
 				changes.push(...rowChanges)
 				validRowIds.add(row.id)
 			} else {
@@ -439,6 +389,7 @@ class PlaylistSyncWorker {
 				artistId: schema.artists.remoteId,
 				coverUrl: schema.tracks.coverUrl,
 				duration: schema.tracks.duration,
+				playbackRange: schema.tracks.playbackRange,
 				bvid: schema.bilibiliMetadata.bvid,
 				cid: schema.bilibiliMetadata.cid,
 			})
@@ -473,13 +424,13 @@ class PlaylistSyncWorker {
 
 		for (const row of metaRows) {
 			metaMap.set(row.trackId, {
-				trackId: row.trackId,
 				uniqueKey: row.uniqueKey,
 				title: row.title,
 				artistName: row.artistName,
 				artistId: row.artistId,
 				coverUrl: row.coverUrl,
 				duration: row.duration,
+				playbackRange: row.playbackRange,
 				bvid: row.bvid,
 				cid: row.cid,
 				sortKey: sortMap.get(row.trackId),

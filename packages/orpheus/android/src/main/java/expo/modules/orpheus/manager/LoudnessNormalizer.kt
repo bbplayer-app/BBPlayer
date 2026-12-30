@@ -15,6 +15,9 @@ import androidx.media3.exoplayer.source.SampleStream
 import expo.modules.bbplayernative.telemetry.NativeLog
 import expo.modules.orpheus.telemetry.LogTags
 import expo.modules.orpheus.util.GeneralStorage
+import expo.modules.orpheus.util.allowsAutoMix
+import expo.modules.orpheus.util.isSegment
+import expo.modules.orpheus.util.playbackKey
 import expo.modules.orpheus.util.LoudnessStorage
 import expo.modules.orpheus.util.calculateLoudnessGainDb
 import expo.modules.orpheus.util.dbToLinear
@@ -56,26 +59,31 @@ class LoudnessStreamTracker {
         this.timeline = timeline
     }
 
-    /** 该流对应的媒体 URI，也就是 LoudnessStorage 的键 */
-    fun loudnessKeyFor(offsetUs: Long): String? {
+    private fun windowFor(offsetUs: Long): Timeline.Window? {
         val periodUid = synchronized(lock) { streams[offsetUs] }?.periodUid ?: return null
         val timeline = timeline
         val periodIndex = timeline.getIndexOfPeriod(periodUid)
         if (periodIndex == C.INDEX_UNSET) return null
         val windowIndex = timeline.getPeriod(periodIndex, Timeline.Period()).windowIndex
-        return timeline.getWindow(windowIndex, Timeline.Window()).mediaItem.localConfiguration?.uri?.toString()
+        return timeline.getWindow(windowIndex, Timeline.Window())
     }
 
-    /** 该流对应的歌曲（mediaId）和时长（毫秒，未知时是 [C.TIME_UNSET]），全曲分析用 */
+    /** 渲染器交付的是 period 时间，裁剪曲目的分析和混音使用窗口内时间。 */
+    fun clipStartUs(offsetUs: Long): Long {
+        val window = windowFor(offsetUs) ?: return 0L
+        return if (window.mediaItem.isSegment) window.positionInFirstPeriodUs else 0L
+    }
+
+    /** 该流对应的媒体 URI，也就是 LoudnessStorage 的键 */
+    fun loudnessKeyFor(offsetUs: Long): String? =
+        windowFor(offsetUs)?.mediaItem?.localConfiguration?.uri?.toString()
+
+    /** 全曲分析用的播放区间标识和时长。 */
     fun trackFor(offsetUs: Long): Pair<String, Long>? {
-        val periodUid = synchronized(lock) { streams[offsetUs] }?.periodUid ?: return null
-        val timeline = timeline
-        val periodIndex = timeline.getIndexOfPeriod(periodUid)
-        if (periodIndex == C.INDEX_UNSET) return null
-        val windowIndex = timeline.getPeriod(periodIndex, Timeline.Period()).windowIndex
-        val window = timeline.getWindow(windowIndex, Timeline.Window())
-        val mediaId = window.mediaItem.mediaId.takeIf { it.isNotEmpty() } ?: return null
-        return mediaId to window.durationMs
+        val window = windowFor(offsetUs) ?: return null
+        val item = window.mediaItem
+        if (!item.allowsAutoMix || item.mediaId.isEmpty()) return null
+        return item.playbackKey to window.durationMs
     }
 
     /**

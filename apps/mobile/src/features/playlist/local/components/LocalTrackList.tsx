@@ -32,8 +32,9 @@ import { useDeferredSheetAction } from '@/hooks/ui/useDeferredSheetAction'
 import { LIST_ITEM_COVER_SIZE } from '@/theme/dimensions'
 import type { Playlist, Track } from '@/types/core/media'
 import type { ListRenderItemInfoWithExtraData } from '@/types/legendlist'
+import { downloadKey } from '@/utils/downloadKey'
 import * as Haptics from '@/utils/haptics'
-import { resolveTrackCover } from '@/utils/imageUrl'
+import { resolveSourceCover } from '@/utils/imageUrl'
 
 import type { TrackMenuItem } from './LocalPlaylistItem'
 import { TrackListItem } from './LocalPlaylistItem'
@@ -227,7 +228,7 @@ function renderItem({
 					{...actions}
 					item={item}
 					index={index}
-					downloadState={downloadStatus?.[item.uniqueKey]}
+					downloadState={downloadStatus?.[downloadKey(item)]}
 				/>
 			</View>
 			{actions.onDragStart && (
@@ -504,10 +505,7 @@ export function LocalTrackList({
 												id={menuState.track.id}
 												cover={
 													menuState.downloadState === DownloadState.COMPLETED
-														? resolveTrackCover(
-																menuState.track.uniqueKey,
-																menuState.track.coverUrl,
-															)
+														? resolveSourceCover(menuState.track)
 														: menuState.track.coverUrl
 												}
 												title={menuState.track.title}

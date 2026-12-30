@@ -1,7 +1,9 @@
 import { sql } from 'drizzle-orm'
 import {
+	doublePrecision,
 	index,
 	integer,
+	jsonb,
 	pgTable,
 	primaryKey,
 	text,
@@ -97,6 +99,9 @@ export const sharedPlaylistTracks = pgTable(
 			.notNull()
 			.references(() => sharedTracks.uniqueKey, { onDelete: 'cascade' }),
 		sortKey: text('sort_key').notNull(),
+		// 已部署的旧列，仅保留数据库结构。共享歌单只传整曲。
+		playbackRange: jsonb('playback_range'),
+		rangeDuration: doublePrecision('range_duration'),
 		addedByUserId: text('added_by_user_id').references(() => users.id, {
 			onDelete: 'set null',
 		}),

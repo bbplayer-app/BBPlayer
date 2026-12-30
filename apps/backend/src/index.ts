@@ -45,3 +45,5 @@ const app = new Hono<{ Bindings: Env }>()
 export default app
 
 export type AppType = typeof app
+
+export type { TrackInput, ChangeEvent, ChangeOperation } from './types'

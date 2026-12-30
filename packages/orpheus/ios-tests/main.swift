@@ -23,7 +23,7 @@ final class Events {
     var states: [PlaybackState] = []
     var playing: [Bool] = []
     var started: [(id: String, reason: TransitionReason)] = []
-    var finished: [(id: String, position: Double, duration: Double)] = []
+    var finished: [(id: String, position: Double, duration: Double, startMs: Double)] = []
     var errors: [String] = []
 }
 
@@ -76,7 +76,7 @@ func makeFixture() -> Fixture {
     manager.onPlaybackStateChanged = { events.states.append($0) }
     manager.onIsPlayingChanged = { events.playing.append($0) }
     manager.onTrackStarted = { events.started.append(($0, $1)) }
-    manager.onTrackFinished = { events.finished.append(($0, $1, $2)) }
+    manager.onTrackFinished = { events.finished.append(($0, $1, $2, $3)) }
     manager.onPlayerError = { events.errors.append($0) }
     pump()
     return Fixture(manager: manager, player: AVPlayer.created.last!, events: events)
@@ -331,6 +331,160 @@ test("previous on a restored position restarts the track") {
     f.manager.skipToPrevious()
     check(f.manager.getCurrentTrack()?.id == "B", "should stay on B")
     check(f.manager.getPosition() == 0, "and go back to its start")
+}
+
+// MARK: - Playback ranges
+
+func clip() -> Track {
+    var entry = track("A")
+    entry.startMs = 60250
+    entry.endMs = 90750
+    entry.duration = 30.5
+    return entry
+}
+
+test("a clip keeps the asset clock private across lookups, remote seeks and failover") {
+    let f = makeFixture()
+    f.manager.setQueue([clip(), track("B")], startIndex: 0)
+    f.manager.seek(to: 2)
+    answer("A", mirrors: 1)
+    f.player.becomeReady(duration: 200)
+    check(f.player.currentTime().seconds == 62.25, "the pending seek is relative")
+    check(f.player.currentItem?.forwardPlaybackEndTime?.seconds == 90.75, "AVPlayer should stop at the clip end")
+    check(f.manager.getDuration() == 30.5, "asset duration must stay private")
+    f.player.currentItem?.loadedTimeRanges = [
+        TimeRangeValue(timeRangeValue: .init(end: CMTime(seconds: 150, preferredTimescale: 1000)))
+    ]
+    check(f.manager.getBufferedPosition() == 30.5, "buffered time is capped at the clip end")
+    f.manager.seek(to: -1)
+    check(f.player.currentTime().seconds == 60.25, "seek cannot precede the clip")
+    f.manager.seek(to: 50)
+    check(f.player.currentTime().seconds == 90.75, "seek cannot pass the clip end")
+    let event = MPChangePlaybackPositionCommandEvent()
+    event.positionTime = 7
+    _ = MPRemoteCommandCenter.shared().changePlaybackPositionCommand.handler?(event)
+    pump()
+    let info = MPNowPlayingInfoCenter.default().nowPlayingInfo
+    check(info?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double == 7, "lock screen elapsed time")
+    check(info?[MPMediaItemPropertyPlaybackDuration] as? Double == 30.5, "lock screen duration")
+    f.player.advance(to: 70.25)
+    f.player.failItem(offline)
+    pump()
+    check(f.player.currentTime().seconds == 70.25, "mirror should apply the offset once")
+    f.player.becomeReady(duration: 200)
+    f.postPlayedToEnd()
+    check(f.events.finished.first?.duration == 30.5 && f.events.finished.first?.position == 30.5, "clip finish event")
+    answer("B")
+    f.player.becomeReady(duration: 180)
+    check(f.manager.getPosition() == 0 && f.manager.getDuration() == 180, "next entry uses its own clock")
+}
+
+test("a paused clip restores its relative position and loops at its absolute start") {
+    let f = makeFixture()
+    f.manager.setQueue([clip()], startIndex: 0)
+    answer("A")
+    f.player.becomeReady(duration: 200)
+    check(f.player.currentTime().seconds == 60.25, "initial playback starts at the clip boundary")
+    f.player.advance(to: 72.75)
+    f.manager.pause()
+    GeneralStorage.shared.isRestoreEnabled = true
+    let restored = makeFixture()
+    check(restored.manager.getPosition() == 12.5, "persisted position is relative")
+    restored.manager.play()
+    answer("A")
+    restored.player.becomeReady(duration: 200)
+    check(restored.player.currentTime().seconds == 72.75, "restored range and position")
+    restored.manager.setExecuteRepeatMode(.track)
+    restored.postPlayedToEnd()
+    check(restored.player.currentTime().seconds == 60.25 && restored.manager.getPosition() == 0, "loop restarts the clip")
+    check(restored.events.finished.count == 1 && restored.player.rate > 0, "one listen settled, next playing")
+    restored.player.advance(to: 63.25)
+    restored.manager.removeTrack(at: 0)
+    check(restored.events.finished.last?.position == 3, "removed track keeps its own time origin")
+}
+
+test("podcast resume is isolated by clip boundaries even with the same id and source") {
+    GeneralStorage.shared.playbackResumeStrategy = 1
+    let f = makeFixture()
+    var second = clip()
+    second.startMs = 100000
+    second.endMs = 130500
+    f.manager.setQueue([clip(), second, track("A")], startIndex: 0)
+    answer("A")
+    f.player.becomeReady(duration: 200)
+    f.player.advance(to: 72.25)
+    f.manager.skipTo(index: 1)
+    answer("A")
+    f.player.becomeReady(duration: 200)
+    check(f.player.currentTime().seconds == 100, "second clip starts at its own boundary")
+    f.player.advance(to: 104)
+    f.manager.skipTo(index: 2)
+    answer("A")
+    f.player.becomeReady(duration: 200)
+    check(f.manager.getPosition() == 0, "full track has no clip resume")
+    f.manager.skipTo(index: 0)
+    answer("A")
+    f.player.becomeReady(duration: 200)
+    check(f.manager.getPosition() == 12, "first clip restores its relative progress")
+}
+
+test("replaceCurrentTrack preserves shuffle order and pause while sharing a download") {
+    let f = playingA(queue: ["A", "B", "C"])
+    f.manager.setExecuteShuffleMode(true)
+    let order = f.manager.getQueue().map { $0.id }
+    f.player.advance(to: 40)
+    f.manager.pause()
+    var changes = 0
+    f.manager.onQueueChanged = { changes += 1 }
+    var other = track("absent")
+    other.sourceKey = "A"
+    check(!f.manager.replaceCurrentTrack(other), "a source key cannot match the queue id")
+    check(changes == 0 && f.manager.getPosition() == 40, "mismatch leaves the entry alone")
+    var replacement = clip()
+    replacement.sourceKey = "shared"
+    let url = URL(fileURLWithPath: "/downloads/shared.mp4")
+    OrpheusDownloadManager.shared.localFiles["shared"] = url
+    check(f.manager.replaceCurrentTrack(replacement), "current id matches")
+    check(changes == 1 && f.manager.getQueue().map { $0.id } == order, "one update in place")
+    check(f.player.currentItem?.url == url.absoluteString, "the clip reuses its source download")
+    f.player.becomeReady(duration: 200)
+    check(f.player.rate == 0 && f.manager.getPosition() == 0, "paused at relative zero")
+    check(f.player.currentTime().seconds == 60.25, "seek to new start")
+    check(f.manager.reloadCurrentTrackForQualityChange().reason == "downloaded", "quality uses source key")
+    check(f.events.started.last?.id == "A", "events keep the queue id")
+    check(f.events.finished.last?.startMs == 0, "the previous full track started at zero")
+    let saved = GeneralStorage.shared.getSavedQueue().first
+    check(saved?.sourceKey == "shared" && saved?.startMs == 60250, "replacement persisted")
+    check(GeneralStorage.shared.getSavedPosition() == 0, "old position discarded")
+    replacement.startMs = 70000
+    replacement.duration = 20.75
+    check(f.manager.replaceCurrentTrack(replacement), "edit the clip in place")
+    check(f.events.finished.last?.startMs == 60250, "history uses the previous clip start")
+}
+
+test("replacement updates every duplicate and only restarts the matching current entry") {
+    let f = playingA(queue: ["A", "B", "A", "B"])
+    f.player.advance(to: 12)
+    var changes = 0
+    f.manager.onQueueChanged = { changes += 1 }
+    var other = clip()
+    other.id = "B"
+    check(!f.manager.replaceCurrentTrack(other), "B is not current")
+    check(changes == 1 && f.manager.getPosition() == 12 && f.player.rate > 0, "notify without interruption")
+    check(GeneralStorage.shared.getSavedQueue().map { $0.startMs } == [nil, 60250, nil, 60250], "persist all B entries")
+    check(f.manager.replaceCurrentTrack(clip()), "A is current")
+    check(changes == 2 && f.manager.getQueue().allSatisfy { $0.startMs == 60250 }, "all occurrences replaced")
+    check(f.manager.getPosition() == 0, "current entry restarts")
+}
+
+test("replacing during lookup ignores the old response and keeps play intent") {
+    let f = makeFixture()
+    f.manager.setQueue([track("A")], startIndex: 0)
+    check(f.manager.replaceCurrentTrack(clip()), "replace pending track")
+    answer("old")
+    check(f.player.currentItem == nil, "ignore superseded stream for the same id")
+    answer("new")
+    check(f.player.rate > 0 && f.player.currentTime().seconds == 60.25, "new clip starts playing")
 }
 
 // MARK: - Superseded lookups

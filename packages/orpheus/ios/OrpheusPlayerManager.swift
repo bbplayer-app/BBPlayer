@@ -73,7 +73,9 @@ class OrpheusPlayerManager: NSObject {
     /// The track the current AVPlayerItem belongs to; nil while the queue's current entry has no
     /// item of its own yet. The player's time and duration are only attributed to the entry
     /// through this. Main thread only.
-    private var loadedTrackId: String?
+    private var loadedTrack: Track?
+    private var loadedTrackId: String? { loadedTrack?.id }
+    private var loadedRange: PlaybackRange? { loadedTrack?.playbackRange }
     /// Set once the loaded track's listening record is written, so it is written only once.
     private var loadedTrackFinished = false
     /// Where the current queue entry starts while it has no ready item: a restored session
@@ -81,7 +83,7 @@ class OrpheusPlayerManager: NSObject {
     private var pendingStartPosition: Double?
     private var lastPositionSave = Date.distantPast
     private static let positionSaveInterval: TimeInterval = 5
-    /// The sleep timer stopped playback during an interruption, so its end must not restart it.
+    /// Only resume playback that was active before an interruption.
     private var stayPausedAfterInterruption = false
     /// Whether playback is meant to be running: set by play and by track changes, cleared by
     /// pause. A stream that arrives later only starts playing if this still holds.
@@ -92,7 +94,7 @@ class OrpheusPlayerManager: NSObject {
 
     var onPlaybackStateChanged: ((PlaybackState) -> Void)?
     var onTrackStarted: ((String, TransitionReason) -> Void)?
-    var onTrackFinished: ((String, Double, Double) -> Void)?
+    var onTrackFinished: ((String, Double, Double, Double) -> Void)?
     var onPositionUpdate: ((Double, Double, Double) -> Void)?
     var onIsPlayingChanged: ((Bool) -> Void)?
     var onPlayerError: ((String) -> Void)?
@@ -166,7 +168,7 @@ class OrpheusPlayerManager: NSObject {
         beginTransitionTask()
 
         if var load = currentLoad {
-            let position = player.currentTime().finiteSeconds
+            let position = loadedPosition()
             let resumeAt = position > 0 ? position : load.startPosition
             // The failed item no longer tells where the entry is, so whatever loads it next,
             // a quality reload included, starts here.
@@ -297,7 +299,13 @@ class OrpheusPlayerManager: NSObject {
         currentLoad?.startPosition = nil
         pendingStartPosition = nil
         onTrackStarted?(trackId, .repeatMode)
-        player.seek(to: .zero)
+        if let range = loadedRange {
+            let start = CMTime(seconds: range.absolutePosition(0), preferredTimescale: 1000)
+            player.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero)
+            GeneralStorage.shared.savePosition(index: queueManager.getCurrentIndex(), positionSec: 0)
+        } else {
+            player.seek(to: .zero)
+        }
         if wantsPlayback {
             player.play()
         } else {
@@ -307,20 +315,21 @@ class OrpheusPlayerManager: NSObject {
 
     /// Writes the listening record of the track the player holds, before anything replaces it.
     private func finishLoadedTrack(playedToEnd: Bool = false) {
-        guard let trackId = loadedTrackId, !loadedTrackFinished else { return }
+        guard let track = loadedTrack, !loadedTrackFinished else { return }
         loadedTrackFinished = true
 
         // A track that never got a duration never played, so it leaves no record.
-        let duration = player.currentItem?.duration.finiteSeconds ?? 0
-        guard duration > 0 else { return }
-        let position = playedToEnd ? duration : player.currentTime().finiteSeconds
+        let mediaDuration = player.currentItem?.duration.finiteSeconds ?? 0
+        guard mediaDuration > 0 || (loadedRange != nil && player.currentItem?.status == .readyToPlay) else { return }
+        let duration = loadedRange?.duration ?? mediaDuration
+        let position = playedToEnd ? duration : loadedPosition()
 
         if playedToEnd {
-            GeneralStorage.shared.clearTrackResume(id: trackId)
+            GeneralStorage.shared.clearTrackResume(id: track.resumeKey)
         } else {
-            GeneralStorage.shared.saveTrackResume(id: trackId, position: position, duration: duration)
+            GeneralStorage.shared.saveTrackResume(id: track.resumeKey, position: position, duration: duration)
         }
-        onTrackFinished?(trackId, position, duration)
+        onTrackFinished?(track.id, position, duration, track.playbackRange?.startMs ?? 0)
     }
 
     /// Whether the player's clock describes the current queue entry. It doesn't before the
@@ -330,21 +339,27 @@ class OrpheusPlayerManager: NSObject {
         return player.currentItem?.status == .readyToPlay
     }
 
+    private func loadedPosition() -> Double {
+        let absolute = player.currentTime().finiteSeconds
+        return loadedRange?.relativePosition(absolute) ?? absolute
+    }
+
     private func currentEntryPosition() -> Double {
-        return playerHoldsCurrentEntry ? player.currentTime().finiteSeconds : pendingStartPosition ?? 0
+        return playerHoldsCurrentEntry ? loadedPosition() : pendingStartPosition ?? 0
     }
 
     /// Where a stream swapped in for the current entry carries on. A failed item still tells
     /// where it stopped, as `handleStreamFailure` reads it, even before that has run.
     private func swapPosition() -> Double {
         if loadedTrackId == queueManager.getCurrentTrack()?.id, player.currentItem?.status == .failed {
-            let position = player.currentTime().finiteSeconds
+            let position = loadedPosition()
             return position > 0 ? position : pendingStartPosition ?? 0
         }
         return currentEntryPosition()
     }
 
     private func currentEntryDuration() -> Double {
+        if let range = queueManager.getCurrentTrack()?.playbackRange { return range.duration }
         if playerHoldsCurrentEntry, let duration = player.currentItem?.duration.finiteSeconds, duration > 0 {
             return duration
         }
@@ -396,6 +411,26 @@ class OrpheusPlayerManager: NSObject {
         onQueueChanged?()
     }
     
+    func replaceCurrentTrack(_ track: Track) -> Bool {
+        guard queueManager.replaceTracks(with: track) else { return false }
+        guard queueManager.getCurrentTrack()?.id == track.id else {
+            GeneralStorage.shared.saveQueue(queueManager.getQueue())
+            onQueueChanged?()
+            return false
+        }
+        // A restored queue without an item and a queue at its end are both silent.
+        if pendingLookup == nil && (loadedTrackId == nil || loadedTrackFinished) {
+            wantsPlayback = false
+        }
+        finishLoadedTrack()
+        GeneralStorage.shared.clearTrackResume(id: track.resumeKey)
+        loadCurrentEntry(reason: .playlistChanged, startPosition: 0)
+        onQueueChanged?()
+        notifyPositionUpdate()
+        updateNowPlayingInfo()
+        return true
+    }
+
     func getQueueCount() -> Int {
         return queueManager.getQueueCount()
     }
@@ -446,7 +481,7 @@ class OrpheusPlayerManager: NSObject {
     
     private func stopPlayback() {
         cancelSleepTimer()
-        loadedTrackId = nil
+        loadedTrack = nil
         pendingStartPosition = nil
         pendingLookup = nil
         tapSwitch = nil
@@ -521,7 +556,7 @@ class OrpheusPlayerManager: NSObject {
 
         guard let item = player.currentItem, player.status != .failed, item.status != .failed, item !== failedItem else {
             // The item can't play any further, so load it again and carry on from where it stopped.
-            let position = player.currentTime().finiteSeconds
+            let position = loadedPosition()
             playTrack(at: currentIndex, reason: .auto, startPosition: position > 0 ? position : pendingStartPosition)
             return
         }
@@ -580,13 +615,15 @@ class OrpheusPlayerManager: NSObject {
         playTrack(at: prevIndex, reason: .seek)
     }
     
-    func seek(to seconds: Double) {
+    func seek(to requestedSeconds: Double) {
+        guard requestedSeconds.isFinite, let track = queueManager.getCurrentTrack() else { return }
+        let seconds = track.playbackRange?.clamp(requestedSeconds) ?? requestedSeconds
         // Without an item of its own the entry has nothing to seek, so it starts from here
         // instead: a restored session before its first play, or a stream still on the way.
-        if loadedTrackId == nil, let track = queueManager.getCurrentTrack() {
+        if loadedTrackId == nil || (pendingLookup != nil && loadedRange != nil) {
             pendingStartPosition = seconds
             GeneralStorage.shared.savePosition(index: queueManager.getCurrentIndex(), positionSec: seconds)
-            onPositionUpdate?(seconds, track.duration ?? 0, 0)
+            onPositionUpdate?(seconds, track.playbackDuration, 0)
             updateNowPlayingInfo()
             return
         }
@@ -597,12 +634,22 @@ class OrpheusPlayerManager: NSObject {
             onTrackStarted?(trackId, .seek)
         }
 
-        let time = CMTime(seconds: seconds, preferredTimescale: 1000)
-        player.seek(to: time) { [weak self] _ in
+        let item = player.currentItem
+        let completion: (Bool) -> Void = { [weak self] finished in
+            guard finished else { return }
             DispatchQueue.main.async {
-                self?.savePositionState()
-                self?.updateNowPlayingInfo()
+                guard let self, self.player.currentItem === item else { return }
+                self.savePositionState()
+                self.updateNowPlayingInfo()
             }
+        }
+        if let range = loadedRange {
+            pendingStartPosition = seconds
+            currentLoad?.startPosition = seconds
+            let time = CMTime(seconds: range.absolutePosition(seconds), preferredTimescale: 1000)
+            player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: completion)
+        } else {
+            player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000), completionHandler: completion)
         }
     }
     
@@ -615,19 +662,22 @@ class OrpheusPlayerManager: NSObject {
             finishLoadedTrack()
             wantsPlayback = true
         }
-        loadedTrackId = nil
+        queueManager.skipTo(backingIndex: index)
+        loadCurrentEntry(reason: reason, startPosition: startPosition)
+    }
+
+    private func loadCurrentEntry(reason: TransitionReason, startPosition: Double?) {
+        loadedTrack = nil
         // Anything still being fetched belonged to the entry this one replaces.
         pendingLookup = nil
         tapSwitch = nil
         cancelQualitySwitch()
 
-        // Index is BACKING index
-        queueManager.skipTo(backingIndex: index)
         guard let track = queueManager.getCurrentTrack() else {
             return
         }
 
-        let startPosition = startPosition ?? GeneralStorage.shared.trackResumePosition(id: track.id)
+        let startPosition = track.resumePosition(startPosition ?? GeneralStorage.shared.trackResumePosition(id: track.resumeKey))
         pendingStartPosition = startPosition
         
         onTrackStarted?(track.id, reason)
@@ -640,7 +690,7 @@ class OrpheusPlayerManager: NSObject {
         onAudioQualityChanged?(AudioQualityInfo(preferredQuality: quality, actualKind: .unknown))
 
         // Check for local download first
-        if let localUrl = OrpheusDownloadManager.shared.getDownloadedFileUrl(id: track.id) {
+        if let localUrl = OrpheusDownloadManager.shared.getDownloadedFileUrl(id: track.downloadKey) {
              // Use local file
              loadAvPlayerItem(trackId: track.id, url: localUrl.absoluteString, headers: nil, startPosition: startPosition,
                               quality: AudioQualityInfo(preferredQuality: quality, actualKind: .local, isFromDownloadCache: true))
@@ -735,8 +785,9 @@ class OrpheusPlayerManager: NSObject {
                         self.failLoad("AudioStreamError: no playable stream")
                         return
                     }
-                    // A seek made while the first stream was on the way moved where the entry starts.
-                    let startPosition = self.loadedTrackId == nil ? self.pendingStartPosition : startPosition
+                    // A seek during initial lookup or clip failover supersedes the requested position.
+                    let usePending = self.loadedTrackId == nil || self.loadedRange != nil
+                    let startPosition = usePending ? self.pendingStartPosition : startPosition
                     self.loadResolvedStream(stream, url: url, source: BilibiliSource(bvid: bvid, cid: cid), trackId: trackId,
                                             startPosition: startPosition, audioOnly: audioOnly, forSpectrum: forSpectrum, quality: quality,
                                             lookupQuality: lookupQuality)
@@ -821,7 +872,7 @@ class OrpheusPlayerManager: NSObject {
     /// The asset for a stream: a generated HLS playlist for a DASH audio file, the URL itself
     /// otherwise. AVAssetResourceLoader only keeps a weak reference to its delegate, so whoever
     /// keeps the asset keeps the loader too.
-    private static func makeAsset(url: URL, mediaUrl: String, headers: [String: String]?,
+    static func makeAsset(url: URL, mediaUrl: String, headers: [String: String]?,
                                   segmentBase: BilibiliPlayUrlResponse.SegmentBase?) -> (asset: AVURLAsset, loader: DashAudioPlaylistLoader?) {
         var options: [String: Any] = [:]
         if let headers = headers {
@@ -864,13 +915,22 @@ class OrpheusPlayerManager: NSObject {
         } else {
             (asset, playlistLoader) = Self.makeAsset(url: nsUrl, mediaUrl: url, headers: headers, segmentBase: segmentBase)
         }
+        guard let track = queueManager.getCurrentTrack(), track.id == trackId else { return }
+        if track.playbackRange != nil && player.rate > 0 {
+            // A replacement item inherits the rate. Queue the exact seek before it can play.
+            player.pause()
+        }
         currentLoad = StreamLoad(trackId: trackId, headers: headers, segmentBase: segmentBase, startPosition: startPosition, mirrors: mirrors, fallback: fallback, refresh: refresh,
                                  playlistLoader: playlistLoader, source: source, quality: quality)
-        loadedTrackId = trackId
+        loadedTrack = track
         loadedTrackFinished = false
         pendingStartPosition = startPosition
 
         let item = AVPlayerItem(asset: asset)
+        if let range = loadedRange {
+            // AVPlayer posts its normal end notification at this boundary, even in the background.
+            item.forwardPlaybackEndTime = CMTime(seconds: range.endMs / 1000, preferredTimescale: 1000)
+        }
         if let audioMix = audioMix {
             item.audioMix = audioMix
         } else if segmentBase == nil {
@@ -879,9 +939,11 @@ class OrpheusPlayerManager: NSObject {
 
         applyLoudness()
         player.replaceCurrentItem(with: item)
-        if let startPos = startPosition, startPos > 0 {
-             let time = CMTime(seconds: startPos, preferredTimescale: 1000)
-             player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        let relative = startPosition ?? 0
+        let absolute = loadedRange?.absolutePosition(relative) ?? relative
+        if absolute > 0 {
+            let time = CMTime(seconds: absolute, preferredTimescale: 1000)
+            player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
         }
         if wantsPlayback {
             player.play()
@@ -1031,7 +1093,7 @@ class OrpheusPlayerManager: NSObject {
     private func beginQualityReload(completion: ((QualityReloadResult) -> Void)?) -> QualityReloadResult {
         guard let track = queueManager.getCurrentTrack() else { return (false, "no_track") }
         guard track.url.starts(with: "orpheus://bilibili") else { return (false, "not_bilibili") }
-        if OrpheusDownloadManager.shared.getDownloadedFileUrl(id: track.id) != nil {
+        if OrpheusDownloadManager.shared.getDownloadedFileUrl(id: track.downloadKey) != nil {
             return (false, "downloaded")
         }
         let loadedSource = loadedTrackId == track.id && player.currentItem != nil ? currentLoad?.source : nil
@@ -1244,15 +1306,12 @@ class OrpheusPlayerManager: NSObject {
               let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
         
         if type == .began {
-            // Audio interrupted (phone call, etc.), pause player
-             stayPausedAfterInterruption = false
-             pause()
+            stayPausedAfterInterruption = !wantsPlayback
+            pause()
         } else if type == .ended {
-            if let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt {
-                let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
-                if options.contains(.shouldResume) && !stayPausedAfterInterruption {
-                    play()
-                }
+            let options = AVAudioSession.InterruptionOptions(rawValue: userInfo[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            if options.contains(.shouldResume) && !stayPausedAfterInterruption {
+                play()
             }
         }
     }
@@ -1403,7 +1462,9 @@ class OrpheusPlayerManager: NSObject {
     }
     
     func getBufferedPosition() -> Double {
-        return player.currentItem?.loadedTimeRanges.last?.timeRangeValue.end.finiteSeconds ?? 0.0
+        guard loadedTrackId != nil else { return 0 }
+        let end = player.currentItem?.loadedTimeRanges.last?.timeRangeValue.end.finiteSeconds ?? 0
+        return loadedRange?.relativePosition(end) ?? end
     }
     
     func getDuration() -> Double {
@@ -1479,11 +1540,11 @@ class OrpheusPlayerManager: NSObject {
     }
     
     private func savePositionState() {
-        guard playerHoldsCurrentEntry, !loadedTrackFinished, let trackId = loadedTrackId else { return }
+        guard playerHoldsCurrentEntry, !loadedTrackFinished, let track = loadedTrack else { return }
         lastPositionSave = Date()
-        let seconds = player.currentTime().finiteSeconds
+        let seconds = loadedPosition()
         GeneralStorage.shared.savePosition(index: queueManager.getCurrentIndex(), positionSec: seconds)
-        GeneralStorage.shared.saveTrackResume(id: trackId, position: seconds, duration: currentEntryDuration())
+        GeneralStorage.shared.saveTrackResume(id: track.resumeKey, position: seconds, duration: currentEntryDuration())
     }
 
     private func restoreState() {
@@ -1514,7 +1575,7 @@ class OrpheusPlayerManager: NSObject {
                  } else if let track = queueManager.getCurrentTrack() {
                      // No item exists until the first play, so the position waits for it. JS has
                      // no listeners this early and reads the restored state through the getters.
-                     pendingStartPosition = savedPosition > 0 ? savedPosition : GeneralStorage.shared.trackResumePosition(id: track.id)
+                     pendingStartPosition = track.resumePosition(savedPosition > 0 ? savedPosition : GeneralStorage.shared.trackResumePosition(id: track.resumeKey))
                  }
              }
         }

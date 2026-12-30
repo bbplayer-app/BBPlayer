@@ -3,6 +3,7 @@ import { useRouter } from 'expo-router'
 import { useCallback } from 'react'
 
 import { MULTIPAGE_VIDEO_KEYWORDS } from '@/features/playlist/remote/search-result/constants'
+import { segmentMenuItem } from '@/features/segments/navigation'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import { syncFacade } from '@/lib/facades/syncBilibiliPlaylist'
 import type { BilibiliTrack } from '@/types/core/media'
@@ -89,6 +90,7 @@ export function useSearchInteractions() {
 				leadingIcon: PLAY_NEXT_ICON,
 				onPress: () => playTrack(item, true),
 			},
+			segmentMenuItem(item, true),
 			{
 				title: '查看详细信息',
 				leadingIcon: INFO_ICON,

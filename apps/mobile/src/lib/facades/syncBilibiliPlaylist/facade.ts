@@ -4,7 +4,7 @@ import { err, errAsync, okAsync, Result, ResultAsync } from 'neverthrow'
 import type { bilibiliApi as BilibiliApiService } from '@/lib/api/bilibili/api'
 import { av2bv, bv2av } from '@/lib/api/bilibili/utils'
 import type { AppDatabase } from '@/lib/db/db'
-import { type DatabaseError, ServiceError } from '@/lib/errors'
+import { DatabaseError, ServiceError } from '@/lib/errors'
 import type { FacadeError } from '@/lib/errors/facade'
 import {
 	createFacadeError,
@@ -99,6 +99,41 @@ export class SyncBilibiliPlaylistFacade {
 	 * @param track Track 对象
 	 */
 	public addTrackToLocal(track: Track) {
+		if (track.playbackRange?.segmentId || track.source === 'local') {
+			if (track.artist?.remoteId?.trim()) {
+				return this.artistService
+					.findOrCreateArtist({
+						name: track.artist.name,
+						source: track.artist.source,
+						remoteId: track.artist.remoteId,
+					})
+					.andThen((artist) =>
+						this.trackService.findOrCreateTrack({
+							...track,
+							artistId: artist.id,
+						}),
+					)
+			}
+
+			const name = track.artist?.name.trim()
+
+			if (track.playbackRange?.segmentId && name) {
+				return ResultAsync.fromPromise(
+					this.artistService.localArtistIds([name]),
+					(cause) => new DatabaseError('查找或创建片段歌手失败', { cause }),
+				).andThen((ids) => {
+					const artistId = ids.get(name)
+
+					if (artistId == null)
+						return errAsync(new DatabaseError('未找到片段歌手'))
+
+					return this.trackService.findOrCreateTrack({ ...track, artistId })
+				})
+			}
+
+			return this.trackService.findOrCreateTrack(track)
+		}
+
 		// 共享歌单可能只提供歌手名。优先复用本地关联，缺失时只补 UP 主信息。
 		if (track.source === 'bilibili' && !track.artist?.remoteId?.trim()) {
 			return this.trackService

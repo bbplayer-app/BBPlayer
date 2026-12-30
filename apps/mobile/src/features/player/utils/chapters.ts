@@ -1,3 +1,5 @@
+import type { PlaybackRange } from '@/types/core/media'
+
 export interface Chapter {
 	id: string
 	title: string
@@ -15,7 +17,23 @@ export interface VideoViewPoint {
 export function normalizeChapters(
 	points: VideoViewPoint[] | undefined,
 	duration: number,
+	range?: PlaybackRange | null,
 ): Chapter[] {
+	if (range) {
+		const start = range.startMs / 1000
+		const end = range.endMs / 1000
+
+		return normalizeChapters(points, range.sourceDuration)
+			.filter(
+				(chapter) => chapter.startSeconds < end && chapter.endSeconds > start,
+			)
+			.map((chapter) => ({
+				...chapter,
+				startSeconds: Math.max(chapter.startSeconds, start) - start,
+				endSeconds: Math.min(chapter.endSeconds, end) - start,
+			}))
+	}
+
 	if (!Number.isFinite(duration) || duration <= 0) return []
 
 	const sorted = (Array.isArray(points) ? points : [])

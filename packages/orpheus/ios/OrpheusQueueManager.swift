@@ -62,6 +62,15 @@ class OrpheusQueueManager {
         }
     }
     
+    func replaceTracks(with track: Track) -> Bool {
+        var matched = false
+        for index in backingQueue.indices where backingQueue[index].id == track.id {
+            backingQueue[index] = track
+            matched = true
+        }
+        return matched
+    }
+
     func setShuffleMode(_ enabled: Bool) {
         if enabled {
             if backingQueue.isEmpty {

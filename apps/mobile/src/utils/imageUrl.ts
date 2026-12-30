@@ -1,5 +1,7 @@
 import { Orpheus } from '@bbplayer/orpheus'
 
+import type { Track } from '@/types/core/media'
+
 const BILIBILI_IMAGE_CDN = /^https?:\/\/i[0-2]\.hdslb\.com\/bfs\//
 
 /**
@@ -28,8 +30,28 @@ export function resolveBilibiliImageUrl(
 export function resolveTrackCover(
 	uniqueKey: string | undefined,
 	remoteCoverUrl: string | null | undefined,
+	sourceKey?: string,
+	sourceCoverUrl?: string | null,
 ): string | null | undefined {
 	if (!uniqueKey) return remoteCoverUrl
 
-	return Orpheus.getDownloadedCoverUri(uniqueKey) ?? remoteCoverUrl
+	// 独立片段与源曲共用下载，但可以单独设置封面。
+	if (
+		sourceKey &&
+		sourceKey !== uniqueKey &&
+		remoteCoverUrl &&
+		remoteCoverUrl !== sourceCoverUrl
+	)
+		return remoteCoverUrl
+
+	return Orpheus.getDownloadedCoverUri(sourceKey ?? uniqueKey) ?? remoteCoverUrl
+}
+
+export function resolveSourceCover(track: Track) {
+	return resolveTrackCover(
+		track.uniqueKey,
+		track.coverUrl,
+		track.playbackRange?.sourceKey,
+		track.playbackRange?.sourceCoverUrl,
+	)
 }

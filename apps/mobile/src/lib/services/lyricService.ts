@@ -1,10 +1,10 @@
 import { Orpheus, type LyricConsumer, type LyricsData } from '@bbplayer/orpheus'
-import { parseAndMergeLyrics } from '@bbplayer/splash'
 import { fetch as fetchNetInfo } from '@react-native-community/netinfo'
 import type { Span } from '@sentry/react-native'
 import * as FileSystem from 'expo-file-system'
 import { errAsync, okAsync, Result, ResultAsync } from 'neverthrow'
 
+import { playbackLyricLines } from '@/features/player/utils/lyricTimeline'
 import { useAppStore } from '@/hooks/stores/useAppStore'
 import { bilibiliApi } from '@/lib/api/bilibili/api'
 import {
@@ -91,7 +91,10 @@ class LyricService {
 		source?: 'auto' | 'netease' | 'qqmusic' | 'kugou',
 	) {
 		const keyword = preciseKeyword ?? this.cleanKeyword(track.title)
-		const durationMs = track.duration * 1000
+		const range = track.playbackRange
+
+		const durationMs =
+			(range && !range.segmentId ? range.sourceDuration : track.duration) * 1000
 
 		// Keep track of abort controllers for cancellation
 		const controllers: AbortController[] = []
@@ -211,15 +214,12 @@ class LyricService {
 		track: Track,
 		span: Span,
 	): ResultAsync<LyricFileData, CustomError> {
-		const lyricFile = new FileSystem.File(
-			FileSystem.Paths.document,
-			'lyrics',
-			`${track.uniqueKey.replaceAll('::', '--')}.json`,
-		)
+		const range = track.playbackRange
 
 		const fetchFromNetwork = (): ResultAsync<LyricFileData, CustomError> => {
 			// Bilibili 特殊处理
 			if (
+				!range?.segmentId &&
 				track.source === 'bilibili' &&
 				track.bilibiliMetadata.bvid &&
 				track.bilibiliMetadata.cid
@@ -244,7 +244,30 @@ class LyricService {
 			)
 		}
 
-		// 先尝试本地获取
+		return this.readCachedLyrics(track.uniqueKey, span).orElse(() => {
+			span.setAttribute('lyrics.cache', 'miss')
+
+			return ResultAsync.fromSafePromise(fetchNetInfo()).andThen(
+				(networkState) => {
+					if (isActuallyOffline(networkState)) {
+						return errAsync(
+							new LyricNotFoundError('当前处于离线状态，无法获取网络歌词'),
+						)
+					}
+
+					return fetchFromNetwork()
+				},
+			)
+		})
+	}
+
+	private readCachedLyrics(uniqueKey: string, span: Span) {
+		const lyricFile = new FileSystem.File(
+			FileSystem.Paths.document,
+			'lyrics',
+			`${uniqueKey.replaceAll('::', '--')}.json`,
+		)
+
 		return ResultAsync.fromPromise(
 			(async () => {
 				if (!lyricFile.exists) {
@@ -293,21 +316,7 @@ class LyricService {
 				// 抛出什么错误都无所谓的，因为我们下面会用 orElse 处理它
 				return e
 			},
-		).orElse(() => {
-			span.setAttribute('lyrics.cache', 'miss')
-
-			return ResultAsync.fromSafePromise(fetchNetInfo()).andThen(
-				(networkState) => {
-					if (isActuallyOffline(networkState)) {
-						return errAsync(
-							new LyricNotFoundError('当前处于离线状态，无法获取网络歌词'),
-						)
-					}
-
-					return fetchFromNetwork()
-				},
-			)
-		})
+		)
 	}
 
 	/**
@@ -687,6 +696,8 @@ class LyricService {
 			if (revision !== this.pushLyricsToOverlaysRevision) return
 			const lyricsResult = await this.smartFetchLyrics(trackResult.value)
 
+			if (revision !== this.pushLyricsToOverlaysRevision) return
+
 			if (lyricsResult.isErr()) throw lyricsResult.error
 
 			const lyrics = lyricsResult.value
@@ -698,11 +709,14 @@ class LyricService {
 				return
 			}
 
-			const parsedLines = parseAndMergeLyrics({
-				lrc: lyrics.lrc,
-				tlyric: lyrics.tlyric,
-				romalrc: lyrics.romalrc,
-			})
+			const range = trackResult.value.playbackRange
+			const parsedLines = playbackLyricLines(lyrics, range)
+
+			if (!parsedLines.length) {
+				await Orpheus.clearOverlays()
+
+				return
+			}
 
 			const orpheusLyrics = parsedLines.map((line) => ({
 				timestamp: line.startTime / 1000,
@@ -724,7 +738,7 @@ class LyricService {
 
 			const payload: LyricsData = {
 				lyrics: orpheusLyrics,
-				offset: lyrics.misc?.userOffset ?? 0,
+				offset: range ? 0 : (lyrics.misc?.userOffset ?? 0),
 			}
 
 			const consumers: LyricConsumer[] = []

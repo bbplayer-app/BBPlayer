@@ -29,6 +29,8 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.OrpheusDefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaLibraryService
@@ -51,7 +53,6 @@ import expo.modules.orpheus.manager.LyricsConsumer
 import expo.modules.orpheus.manager.LyriconBackend
 import expo.modules.orpheus.manager.MeizuStatusBarLyricsBackend
 import expo.modules.orpheus.manager.FfmpegFirstMediaCodecAudioRenderer
-import expo.modules.orpheus.manager.LoudnessGainProcessor
 import expo.modules.orpheus.manager.LoudnessStreamTracker
 import expo.modules.orpheus.manager.LoudnessTrackingRenderer
 import expo.modules.orpheus.manager.PcmProcessingAudioSink
@@ -76,6 +77,10 @@ import expo.modules.orpheus.util.GlideBitmapLoader
 import expo.modules.orpheus.util.LoudnessStorage
 import expo.modules.orpheus.util.SleepTimeController
 import expo.modules.orpheus.util.TrackResumeStorage
+import expo.modules.orpheus.util.boundPositionMs
+import expo.modules.orpheus.util.isSegment
+import expo.modules.orpheus.util.playbackKey
+import expo.modules.orpheus.util.segmentDurationMs
 import expo.modules.orpheus.util.toMediaItem
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
@@ -109,11 +114,13 @@ class OrpheusMusicService : MediaLibraryService() {
      * 队列最后一首自然播完（STATE_ENDED）时已经补发过 onTrackFinished 的音频。
      * 之后切走它时不能再发一次，否则会多出一条播放记录；重新开始播放时清空
      */
-    private var finishedAtQueueEndId: String? = null
+    private var finishedAtQueueEndKey: String? = null
     private val durationCache = mutableMapOf<String, Long>()
     lateinit var shuffleManager: ShuffleManager
     lateinit var lyricsManager: UnifiedLyricsManager
-    private var currentMediaId: String? = null
+    private var currentPlaybackKey: String? = null
+    var replacingTracks = false
+        private set
     private val json = Json { ignoreUnknownKeys = true }
 
     private val lyricsUpdateRunnable = object : Runnable {
@@ -139,12 +146,13 @@ class OrpheusMusicService : MediaLibraryService() {
      */
     fun samplePositionMs(): Long {
         val p = player ?: return 0
-        return positionEstimator.sample(
+        val position = positionEstimator.sample(
             rawMs = p.currentPosition,
             playing = p.isPlaying,
             speed = p.playbackParameters.speed,
             mediaIndex = p.currentMediaItemIndex,
         )
+        return p.currentMediaItem?.boundPositionMs(position) ?: position
     }
 
     /** 读取并清除「发生过 seek / 切歌」的标记 */
@@ -338,10 +346,23 @@ class OrpheusMusicService : MediaLibraryService() {
      */
     @OptIn(UnstableApi::class)
     private fun initializePlayer() {
-        val dataSourceFactory = DownloadUtil.getPlayerDataSourceFactory(this)
+        // Route file/content URIs to the platform reader, leaving orpheus:// and HTTP
+        // to the existing resolver and shared download cache.
+        val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(
+            this, DownloadUtil.getPlayerDataSourceFactory(this)
+        )
 
-        val mediaSourceFactory = DefaultMediaSourceFactory(this)
-            .setDataSourceFactory(dataSourceFactory)
+        val sources = DefaultMediaSourceFactory(this).setDataSourceFactory(dataSourceFactory)
+        // Media3 1.9 的 ProgressiveMediaSource 只比较 URI 等字段，整曲改成同 URL
+        // 的片段时会误走元数据更新，必须让播放器重新创建带裁剪的源。
+        val mediaSourceFactory = object : MediaSource.Factory by sources {
+            override fun createMediaSource(mediaItem: MediaItem): MediaSource =
+                object : WrappingMediaSource(sources.createMediaSource(mediaItem)) {
+                    override fun canUpdateMediaItem(newItem: MediaItem): Boolean =
+                        mediaItem.clippingConfiguration == newItem.clippingConfiguration &&
+                            super.canUpdateMediaItem(newItem)
+                }
+        }
 
         // 功耗测量用的开关，只在创建播放器时读取
         val testForceMediaCodec = GeneralStorage.isTestForceMediaCodec()
@@ -438,7 +459,10 @@ class OrpheusMusicService : MediaLibraryService() {
             .build()
 
         restorePlayerState(GeneralStorage.isRestoreEnabled())
-        sleepTimerManager = SleepTimeController(player!!) { crossfadeController?.onSleepTimerExpired() }
+        sleepTimerManager = SleepTimeController(
+            player!!,
+            onWaitForTrackEnd = { crossfadeController?.onSleepTimerExpired() }
+        )
 
         crossfadeController?.release()
         crossfadeController = mixer?.let { m ->
@@ -621,7 +645,7 @@ class OrpheusMusicService : MediaLibraryService() {
                 val audioSink = builder.build()
                 val pcmSink = PcmProcessingAudioSink(
                     audioSink,
-                    LoudnessGainProcessor(loudnessTracker, applyGain = !cleanPcm),
+                    loudnessTracker,
                     EqualizerAudioProcessor(EqualizerConfigHolder),
                     clean = cleanPcm,
                     // 每个 sink 一个 tap：MediaCodec 和 FFmpeg 渲染器各有自己的 sink
@@ -819,6 +843,47 @@ class OrpheusMusicService : MediaLibraryService() {
         return SystemClock.elapsedRealtime() - last > STREAM_MISMATCH_RECOVERY_COOLDOWN_MS
     }
 
+    /** null 表示队列中无匹配项，false 表示仅更新了非当前项。 */
+    @OptIn(UnstableApi::class)
+    fun replaceCurrentTrack(track: TrackRecord): Boolean? {
+        val p = player ?: return null
+        val matches = (0 until p.mediaItemCount).filter { p.getMediaItemAt(it).mediaId == track.id }
+        if (matches.isEmpty()) return null
+
+        val item = track.toMediaItem(this)
+        val current = p.currentMediaItemIndex
+        val resetCurrent = current in matches
+        val order = if (p.shuffleModeEnabled) p.shuffleOrder else null
+        if (resetCurrent) {
+            // 元数据更新不一定会发生 discontinuity，先用旧项结算这一轮。
+            val previous = p.getMediaItemAt(current)
+            if (previous.playbackKey != finishedAtQueueEndKey && p.duration > 0) {
+                sendTrackFinishedEvent(previous, p.currentPosition, p.duration)
+            }
+            // 队尾 ENDED 时 playWhenReady 仍可能为 true，编辑后保持停止。
+            if (p.playbackState == Player.STATE_ENDED) p.pause()
+        }
+        replacingTracks = true
+        try {
+            for (index in matches) p.replaceMediaItem(index, item)
+            if (resetCurrent) {
+                finishedAtQueueEndKey = null
+                currentPlaybackKey = item.playbackKey
+                positionEstimator.invalidate()
+                p.seekTo(current, 0L)
+                TrackResumeStorage.clear(item.playbackKey)
+                GeneralStorage.savePosition(current, 0L)
+                if (p.playbackState == Player.STATE_IDLE) p.prepare()
+            }
+            // 替换底层源会让 Media3 重新随机插入该项，恢复原来的遍历顺序。
+            if (order != null && p.shuffleOrder !== order) p.shuffleOrder = order
+        } finally {
+            replacingTracks = false
+            saveCurrentQueue()
+        }
+        return resetCurrent
+    }
+
     /** 清掉当前曲目的播放缓存并从原位置重新加载 */
     private fun recoverFromStreamMismatch(uriString: String, error: Throwable) {
         val player = player ?: return
@@ -1011,8 +1076,6 @@ class OrpheusMusicService : MediaLibraryService() {
         val restoredItems = GeneralStorage.restoreQueue(this)
 
         if (restoredItems.isNotEmpty()) {
-            player.setMediaItems(restoredItems)
-
             val savedIndex = GeneralStorage.getSavedIndex()
             val savedPosition = GeneralStorage.getSavedPosition()
             val savedShuffleMode = GeneralStorage.getShuffleMode()
@@ -1034,23 +1097,26 @@ class OrpheusMusicService : MediaLibraryService() {
                 restorePosition -> savedPosition
                 TrackResumeStorage.getStrategy() == TrackResumeStorage.STRATEGY_PODCAST -> {
                     restoredItems.getOrNull(savedIndex)
-                        ?.let { TrackResumeStorage.get(it.mediaId) }
+                        ?.let { TrackResumeStorage.get(it.playbackKey) }
                         ?.let { (it.position * 1000).toLong() } ?: 0L
                 }
                 else -> 0L
             }
 
-            if (savedIndex >= 0 && savedIndex < restoredItems.size) {
-                player.seekTo(savedIndex, startPositionMs)
-            } else {
-                player.seekTo(0, 0L)
+            val index = savedIndex.takeIf { it in restoredItems.indices } ?: 0
+            val item = restoredItems[index]
+            val position = when {
+                index != savedIndex -> 0L
+                startPositionMs >= (item.segmentDurationMs ?: Long.MAX_VALUE) -> 0L
+                else -> item.boundPositionMs(startPositionMs)
             }
+            // 一次性设置队列和起播点，避免切歌回调中的播客断点覆盖会话位置。
+            currentPlaybackKey = item.playbackKey
+            player.setMediaItems(restoredItems, index, position)
 
             // Restore shuffle state without re-shuffling the saved queue order
             shuffleManager.restoreShuffleEnabled(savedShuffleMode)
             player.repeatMode = savedRepeatMode
-
-            currentMediaId = player.currentMediaItem?.mediaId
 
             player.playWhenReady = GeneralStorage.isAutoplayOnStartEnabled()
             player.prepare()
@@ -1067,7 +1133,7 @@ class OrpheusMusicService : MediaLibraryService() {
 
     interface TrackEventListener {
         fun onTrackStarted(trackId: String, reason: Int)
-        fun onTrackFinished(trackId: String, finalPosition: Double, duration: Double)
+        fun onTrackFinished(trackId: String, finalPosition: Double, duration: Double, startMs: Double)
     }
 
     interface LyricEventListener {
@@ -1118,18 +1184,20 @@ class OrpheusMusicService : MediaLibraryService() {
      */
     private fun sendQueueEndTrackFinished() {
         val player = player ?: return
-        val mediaId = player.currentMediaItem?.mediaId ?: return
-        if (mediaId == finishedAtQueueEndId) return
-        val duration = durationCache[mediaId]
-            ?: player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
-            ?: return
-        finishedAtQueueEndId = mediaId
-        sendTrackFinishedEvent(mediaId, player.currentPosition / 1000.0, duration / 1000.0)
+        val item = player.currentMediaItem ?: return
+        if (item.playbackKey == finishedAtQueueEndKey) return
+        val duration = resolveDurationMs(item) ?: return
+        finishedAtQueueEndKey = item.playbackKey
+        sendTrackFinishedEvent(item, player.currentPosition, duration)
     }
 
-    private fun sendTrackFinishedEvent(trackId: String, finalPosition: Double, duration: Double) {
-        // Notify local listeners
-        trackEventListeners.forEach { it.onTrackFinished(trackId, finalPosition, duration) }
+    private fun sendTrackFinishedEvent(item: MediaItem, positionMs: Long, durationMs: Long) {
+        // 切歌或编辑区间后，当前项可能已有不同的起点，必须使用刚结束的播放项。
+        val trackId = item.mediaId
+        val startMs = item.clippingConfiguration.startPositionMs.toDouble()
+        val finalPosition = item.boundPositionMs(positionMs) / 1000.0
+        val duration = durationMs / 1000.0
+        trackEventListeners.forEach { it.onTrackFinished(trackId, finalPosition, duration, startMs) }
 
         try {
             val intent = Intent(this, OrpheusHeadlessTaskService::class.java)
@@ -1137,6 +1205,7 @@ class OrpheusMusicService : MediaLibraryService() {
             intent.putExtra("trackId", trackId)
             intent.putExtra("finalPosition", finalPosition)
             intent.putExtra("duration", duration)
+            intent.putExtra("startMs", startMs)
             startService(intent)
         } catch (e: Exception) {
             // 后台启动服务受限等情况，JS 侧会漏掉这次事件
@@ -1193,7 +1262,7 @@ class OrpheusMusicService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) finishedAtQueueEndId = null
+                if (isPlaying) finishedAtQueueEndKey = null
                 val suppressionReason = player?.playbackSuppressionReason
                 val fields = mapOf(
                     "player.is_playing" to isPlaying,
@@ -1257,12 +1326,12 @@ class OrpheusMusicService : MediaLibraryService() {
                 // If the same track is still current (e.g. an item was added/removed elsewhere
                 // in the queue causing a PLAYLIST_CHANGED transition with the same media ID),
                 // we should NOT reset lyrics or notify JS as it causes a UI flash and audio stutter.
-                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT && mediaId == currentMediaId) {
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT && mediaItem?.playbackKey == currentPlaybackKey) {
                     NativeLog.debug(LogTags.SERVICE, "player.media.transition_ignored", mapOf("track.id" to mediaId))
                     saveCurrentQueue()
                     return
                 }
-                currentMediaId = mediaId
+                currentPlaybackKey = mediaItem?.playbackKey
                 mediaItem?.localConfiguration?.uri?.let { uri ->
                     broadcastAudioQuality(currentAudioQualityInfo(uri))
                 }
@@ -1280,9 +1349,12 @@ class OrpheusMusicService : MediaLibraryService() {
 
                 // 自然循环到同一音频：清除该音频断点，从头播放
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
-                    mediaId?.let { TrackResumeStorage.clear(it) }
-                } else {
+                    mediaItem?.let { TrackResumeStorage.clear(it.playbackKey) }
+                } else if (!replacingTracks) {
                     applyTrackResume(mediaItem)
+                }
+                if (!replacingTracks && mediaItem != null) {
+                    player?.let { GeneralStorage.savePosition(it.currentMediaItemIndex, it.currentPosition) }
                 }
 
                 sendTrackStartEvent(mediaItem, reason)
@@ -1324,7 +1396,7 @@ class OrpheusMusicService : MediaLibraryService() {
                 val currentItem = player.currentMediaItem ?: return
                 val duration = player.duration
                 if (duration != C.TIME_UNSET && duration > 0) {
-                    durationCache[currentItem.mediaId] = duration
+                    durationCache[currentItem.playbackKey] = duration
                 }
             }
 
@@ -1341,24 +1413,19 @@ class OrpheusMusicService : MediaLibraryService() {
                 val isAutoTransition = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION ||
                     crossfadeController?.isSeekingForCrossfade == true
                 val isIndexChanged = oldPosition.mediaItemIndex != newPosition.mediaItemIndex
-                val trackChanged = oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId
+                val trackChanged = oldPosition.mediaItem?.playbackKey != newPosition.mediaItem?.playbackKey
                 val lastMediaItem = oldPosition.mediaItem ?: return
                 val currentTime = System.currentTimeMillis()
 
-                // Debounce
-                if ((currentTime - lastTrackFinishedAt) < 200) {
-                    return
-                }
-
+                val oldDuration = durationCache[lastMediaItem.playbackKey] ?: lastMediaItem.segmentDurationMs
                 if (trackChanged) {
                     // 离开当前音频：使用离开时的位置补存旧音频，绝不能把新音频的位置写给旧音频
-                    val oldDuration = durationCache[lastMediaItem.mediaId]
                     if (isAutoTransition) {
                         // 自然播放完毕：清除断点
-                        TrackResumeStorage.clear(lastMediaItem.mediaId)
+                        TrackResumeStorage.clear(lastMediaItem.playbackKey)
                     } else {
                         saveResumeRecordFor(
-                            lastMediaItem.mediaId,
+                            lastMediaItem.playbackKey,
                             oldPosition.positionMs,
                             oldDuration
                         )
@@ -1370,20 +1437,17 @@ class OrpheusMusicService : MediaLibraryService() {
                     saveCurrentResumeRecord()
                 }
 
-                if (isAutoTransition || isIndexChanged) {
+                if (!replacingTracks && (isAutoTransition || isIndexChanged)) {
+                    if (!lastMediaItem.isSegment && currentTime - lastTrackFinishedAt < 200) return
                     // 播完队列最后一首时已经发过，这里切走它不再重复发
-                    if (lastMediaItem.mediaId == finishedAtQueueEndId) {
-                        finishedAtQueueEndId = null
+                    if (lastMediaItem.playbackKey == finishedAtQueueEndKey) {
+                        finishedAtQueueEndKey = null
                         return
                     }
-                    val duration = durationCache[lastMediaItem.mediaId] ?: return
+                    val duration = oldDuration ?: return
                     lastTrackFinishedAt = currentTime
 
-                    sendTrackFinishedEvent(
-                        lastMediaItem.mediaId,
-                        oldPosition.positionMs / 1000.0,
-                        duration / 1000.0
-                    )
+                    sendTrackFinishedEvent(lastMediaItem, oldPosition.positionMs, duration)
                 }
             }
 
@@ -1409,7 +1473,7 @@ class OrpheusMusicService : MediaLibraryService() {
                 if (playbackState == Player.STATE_ENDED) {
                     // 队列最后一首自然播放完毕：清除断点
                     serviceHandler.removeCallbacks(resumeSaveRunnable)
-                    player?.currentMediaItem?.let { TrackResumeStorage.clear(it.mediaId) }
+                    player?.currentMediaItem?.let { TrackResumeStorage.clear(it.playbackKey) }
                     sendQueueEndTrackFinished()
                 } else if (playbackState == Player.STATE_IDLE) {
                     serviceHandler.removeCallbacks(resumeSaveRunnable)
@@ -1419,6 +1483,7 @@ class OrpheusMusicService : MediaLibraryService() {
     }
 
     private fun saveCurrentQueue() {
+        if (replacingTracks) return
         val player = player ?: return
         val queue = List(player.mediaItemCount) { i -> player.getMediaItemAt(i) }
         if (queue.isNotEmpty()) {
@@ -1432,19 +1497,24 @@ class OrpheusMusicService : MediaLibraryService() {
     fun saveCurrentResumeRecord() {
         val player = player ?: return
         val item = player.currentMediaItem ?: return
+        if (replacingTracks) return
+        if (player.playbackState != Player.STATE_IDLE) {
+            GeneralStorage.savePosition(player.currentMediaItemIndex, item.boundPositionMs(player.currentPosition))
+        }
+        if (player.playbackState == Player.STATE_ENDED) return
         val durationMs = resolveDurationMs(item) ?: return
-        TrackResumeStorage.save(item.mediaId, player.currentPosition / 1000.0, durationMs / 1000.0)
+        TrackResumeStorage.save(item.playbackKey, player.currentPosition / 1000.0, durationMs / 1000.0)
     }
 
-    private fun saveResumeRecordFor(mediaId: String?, positionMs: Long, durationMs: Long?) {
-        if (mediaId == null || durationMs == null || durationMs <= 0) return
-        TrackResumeStorage.save(mediaId, positionMs / 1000.0, durationMs / 1000.0)
+    private fun saveResumeRecordFor(playbackKey: String, positionMs: Long, durationMs: Long?) {
+        if (durationMs == null || durationMs <= 0) return
+        TrackResumeStorage.save(playbackKey, positionMs / 1000.0, durationMs / 1000.0)
     }
 
     private fun resolveDurationMs(item: MediaItem): Long? {
         val current = player?.duration ?: C.TIME_UNSET
         if (current != C.TIME_UNSET && current > 0) return current
-        val cached = durationCache[item.mediaId]
+        val cached = durationCache[item.playbackKey] ?: item.segmentDurationMs
         return if (cached != null && cached > 0) cached else null
     }
 
@@ -1456,10 +1526,10 @@ class OrpheusMusicService : MediaLibraryService() {
         val player = player ?: return
         if (mediaItem == null) return
         if (TrackResumeStorage.getStrategy() != TrackResumeStorage.STRATEGY_PODCAST) return
-        val record = TrackResumeStorage.get(mediaItem.mediaId) ?: return
+        val record = TrackResumeStorage.get(mediaItem.playbackKey) ?: return
         val targetMs = (record.position * 1000).toLong()
         if (targetMs <= 0) return
-        player.seekTo(targetMs)
+        player.seekTo(mediaItem.boundPositionMs(targetMs))
     }
 
 

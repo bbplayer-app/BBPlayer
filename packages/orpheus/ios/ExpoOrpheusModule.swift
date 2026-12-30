@@ -2,9 +2,13 @@ import ExpoModulesCore
 import MMKV
 
 public class ExpoOrpheusModule: Module {
+    private let preview = OrpheusPreviewPlayer()
 
     private func setupEventListeners() {
         let manager = OrpheusPlayerManager.shared
+        preview.emit = { [weak self] name, payload in
+            self?.sendEvent(name, payload)
+        }
 
         manager.onPlaybackStateChanged = { [weak self] state in
             self?.sendEvent("onPlaybackStateChanged", ["state": state.rawValue])
@@ -48,10 +52,11 @@ public class ExpoOrpheusModule: Module {
             ])
         }
 
-        manager.onTrackFinished = { [weak self] trackId, finalPosition, duration in
+        manager.onTrackFinished = { [weak self] trackId, finalPosition, duration, startMs in
             self?.sendEvent("onTrackFinished", [
                 "trackId": trackId,
                 "finalPosition": finalPosition,
+                "startMs": startMs,
                 "duration": duration
             ])
         }
@@ -61,6 +66,7 @@ public class ExpoOrpheusModule: Module {
         }
 
         manager.onIsPlayingChanged = { [weak self] isPlaying in
+            if isPlaying { self?.preview.pauseForInterruption() }
             self?.sendEvent("onIsPlayingChanged", ["status": isPlaying])
         }
 
@@ -82,6 +88,9 @@ public class ExpoOrpheusModule: Module {
 
 
         Events(
+            "onPreviewStateChanged",
+            "onPreviewPositionChanged",
+            "onPreviewError",
             "onPlaybackStateChanged",
             "onPlayerError",
             "onPositionUpdate",
@@ -103,6 +112,14 @@ public class ExpoOrpheusModule: Module {
         OnCreate {
             MMKV.initialize(rootDir: nil)
             self.setupEventListeners()
+        }
+
+        OnAppEntersBackground { [preview] in
+            preview.pauseForInterruption()
+        }
+
+        OnDestroy { [preview] in
+            DispatchQueue.main.async { preview.destroy() }
         }
 
         // MARK: - Preferences
@@ -190,6 +207,10 @@ public class ExpoOrpheusModule: Module {
         return OrpheusPlayerManager.shared.getCurrentTrack()
     }.runOnQueue(.main)
 
+    AsyncFunction("replaceCurrentTrack") { (track: Track) -> Bool in
+        return OrpheusPlayerManager.shared.replaceCurrentTrack(track)
+    }.runOnQueue(.main)
+
     AsyncFunction("getQueue") { () -> [Track] in
         return OrpheusPlayerManager.shared.getQueue()
     }.runOnQueue(.main)
@@ -230,6 +251,22 @@ public class ExpoOrpheusModule: Module {
     }.runOnQueue(.main)
 
     // MARK: - Controls
+
+    AsyncFunction("previewPlay") { [preview] (track: Track, requestId: String, startMs: Double, endMs: Double, loop: Bool) in
+        preview.play(track, id: requestId, startMs: startMs, endMs: endMs, loop: loop)
+    }.runOnQueue(.main)
+
+    AsyncFunction("previewPause") { [preview] (requestId: String) in
+        preview.pause(requestId)
+    }.runOnQueue(.main)
+
+    AsyncFunction("previewPosition") { [preview] (requestId: String) -> Double in
+        preview.position(requestId)
+    }.runOnQueue(.main)
+
+    AsyncFunction("previewRelease") { [preview] (requestId: String) in
+        preview.release(requestId)
+    }.runOnQueue(.main)
 
     AsyncFunction("play") {
         OrpheusPlayerManager.shared.play()

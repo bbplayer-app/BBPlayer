@@ -271,7 +271,7 @@ const playlistsRoute = new Hono<HonoEnv>()
 								artistName: ch.track.artist_name,
 								artistId: ch.track.artist_id,
 								coverUrl: ch.track.cover_url,
-								duration: ch.track.duration,
+								duration: sourceDuration(ch.track),
 								bilibiliBvid: ch.track.bilibili_bvid,
 								bilibiliCid: ch.track.bilibili_cid,
 							})),
@@ -789,6 +789,13 @@ async function getMember(db: DrizzleDb, playlistId: string, userId: string) {
 	return member ?? null
 }
 
+// 兼容曾经提交过 AB 的客户端，只取原曲时长。
+function sourceDuration(track: TrackInput) {
+	const seconds = track.playback_range?.sourceDuration ?? track.duration
+
+	return seconds == null ? null : Math.round(seconds)
+}
+
 async function upsertTracks(
 	db: DrizzleDb,
 	playlistId: string,
@@ -804,7 +811,7 @@ async function upsertTracks(
 				artistName: track.artist_name,
 				artistId: track.artist_id,
 				coverUrl: track.cover_url,
-				duration: track.duration,
+				duration: sourceDuration(track),
 				bilibiliBvid: track.bilibili_bvid,
 				bilibiliCid: track.bilibili_cid,
 			})),

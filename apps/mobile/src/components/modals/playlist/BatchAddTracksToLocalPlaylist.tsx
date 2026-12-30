@@ -10,8 +10,7 @@ import { usePlaylistLists } from '@/hooks/queries/db/playlist'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import type { Playlist } from '@/types/core/media'
 import type { ListRenderItemInfoWithExtraData } from '@/types/legendlist'
-import type { CreateArtistPayload } from '@/types/services/artist'
-import type { CreateTrackPayload } from '@/types/services/track'
+import type { ModalPropsMap } from '@/types/navigation'
 
 const renderPlaylistItem = ({
 	item,
@@ -37,11 +36,34 @@ const renderPlaylistItem = ({
 }
 
 const BatchAddTracksToLocalPlaylistModal = memo(
-	function AddTracksToLocalPlaylistModal({
-		payloads,
-	}: {
-		payloads: { track: CreateTrackPayload; artist: CreateArtistPayload }[]
-	}) {
+	function AddTracksToLocalPlaylistModal(
+		props: ModalPropsMap['BatchAddTracksToLocalPlaylist'],
+	) {
+		const payloads = 'payloads' in props ? props.payloads : undefined
+
+		const { shareable, localKind } = useMemo(() => {
+			let files = 0
+			let clips = 0
+
+			const eligible = payloads?.filter(({ track }) => {
+				if (track.playbackRange?.segmentId) clips++
+				else if (track.source === 'local') files++
+				else return true
+
+				return false
+			})
+
+			const kind = files
+				? clips
+					? '本地文件或虚拟曲目'
+					: '本地文件'
+				: '虚拟曲目'
+
+			return { shareable: eligible, localKind: kind }
+		}, [payloads])
+
+		const localOnly = 'onSelect' in props || shareable?.length === 0
+
 		const { colors } = useTheme()
 		const modalClose = useModalStore((state) => state.close)
 
@@ -62,9 +84,12 @@ const BatchAddTracksToLocalPlaylistModal = memo(
 		const filteredPlaylists = useMemo(
 			() =>
 				allPlaylists?.filter(
-					(p) => p.type === 'local' && p.shareRole !== 'subscriber',
+					(p) =>
+						p.type === 'local' &&
+						p.shareRole !== 'subscriber' &&
+						(!localOnly || !p.shareId),
 				),
-			[allPlaylists],
+			[allPlaylists, localOnly],
 		)
 
 		const { mutate: batchAdd, isPending: isMutating } =
@@ -73,6 +98,22 @@ const BatchAddTracksToLocalPlaylistModal = memo(
 		const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(
 			null,
 		)
+
+		const selectedPlaylist = filteredPlaylists?.find(
+			(p) => p.id === selectedPlaylistId,
+		)
+
+		const skippedCount =
+			selectedPlaylist?.shareId && payloads && shareable
+				? payloads.length - shareable.length
+				: 0
+
+		let hint = '与远程同步或订阅的共享歌单不会显示'
+
+		if (localOnly) hint = localKind + '仅可添加到未共享的本地歌单'
+
+		if (skippedCount)
+			hint = `此歌单已共享，将跳过 ${skippedCount} 首${localKind}。`
 
 		const isLoading = isPlaylistsPending
 		const isError = isPlaylistsError
@@ -87,18 +128,28 @@ const BatchAddTracksToLocalPlaylistModal = memo(
 		}, [isPlaylistsError, refetchPlaylists])
 
 		const handleConfirm = useCallback(() => {
-			if (isMutating || selectedPlaylistId == null) return
+			if (isMutating || !selectedPlaylist) return
+
+			if ('onSelect' in props) {
+				useModalStore
+					.getState()
+					.doAfterModalHostClosed(() => props.onSelect(selectedPlaylist.id))
+				close()
+
+				return
+			}
 
 			batchAdd(
 				{
-					playlistId: selectedPlaylistId,
-					payloads,
+					playlistId: selectedPlaylist.id,
+					payloads:
+						selectedPlaylist.shareId && shareable ? shareable : props.payloads,
 				},
 				{
 					onSettled: () => close(),
 				},
 			)
-		}, [batchAdd, close, isMutating, payloads, selectedPlaylistId])
+		}, [batchAdd, close, isMutating, props, selectedPlaylist, shareable])
 
 		const keyExtractor = useCallback((item: Playlist) => item.id.toString(), [])
 
@@ -152,21 +203,22 @@ const BatchAddTracksToLocalPlaylistModal = memo(
 							showsVerticalScrollIndicator={false}
 							ListEmptyComponent={
 								<View style={styles.emptyListContainer}>
-									<Text>你还没有创建任何歌单</Text>
+									<Text>暂无可添加的歌单</Text>
 								</View>
 							}
 						/>
 					</Dialog.ScrollArea>
 					<Dialog.Content>
-						<Text variant='bodySmall'>
-							*{'\u2009'}与远程同步或订阅的共享歌单不会显示
-						</Text>
+						<Text variant='bodySmall'>{hint}</Text>
 					</Dialog.Content>
 					<Dialog.Actions style={styles.actionsContainer}>
 						<Button
 							testID='batch-add-create-playlist'
 							onPress={() =>
-								openModal('CreatePlaylist', { redirectToNewPlaylist: false })
+								openModal('CreatePlaylist', {
+									redirectToNewPlaylist: false,
+									onCreated: setSelectedPlaylistId,
+								})
 							}
 						>
 							创建歌单
@@ -182,9 +234,9 @@ const BatchAddTracksToLocalPlaylistModal = memo(
 								testID='batch-add-confirm'
 								onPress={handleConfirm}
 								loading={isMutating}
-								disabled={isMutating || selectedPlaylistId == null}
+								disabled={isMutating || !selectedPlaylist}
 							>
-								确认
+								{skippedCount ? '跳过并添加' : '确认'}
 							</Button>
 						</View>
 					</Dialog.Actions>

@@ -3,7 +3,7 @@ import {
 	NativeLyricsView,
 	type NativeLyricLine,
 } from '@bbplayer/lyrics-view'
-import { parseAndMergeLyrics, type LyricLine } from '@bbplayer/splash'
+import type { LyricLine } from '@bbplayer/splash'
 import MaskedView from '@react-native-masked-view/masked-view'
 import { useKeepAwake } from 'expo-keep-awake'
 import { LinearGradient } from 'expo-linear-gradient'
@@ -29,6 +29,7 @@ import { scheduleOnRN } from 'react-native-worklets'
 
 import ActivityIndicator from '@/components/common/ActivityIndicator'
 import useLyricSync from '@/features/player/hooks/useLyricSync'
+import { playbackLyricLines } from '@/features/player/utils/lyricTimeline'
 import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import useSmoothProgress from '@/hooks/player/useSmoothProgress'
 import { lyricsQueryKeys, useSmartFetchLyrics } from '@/hooks/queries/lyrics'
@@ -36,6 +37,7 @@ import useAppStore from '@/hooks/stores/useAppStore'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import { queryClient } from '@/lib/config/queryClient'
 import lyricService from '@/lib/services/lyricService'
+import type { PlaybackRange } from '@/types/core/media'
 import type { LyricFileData } from '@/types/player/lyrics'
 import { toastAndLogError } from '@/utils/error-handling'
 
@@ -61,17 +63,17 @@ interface DisplayLyrics {
 	syncLines: LyricLine[]
 }
 
-function buildDisplayLyrics(lyrics: LyricFileData | undefined): DisplayLyrics {
+function buildDisplayLyrics(
+	lyrics: LyricFileData | undefined,
+	range: PlaybackRange | null | undefined,
+	offset: number,
+): DisplayLyrics {
 	if (!lyrics?.lrc) return { lines: [], syncLines: [] }
 
 	let parsedLines
 
 	try {
-		parsedLines = parseAndMergeLyrics({
-			lrc: lyrics.lrc,
-			tlyric: lyrics.tlyric,
-			romalrc: lyrics.romalrc,
-		})
+		parsedLines = playbackLyricLines(lyrics, range, offset)
 	} catch (_e) {
 		return { lines: null, syncLines: [] }
 	}
@@ -230,18 +232,21 @@ const Lyrics = memo(function Lyrics({
 		}
 	}, [lyrics?.misc?.userOffset])
 
+	const range = track?.playbackRange
+	const playbackOffset = range ? 0 : tempOffset
+	const clipOffset = range ? tempOffset : 0
 	const offsetSharedValue = useSharedValue(0)
 	useEffect(() => {
-		offsetSharedValue.set(tempOffset)
-	}, [tempOffset, offsetSharedValue])
+		offsetSharedValue.set(playbackOffset)
+	}, [playbackOffset, offsetSharedValue])
 
 	const adjustedCurrentTime = useDerivedValue(() => {
 		return currentTime.value - offsetSharedValue.value
 	})
 
 	const { lines: finalLyrics, syncLines } = useMemo(
-		() => buildDisplayLyrics(lyrics),
-		[lyrics],
+		() => buildDisplayLyrics(lyrics, range, clipOffset),
+		[lyrics, range, clipOffset],
 	)
 
 	const {
@@ -252,7 +257,7 @@ const Lyrics = memo(function Lyrics({
 	} = useLyricSync(
 		syncLines,
 		scrollToIndex,
-		-tempOffset,
+		-playbackOffset,
 		currentIndex === 1 && !useNativeLyrics,
 	)
 
@@ -363,7 +368,7 @@ const Lyrics = memo(function Lyrics({
 	}
 
 	const renderLyrics = () => {
-		if (lyrics.errorMessage) {
+		if (lyrics.errorMessage || (range && !finalLyrics)) {
 			return (
 				<ScrollView
 					style={styles.errorScrollView}
@@ -373,7 +378,7 @@ const Lyrics = memo(function Lyrics({
 						variant='bodyMedium'
 						style={styles.errorText}
 					>
-						{lyrics.errorMessage}
+						{lyrics.errorMessage || '该片段暂无歌词'}
 					</Text>
 				</ScrollView>
 			)
@@ -488,7 +493,7 @@ const Lyrics = memo(function Lyrics({
 		<NativeLyricsView
 			style={{ flex: 1, pointerEvents: offsetMenuVisible ? 'none' : 'auto' }}
 			lines={nativeLines}
-			offset={tempOffset}
+			offset={playbackOffset}
 			paused={currentIndex !== 1}
 			color={isDarkTheme ? '#FFFFFF' : '#000000'}
 			blendMode={isDarkTheme ? 'plus' : 'normal'}

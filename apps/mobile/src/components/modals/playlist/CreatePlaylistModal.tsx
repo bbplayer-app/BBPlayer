@@ -13,7 +13,9 @@ import toast from '@/utils/toast'
 
 export default function CreatePlaylistModal({
 	redirectToNewPlaylist,
+	onCreated,
 }: {
+	onCreated?: (id: number) => void
 	redirectToNewPlaylist?: boolean
 }) {
 	const { mutate: createNewPlaylist } = useCreateNewLocalPlaylist()
@@ -40,7 +42,10 @@ export default function CreatePlaylistModal({
 			},
 			{
 				onSuccess: (playlist) => {
-					if (redirectToNewPlaylist) {
+					if (onCreated) {
+						close()
+						onCreated(playlist.id)
+					} else if (redirectToNewPlaylist) {
 						closeAll()
 						useModalStore.getState().doAfterModalHostClosed(() => {
 							router.navigate({
@@ -55,6 +60,8 @@ export default function CreatePlaylistModal({
 			},
 		)
 	}, [
+		close,
+		onCreated,
 		closeAll,
 		coverUrl,
 		createNewPlaylist,
@@ -98,7 +105,7 @@ export default function CreatePlaylistModal({
 
 	return (
 		<>
-			<Dialog.Title>创建播放列表</Dialog.Title>
+			<Dialog.Title>创建歌单</Dialog.Title>
 			<Dialog.Content style={styles.content}>
 				<TextInput
 					label='标题'

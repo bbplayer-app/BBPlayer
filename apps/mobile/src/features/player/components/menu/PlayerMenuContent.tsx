@@ -1,19 +1,21 @@
-import { DownloadState, Orpheus } from '@bbplayer/orpheus'
+import { DownloadState } from '@bbplayer/orpheus'
 import { useRouter } from 'expo-router'
 import { memo, useCallback, type ReactNode } from 'react'
 import { Platform, View, type StyleProp, type ViewStyle } from 'react-native'
 import SquircleView from 'react-native-fast-squircle'
 import { Icon, List, Text, TouchableRipple, useTheme } from 'react-native-paper'
 
-import useCurrentTrackId from '@/hooks/player/useCurrentTrackId'
+import { openSegmentEditor } from '@/features/segments/navigation'
+import useCurrentTrack from '@/hooks/player/useCurrentTrack'
 import useCurrentTrackSource from '@/hooks/player/useCurrentTrackSource'
 import { useBatchDownloadStatus } from '@/hooks/queries/orpheus'
 import { playbackContextStore$ } from '@/hooks/stores/playbackContextStore'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import { usePlayerStore } from '@/hooks/stores/usePlayerStore'
+import { downloadFullTrack } from '@/lib/player/downloads'
 import { switchPlayerMode } from '@/lib/player/playbackSession'
+import { downloadKey } from '@/utils/downloadKey'
 import { toastAndLogError } from '@/utils/error-handling'
-import { getInternalPlayUri } from '@/utils/player'
 import toast from '@/utils/toast'
 
 export interface PlayerMenuContentProps {
@@ -99,42 +101,21 @@ export const HighFreqButton = memo(function HighFreqButton({
 export const PlayerDownloadButton = memo(function PlayerDownloadButton({
 	onAction,
 }: PlayerMenuContentProps) {
-	const trackId = useCurrentTrackId()
+	const track = useCurrentTrack()
+	const trackId = track ? downloadKey(track) : undefined
 
 	const { data: downloadStatus } = useBatchDownloadStatus(
 		trackId ? [trackId] : [],
 	)
 
 	const downloadHandler = useCallback(async () => {
-		const currentTrack = usePlayerStore.getState().internalTrack
-
-		if (!currentTrack) {
-			toast.error('为什么 currentTrack 不存在？')
-
-			return
-		}
-
-		const url = getInternalPlayUri(currentTrack)
-
-		if (!url) {
-			toast.error('获取内部播放地址失败')
-
-			return
-		}
-
-		const artistName = currentTrack.artist?.name
-		const artworkUrl = currentTrack.coverUrl ?? undefined
+		if (!track) return
 
 		try {
-			await Orpheus.downloadTrack({
-				id: currentTrack.uniqueKey,
-				url: url,
-				title: currentTrack.title,
-				artist: artistName,
-				artwork: artworkUrl,
-				duration: currentTrack.duration,
-			})
-			toast.success('已添加到下载队列')
+			await downloadFullTrack(track)
+			toast.success(
+				track.playbackRange ? '已将整首原曲加入下载队列' : '已添加到下载队列',
+			)
 		} catch (e) {
 			toastAndLogError(
 				'下载音频失败',
@@ -142,17 +123,17 @@ export const PlayerDownloadButton = memo(function PlayerDownloadButton({
 				'Features.Player.PlayerFunctionalMenu',
 			)
 		}
-	}, [])
+	}, [track])
+
+	if (!track || track.source === 'local') return null
+	const completed = downloadStatus?.[trackId ?? ''] === DownloadState.COMPLETED
+	const label = completed ? '重新下载' : '下载'
 
 	return (
 		<HighFreqButton
 			testID='player-menu-download'
 			icon='download'
-			label={
-				downloadStatus?.[trackId ?? ''] === DownloadState.COMPLETED
-					? '重新下载'
-					: '下载'
-			}
+			label={track.playbackRange ? label + '整首' : label}
 			onPress={() => onAction(downloadHandler)}
 		/>
 	)
@@ -320,6 +301,23 @@ export const SharedTrackActions = memo(function SharedTrackActions({
 		<>
 			<AddToBilibiliFavoriteItem onAction={onAction} />
 			<AddToLocalPlaylistItem onAction={onAction} />
+			<List.Item
+				testID='player-menu-segments'
+				title='编辑播放片段'
+				left={(props) => (
+					<List.Icon
+						{...props}
+						icon='content-cut'
+					/>
+				)}
+				onPress={() =>
+					onAction(() => {
+						const track = usePlayerStore.getState().internalTrack
+
+						if (track) void openSegmentEditor(track)
+					})
+				}
+			/>
 			<EditMetadataItem onAction={onAction} />
 			<ViewArtistItem onAction={onAction} />
 			<ViewVideoItem onAction={onAction} />

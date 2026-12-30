@@ -411,7 +411,7 @@ export const useCreateNewLocalPlaylist = () => {
 			return result.value
 		},
 		onSuccess: async (playlist) => {
-			toast.success('创建播放列表成功')
+			toast.success('已创建歌单')
 			await Promise.all([
 				queryClient.invalidateQueries({
 					queryKey: playlistKeys.playlistLists(),

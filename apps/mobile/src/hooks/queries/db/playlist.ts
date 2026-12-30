@@ -1,4 +1,5 @@
 import { keepPreviousData, skipToken } from '@tanstack/react-query'
+import { and, count, eq, like } from 'drizzle-orm'
 
 import {
 	DEFAULT_PLAYLIST_SORT,
@@ -10,6 +11,8 @@ import {
 	useTracedQuery,
 } from '@/hooks/utils/useTracedQuery'
 import { queryClient } from '@/lib/config/queryClient'
+import db from '@/lib/db/db'
+import { playlistTracks, tracks } from '@/lib/db/schema'
 import { ServiceError } from '@/lib/errors'
 import { sharedPlaylistFacade } from '@/lib/facades/sharedPlaylist'
 import {
@@ -110,6 +113,31 @@ export const usePlaylistContents = (playlistId: number, enabled = true) => {
 				playlistService.withTrace(span).getPlaylistTracks(playlistId),
 			),
 		enabled,
+	})
+}
+
+export const useVirtualTrackCount = (playlistId: number, enabled: boolean) => {
+	return useTracedQuery({
+		span: { name: 'playlist.virtual_track_count' },
+		queryKey: [
+			...playlistKeys.playlistContents(playlistId),
+			'virtualTrackCount',
+		],
+		enabled,
+		queryFn: async () => {
+			const [row] = await db
+				.select({ total: count() })
+				.from(playlistTracks)
+				.innerJoin(tracks, eq(playlistTracks.trackId, tracks.id))
+				.where(
+					and(
+						eq(playlistTracks.playlistId, playlistId),
+						like(tracks.uniqueKey, 'segment::%'),
+					),
+				)
+
+			return row.total
+		},
 	})
 }
 

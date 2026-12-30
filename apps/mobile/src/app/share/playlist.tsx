@@ -27,7 +27,10 @@ import { useScreenTransitionReady } from '@/hooks/router/useScreenTransitionRead
 import { useDoubleTapScrollToTop } from '@/hooks/ui/useDoubleTapScrollToTop'
 import { usePlaylistBackgroundColor } from '@/hooks/ui/usePlaylistBackgroundColor'
 import { bv2av } from '@/lib/api/bilibili/utils'
-import type { SharedPlaylistPreview } from '@/lib/facades/sharedPlaylist'
+import {
+	sharedTrackMetadata,
+	type SharedPlaylistPreview,
+} from '@/lib/facades/sharedPlaylist'
 import type { BilibiliTrack } from '@/types/core/media'
 import { resolveBilibiliImageUrl } from '@/utils/imageUrl'
 import toast from '@/utils/toast'
@@ -38,10 +41,10 @@ const mapPreviewTrackToBilibiliTrack = (
 	now: Date,
 ): BilibiliTrack => {
 	const baseId = bv2av(track.bilibili_bvid)
-	const cidNum = track.bilibili_cid ? Number(track.bilibili_cid) : undefined
+	const bilibiliMetadata = sharedTrackMetadata(track)
 
 	const id = Number.isFinite(baseId)
-		? baseId * 1000 + (cidNum ?? 0) + index
+		? baseId * 1000 + (bilibiliMetadata.cid ?? 0) + index
 		: index + 1
 
 	const artistRemoteId = track.artist_id ?? null
@@ -68,12 +71,7 @@ const mapPreviewTrackToBilibiliTrack = (
 		createdAt: now,
 		updatedAt: now,
 		duration: track.duration ?? 0,
-		bilibiliMetadata: {
-			bvid: track.bilibili_bvid,
-			cid: cidNum ?? null,
-			isMultiPage: !!track.bilibili_cid,
-			videoIsValid: true,
-		},
+		bilibiliMetadata,
 	}
 }
 

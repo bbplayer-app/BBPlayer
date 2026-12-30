@@ -8,6 +8,7 @@
  *   - pullChanges        增量拉取单个歌单的最新变更并应用到本地 DB
  *   - unsubscribeFromPlaylist 解除订阅/断开共享连接
  */
+import type { ChangeEvent, TrackInput } from '@bbplayer/backend'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { ResultAsync } from 'neverthrow'
 
@@ -31,6 +32,7 @@ import {
 	playlistService as playlistServiceInstance,
 	type PlaylistService,
 } from '@/lib/services/playlistService'
+import { isVirtualKey, toSharedTrack } from '@/lib/services/sharedTrack'
 import {
 	trackService as trackServiceInstance,
 	type TrackService,
@@ -54,18 +56,21 @@ export interface SharedPlaylistPreview {
 		name: string
 		avatarUrl?: string | null
 	} | null
-	tracks: Array<{
-		unique_key: string
-		title: string
-		artist_name?: string
-		artist_id?: string
-		cover_url?: string
-		duration?: number
-		bilibili_bvid: string
-		bilibili_cid?: string
-		sort_key: string
-	}>
+	tracks: Array<TrackInput & { sort_key: string }>
 	previewLimit: number
+}
+
+export function sharedTrackMetadata(track: TrackInput) {
+	// 单 P 也可能携带 cid，按原曲键还原分 P 标记。
+	const sourceKey = track.unique_key
+
+	return {
+		bvid: track.bilibili_bvid,
+		cid: track.bilibili_cid ? Number(track.bilibili_cid) : null,
+		isMultiPage:
+			sourceKey !== `bilibili::${track.bilibili_bvid}` && !!track.bilibili_cid,
+		videoIsValid: true,
+	}
 }
 
 export class SharedPlaylistFacade {
@@ -114,8 +119,9 @@ export class SharedPlaylistFacade {
 						title: schema.tracks.title,
 						coverUrl: schema.tracks.coverUrl,
 						duration: schema.tracks.duration,
+						playbackRange: schema.tracks.playbackRange,
 						artistName: schema.artists.name,
-						artistRemoteId: schema.artists.remoteId,
+						artistId: schema.artists.remoteId,
 						bvid: schema.bilibiliMetadata.bvid,
 						cid: schema.bilibiliMetadata.cid,
 					})
@@ -144,21 +150,11 @@ export class SharedPlaylistFacade {
 				})
 
 				// 3. 构造初始曲目上传格式
-				const initialTracks = trackLinks
-					.filter((t) => t.bvid)
-					.map((t) => ({
-						track: {
-							unique_key: t.uniqueKey,
-							title: t.title,
-							cover_url: t.coverUrl ?? undefined,
-							duration: t.duration ?? undefined,
-							artist_name: t.artistName ?? undefined,
-							artist_id: t.artistRemoteId ?? undefined,
-							bilibili_bvid: t.bvid!,
-							bilibili_cid: t.cid ? String(t.cid) : undefined,
-						},
-						sort_key: t.sortKey,
-					}))
+				const initialTracks = trackLinks.flatMap((row) => {
+					const track = toSharedTrack(row)
+
+					return track ? [{ track, sort_key: row.sortKey }] : []
+				})
 
 				// 4. POST /api/playlists
 				const resp = await this.api.playlists.$post({
@@ -405,7 +401,9 @@ export class SharedPlaylistFacade {
 								avatarUrl: data.owner.avatar_url ?? null,
 							}
 						: null,
-					tracks: data.tracks,
+					tracks: data.tracks.filter(
+						(track) => !isVirtualKey(track.unique_key),
+					),
 					previewLimit: data.preview_limit,
 				}
 			})(),
@@ -830,28 +828,7 @@ export class SharedPlaylistFacade {
 				avatar_url?: string | null
 				role: 'owner' | 'editor' | 'subscriber'
 			}>
-			tracks: Array<
-				| {
-						op: 'upsert'
-						track: {
-							unique_key: string
-							title: string
-							artist_name?: string
-							artist_id?: string
-							cover_url?: string
-							duration?: number
-							bilibili_bvid: string
-							bilibili_cid?: string
-						}
-						sort_key: string
-						updated_at: number
-				  }
-				| {
-						op: 'delete'
-						track_unique_key: string
-						deleted_at: number
-				  }
-			>
+			tracks: ChangeEvent[]
 			server_time?: number
 		},
 		conn: DatabaseConnection,
@@ -920,12 +897,12 @@ export class SharedPlaylistFacade {
 
 		const upsertChanges = data.tracks.filter(
 			(t): t is Extract<(typeof data.tracks)[number], { op: 'upsert' }> =>
-				t.op === 'upsert',
+				t.op === 'upsert' && !isVirtualKey(t.track.unique_key),
 		)
 
 		const deleteChanges = data.tracks.filter(
 			(t): t is Extract<(typeof data.tracks)[number], { op: 'delete' }> =>
-				t.op === 'delete',
+				t.op === 'delete' && !isVirtualKey(t.track_unique_key),
 		)
 
 		// ---- 应用 upsert 变更 ----
@@ -955,29 +932,14 @@ export class SharedPlaylistFacade {
 			}
 
 			// 批量找或创建 track
-			const trackPayloads = upsertChanges.map((c) => {
-				const cidNum = c.track.bilibili_cid
-					? Number(c.track.bilibili_cid)
-					: undefined
-
-				const isMultiPage = !!c.track.bilibili_cid
-
-				return {
-					title: c.track.title,
-					coverUrl: c.track.cover_url,
-					duration: c.track.duration ?? 0,
-					source: 'bilibili' as const,
-					artistId: c.track.artist_id
-						? artistMap.get(c.track.artist_id)
-						: undefined,
-					bilibiliMetadata: {
-						bvid: c.track.bilibili_bvid,
-						cid: cidNum ?? null,
-						isMultiPage,
-						videoIsValid: true,
-					},
-				}
-			})
+			const trackPayloads = upsertChanges.map(({ track }) => ({
+				title: track.title,
+				coverUrl: track.cover_url,
+				duration: track.playback_range?.sourceDuration ?? track.duration ?? 0,
+				source: 'bilibili' as const,
+				artistId: track.artist_id ? artistMap.get(track.artist_id) : undefined,
+				bilibiliMetadata: sharedTrackMetadata(track),
+			}))
 
 			const trackIdsResult = await trkSvc.findOrCreateManyTracks(
 				trackPayloads,

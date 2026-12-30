@@ -34,6 +34,11 @@ export enum ResumeStrategy {
 export interface Track {
 	id: string
 	url: string
+	/** 原始音频的缓存和下载标识，默认使用 id。 */
+	sourceKey?: string
+	/** 原始音频上的绝对毫秒区间 [startMs, endMs)，播放进度从 0 开始。 */
+	startMs?: number
+	endMs?: number
 	title?: string
 	artist?: string
 	artwork?: string
@@ -434,10 +439,20 @@ export interface TransitionHistoryCounts {
 }
 
 export type OrpheusEvents = {
+	onPreviewStateChanged(event: {
+		requestId: string
+		state: 'buffering' | 'playing' | 'paused' | 'ended'
+	}): void
+	onPreviewPositionChanged(event: {
+		requestId: string
+		positionMs: number
+	}): void
+	onPreviewError(event: { requestId: string; message: string }): void
 	onPlaybackStateChanged(event: { state: PlaybackState }): void
-	onTrackStarted(event: { trackId: string; reason: number }): void
+	onTrackStarted(event: { trackId: string; reason: TransitionReason }): void
 	onTrackFinished(event: {
 		trackId: string
+		startMs?: number
 		finalPosition: number
 		duration: number
 	}): void
@@ -485,6 +500,8 @@ export interface OrpheusHeadlessTrackStartedEvent {
 export interface OrpheusHeadlessTrackFinishedEvent {
 	eventName: 'onTrackFinished'
 	trackId: string
+	/** 已结束播放项在源音频内的起点，完整曲目为 0。 */
+	startMs?: number
 	finalPosition: number
 	duration: number
 }
@@ -566,6 +583,19 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	/** 当前 Android 系统是否为受支持的魅族/Flyme 状态栏歌词环境。 */
 	readonly isMeizuStatusBarLyricsApiEnabled: boolean
 
+	/** 试听只使用原曲地址和缓存标识，所有时间均为原曲绝对毫秒。 */
+	previewPlay(
+		source: Pick<Track, 'id' | 'sourceKey' | 'url' | 'duration'>,
+		requestId: string,
+		startMs: number,
+		endMs: number,
+		loop: boolean,
+	): Promise<void>
+	previewPause(requestId: string): Promise<void>
+	/** 请求已失效时返回 -1。 */
+	previewPosition(requestId: string): Promise<number>
+	previewRelease(requestId: string): Promise<void>
+
 	/** 返回当前播放位置，单位为秒。 */
 	getPosition(): Promise<number>
 	/** 返回当前曲目时长，单位为秒；当 Media3 的时长未设置时返回 `0`。 */
@@ -598,6 +628,8 @@ declare class NativeOrpheusModule extends NativeModule<OrpheusEvents> {
 	getCurrentIndex(): Promise<number>
 	/** 返回当前曲目元数据；没有选中媒体项时返回 `null`。 */
 	getCurrentTrack(): Promise<Track | null>
+	/** 原位替换队列中同 id 的项。返回当前项是否匹配，匹配时回到起点并保留播放或暂停状态。 */
+	replaceCurrentTrack(track: Track): Promise<boolean>
 	/** 返回 Android 随机播放管理器维护的已持久化随机播放偏好。 */
 	getShuffleMode(): Promise<boolean>
 	/**

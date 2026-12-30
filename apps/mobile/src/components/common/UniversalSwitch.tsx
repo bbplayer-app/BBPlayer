@@ -3,14 +3,18 @@ import { memo } from 'react'
 
 import useAppStore from '@/hooks/stores/useAppStore'
 
+import { controlLabel } from './controlLabel'
+
 type UniversalSwitchProps = {
 	value: boolean
 	onValueChange: (value: boolean) => void
 	disabled?: boolean
+	accessibilityLabel?: string
 	testID?: string
 }
 
 const UniversalSwitch = memo(function UniversalSwitch({
+	accessibilityLabel,
 	disabled,
 	onValueChange,
 	testID,
@@ -26,6 +30,9 @@ const UniversalSwitch = memo(function UniversalSwitch({
 			colorScheme={pureWhiteBackground ? 'light' : undefined}
 		>
 			<Switch
+				modifiers={
+					accessibilityLabel ? [controlLabel(accessibilityLabel)] : undefined
+				}
 				disabled={disabled}
 				onValueChange={onValueChange}
 				testID={testID}

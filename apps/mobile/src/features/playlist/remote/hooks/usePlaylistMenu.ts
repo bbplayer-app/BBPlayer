@@ -2,6 +2,7 @@ import { Icon } from '@expo/ui'
 import { usePathname, useRouter } from 'expo-router'
 import { useCallback } from 'react'
 
+import { segmentMenuItem } from '@/features/segments/navigation'
 import { useModalStore } from '@/hooks/stores/useModalStore'
 import type { BilibiliTrack } from '@/types/core/media'
 import toast from '@/utils/toast'
@@ -43,6 +44,7 @@ export function usePlaylistMenu(
 					toast.success('添加到下一首播放成功')
 				},
 			},
+			segmentMenuItem(item, true),
 			{
 				title: '查看详细信息',
 				leadingIcon: INFO_ICON,

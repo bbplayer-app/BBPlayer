@@ -9,6 +9,7 @@ export const HIDDEN_SEGMENT_ROOTS = new Set([
 	'performance',
 	'test',
 	'year-in-review',
+	'track-segments',
 ])
 
 /** 同时用于导航事件中的路由名和 useSegments 返回的路径。 */

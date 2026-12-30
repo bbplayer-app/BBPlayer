@@ -1,4 +1,4 @@
-import { DownloadState, Orpheus } from '@bbplayer/orpheus'
+import { DownloadState } from '@bbplayer/orpheus'
 import { Icon } from '@expo/ui'
 import * as Clipboard from 'expo-clipboard'
 import { useRouter } from 'expo-router'
@@ -6,11 +6,13 @@ import { useCallback } from 'react'
 
 import { alert } from '@/components/modals/AlertModal'
 import type { TrackMenuItem } from '@/features/playlist/local/components/LocalPlaylistItem'
-import { orpheusQueryKeys } from '@/hooks/queries/orpheus'
-import { queryClient } from '@/lib/config/queryClient'
+import { segmentMenuItem } from '@/features/segments/navigation'
+import { useRemoveDownloadsMutation } from '@/hooks/mutations/orpheus'
+import { downloadFullTrack } from '@/lib/player/downloads'
 import type { Playlist, Track } from '@/types/core/media'
+import { downloadKey } from '@/utils/downloadKey'
 import { toastAndLogError } from '@/utils/error-handling'
-import { addToQueue, getInternalPlayUri } from '@/utils/player'
+import { addToQueue } from '@/utils/player'
 import toast from '@/utils/toast'
 
 const PLAY_NEXT_ICON = Icon.select({
@@ -76,6 +78,7 @@ export function useLocalPlaylistMenu({
 	isReadOnly,
 }: LocalPlaylistMenuProps) {
 	const router = useRouter()
+	const { mutate: removeDownloads } = useRemoveDownloadsMutation()
 	const playlistId = playlist?.id
 
 	const playNext = useCallback(
@@ -147,7 +150,11 @@ export function useLocalPlaylistMenu({
 				},
 				{
 					title:
-						downloadState === DownloadState.COMPLETED ? '删除缓存' : '缓存音频',
+						downloadState === DownloadState.COMPLETED
+							? '删除缓存'
+							: item.playbackRange
+								? '缓存整首'
+								: '缓存音频',
 					testID: 'track-menu-download',
 					leadingIcon:
 						downloadState === DownloadState.COMPLETED
@@ -155,46 +162,32 @@ export function useLocalPlaylistMenu({
 							: DOWNLOAD_ICON,
 					onPress: async () => {
 						if (downloadState === DownloadState.COMPLETED) {
-							await Orpheus.removeDownload(item.uniqueKey)
-							toast.success('删除缓存成功')
-							await queryClient.invalidateQueries({
-								queryKey: [...orpheusQueryKeys.all, 'batchDownloadStatus'],
-							})
+							alert(
+								'删除整首缓存？',
+								'原曲和所有片段共用这份下载。删除后，它们都将失去这份离线缓存。',
+								[
+									{ text: '取消' },
+									{
+										text: '删除',
+										onPress: () =>
+											removeDownloads([downloadKey(item)], {
+												onSuccess: () => toast.success('删除缓存成功'),
+												onError: (error) =>
+													toastAndLogError('删除缓存失败', error, SCOPE),
+											}),
+									},
+								],
+								{ cancelable: true },
+							)
 
 							return
 						}
 
 						try {
-							const url = getInternalPlayUri(item)
-
-							if (!url) {
-								toastAndLogError('获取内部播放地址失败', '失败了！', SCOPE)
-
-								return
-							}
-
-							let artistName: string | undefined
-
-							if (item.artist) {
-								artistName = item.artist.name
-							}
-
-							let artwork: string | undefined
-
-							if (item.coverUrl) {
-								artwork = item.coverUrl
-							}
-
-							await Orpheus.downloadTrack({
-								id: item.uniqueKey,
-								url: url,
-								title: item.title,
-								artist: artistName,
-								artwork: artwork,
-								duration: item.duration,
-							})
-
-							toast.success('已开始下载')
+							await downloadFullTrack(item)
+							toast.success(
+								item.playbackRange ? '已开始下载整首原曲' : '已开始下载',
+							)
 						} catch (error) {
 							toastAndLogError('缓存音频失败', error, SCOPE)
 						}
@@ -214,6 +207,7 @@ export function useLocalPlaylistMenu({
 					toast.success('已复制到剪贴板')
 				},
 			},
+			segmentMenuItem(item),
 			{
 				title: '编辑信息',
 				testID: 'track-menu-edit-metadata',
