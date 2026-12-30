@@ -1,5 +1,11 @@
 package expo.modules.orpheus.mixer
 
+/** Keep at most two blocks queued while waiting for the next decoder. */
+internal fun tailOnlyFrames(remaining: Long, queued: Long, blockSize: Int): Int {
+    val needed = (2L * blockSize - queued).coerceAtLeast(0L)
+    return minOf(remaining, needed, blockSize.toLong()).toInt()
+}
+
 /**
  * One transition, one output clock. Both decks can send post-fader audio to the same
  * returns, in either order. The host advances them once per block before limiting.
@@ -22,7 +28,14 @@ internal class MixRouting(
     private val delay = FloatArray(if (hasSends) blockSize * channels else 0)
     private val room = FloatArray(delay.size)
     val tailFrames = if (hasSends) program.tailUs * rate / 1_000_000 else 0L
-    private val releaseFrames = (rate / 20).coerceAtLeast(1)
+    private var releaseFrames = (rate / 20L).coerceAtLeast(1)
+    private var freezeAt = Long.MAX_VALUE
+
+    // Hold the outgoing automation at the cancellation point while the deck fader closes.
+    fun cancel(position: Long, fadeFrames: Long) {
+        freezeAt = position
+        releaseFrames = fadeFrames.coerceAtLeast(1)
+    }
     private val boundaries = program.lanes.flatMap { lane ->
         lane.points.map { (it.us * rate + 999_999) / 1_000_000 }
     }.distinct().sorted().toLongArray()
@@ -37,7 +50,7 @@ internal class MixRouting(
 
     fun process(
         side: MixSide,
-        start: Long,
+        position: Long,
         samples: FloatArray,
         frames: Int,
         isolator: BandIsolator,
@@ -46,7 +59,8 @@ internal class MixRouting(
         gainEnd: Float,
     ) {
         if (frames <= 0) return
-        val end = start + frames
+        val start = minOf(position, freezeAt)
+        val end = minOf(position + frames, freezeAt)
         bands[BandIsolator.LOW] = baseBands[BandIsolator.LOW] * automation.value(side, MixTarget.LOW, end)
         bands[BandIsolator.MID] = baseBands[BandIsolator.MID] * automation.value(side, MixTarget.MID, end)
         bands[BandIsolator.HIGH] = baseBands[BandIsolator.HIGH] * automation.value(side, MixTarget.HIGH, end)

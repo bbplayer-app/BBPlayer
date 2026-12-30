@@ -36,6 +36,15 @@ class ProgramFeaturesTest {
         return features
     }
 
+    @Test fun disabledNormalizationUsesUnscaledHandoffPowers() {
+        val powers = DoubleArray(100) { .1 }
+        val voice = DoubleArray(100) { 1.0 }
+        fun measure(features: HandoffFeatures) = features.measure(powers, powers, voice, 30, 60, 30)
+        val dry = measure(HandoffFeatures(null, null))
+        assertArrayEquals(dry, measure(HandoffFeatures(-6.0, -14.0, normalize = false)), 0.0)
+        check(!dry.contentEquals(measure(HandoffFeatures(-6.0, -14.0))))
+    }
+
     @Test fun uniqueNamesAndNoLegacyModeFlags() {
         val names = ProgramFeatures.names
         check(names.toSet().size == names.size)

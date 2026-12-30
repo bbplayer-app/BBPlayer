@@ -281,6 +281,7 @@ class OrpheusMixer(context: Context) {
                     t.quickFadeFrom = t.outgoingGain(t.outgoingPos)
                     t.quickFadeStart = t.outgoingPos
                     t.quickFadeFrames = quickFrames
+                    t.routing?.cancel(t.outgoingPos, quickFrames)
                     // 用户已经离开了这次过渡，正在淡入的下一首直接给满音量
                     t.incoming?.let { it.fadeInFrames = 0 }
                     t.incomingClosed = true
@@ -815,6 +816,7 @@ class OrpheusMixer(context: Context) {
         /** 只有一个 deck 时 sink flush 输出，等同于原来 flush AudioTrack */
         fun flush() {
             tail = null
+            tailLeft = 0L
             real.flush()
             realAdvancing = false
             mixedFrames = 0
@@ -828,7 +830,7 @@ class OrpheusMixer(context: Context) {
          * 正在播放、没 stop 且已经开始出声的 deck 是“必须到齐”的：混多少帧取它们缓冲里的最小值，谁没数据就整体
          * 等它，等同于原来 sink 不写数据时 AudioTrack 欠载。已经 stop 的 deck 只是把剩下的数据放完，不足的部分补静音。
          */
-        fun pump() {
+        fun pump(allowTailOnly: Boolean = false) {
             if (pendingWriteException != null) return
             try {
                 while (true) {
@@ -836,7 +838,7 @@ class OrpheusMixer(context: Context) {
                         real.write(pendingOut, 1, framesToUs(mixedFrames))
                         if (pendingOut.hasRemaining()) break
                     }
-                    if (!mixChunk()) break
+                    if (!mixChunk(allowTailOnly)) break
                 }
             } catch (e: AudioOutput.WriteException) {
                 pendingWriteException = e
@@ -850,7 +852,7 @@ class OrpheusMixer(context: Context) {
             maybeStop()
         }
 
-        private fun mixChunk(): Boolean {
+        private fun mixChunk(allowTailOnly: Boolean): Boolean {
             for (deck in decks) deck.refill()
             var limit = MIX_CHUNK_FRAMES
             val t = transition
@@ -895,12 +897,19 @@ class OrpheusMixer(context: Context) {
                     gatingFrames = minOf(gatingFrames, available)
                 }
             }
-            val routing = if (t != null && t.phase == Phase.SPLICED && t.outgoing?.out === this &&
-                t.quickFadeFrames == 0L
-            ) t.routing else null
+            val routing = if (t?.phase == Phase.SPLICED && t.outgoing?.out === this) t.routing else null
             val start = t?.outgoingPos ?: 0L
             if (routing != null) limit = routing.blockLength(start, limit)
-            val frames = minOf(if (hasGating) gatingFrames else drainingFrames, limit)
+            val available = if (hasGating) gatingFrames else drainingFrames
+            val frames = if (available > 0) {
+                minOf(available, limit)
+            } else {
+                // write() 先 pump 再填 ring。只在查询进度且输出即将欠载时单独补尾音，
+                // 避免把正常解码块之间的空隙填成一整段尾音，推迟下一首。
+                if (!allowTailOnly || !playing || stopped || tail == null || t != null) return false
+                val played = real.getPositionUs() * rate / C.MICROS_PER_SECOND
+                tailOnlyFrames(tailLeft, mixedFrames - played, limit)
+            }
             if (frames <= 0) return false
 
             val samples = frames * channels
@@ -917,6 +926,7 @@ class OrpheusMixer(context: Context) {
             var outGain = 0f
             var inGain = 0f
             for (deck in decks) {
+                if (available == 0) break // 单独排尾音时不推进任何 deck 的媒体时钟
                 val isIncoming = t != null && deck === t.incoming && deck.mode == DeckMode.ACTIVE &&
                     !isWaiting(deck, t) && deck !== trimming && deck.started
                 if (!deck.playing) {
@@ -941,7 +951,7 @@ class OrpheusMixer(context: Context) {
                         isoScratch.fill(0f, 0, take * channels)
                         deck.ring.readAdd(isoScratch, take, 1f, 1f, deck.history)
                         val bands = incomingBands(deck, t, take)
-                        if (isIncoming && routing != null) {
+                        if (isIncoming && routing != null && t?.quickFadeFrames == 0L) {
                             routing.process(MixSide.IN, start, isoScratch, take, deck.isolator(), bands, g0, g1)
                         } else {
                             deck.isolator().process(isoScratch, take, bands)
@@ -1037,9 +1047,13 @@ class OrpheusMixer(context: Context) {
             }
             if (routing != null && t != null) {
                 val dryLeft = t.holdFrames + t.fadeFrames - start
-                val remaining = (if (outgoingDone) minOf(dryLeft, frames.toLong()) else dryLeft) + routing.tailFrames
+                val remaining = if (t.quickFadeFrames > 0) {
+                    t.quickFadeStart + t.quickFadeFrames - start
+                } else {
+                    (if (outgoingDone) minOf(dryLeft, frames.toLong()) else dryLeft) + routing.tailFrames
+                }
                 routing.render(mix, frames, remaining)
-                if (outgoingDone && remaining > frames) {
+                if (outgoingDone && routing.tailFrames > 0 && remaining > frames) {
                     tail = routing
                     tailLeft = remaining - frames
                 }
@@ -1105,7 +1119,7 @@ class OrpheusMixer(context: Context) {
         }
 
         private fun maybeStop() {
-            if (stopped || pendingOut.hasRemaining()) return
+            if (stopped || pendingOut.hasRemaining() || tail != null) return
             val mixed = decks.filter { it.isMixed }
             if (mixed.isEmpty() || decks.any { it.mode == DeckMode.HELD || it.mode == DeckMode.ARMED }) return
             if (mixed.any { !it.ended || it.ring.size > 0 }) return
@@ -1114,7 +1128,8 @@ class OrpheusMixer(context: Context) {
         }
 
         fun updatePlayState() {
-            val shouldPlay = decks.any { it.playing && it.isMixed }
+            val shouldPlay = decks.any { it.playing && it.isMixed } ||
+                (tail != null && decks.none { it.isMixed } && decks.any { it.playing })
             if (shouldPlay == playing) return
             playing = shouldPlay
             if (!shouldPlay) realAdvancing = false
@@ -1565,7 +1580,7 @@ class OrpheusMixer(context: Context) {
         private fun positionUsLocked(): Long {
             run {
                 if (released) return 0
-                out.pump()
+                out.pump(allowTailOnly = true)
                 val realUs = out.real.getPositionUs()
                 val playedFrames = realUs * rate / C.MICROS_PER_SECOND
                 while (segments.size > 1 && segments[1].mixStart <= playedFrames) {

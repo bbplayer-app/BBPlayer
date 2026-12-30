@@ -19,6 +19,7 @@ internal object ProgramPool {
         head: SideProfile,
         maxFadeMs: Long,
         biases: Map<String, Double>,
+        normalize: Boolean,
     ): Pair<List<Plan>, List<ScoredPlan>> {
         // The prior score and winner are training features. Apply user bias only to the final ranking.
         val previous = prior.select(raw, tail, head, maxFadeMs)
@@ -27,7 +28,7 @@ internal object ProgramPool {
         val winner = previous.second.firstOrNull()?.plan ?: return previous
         val continuity = TransitionContinuity.create(outgoing, incoming)
         val onset = OnsetFeatures(incoming)
-        val handoff = HandoffFeatures(tail.lufs, head.lufs)
+        val handoff = HandoffFeatures(tail.lufs, head.lufs, normalize)
         val candidates = ArrayList<ScoredPlan>()
 
         fun accept(candidate: ScoredPlan, extra: Boolean) {

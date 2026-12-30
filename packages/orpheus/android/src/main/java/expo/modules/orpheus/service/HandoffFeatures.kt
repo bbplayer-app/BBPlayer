@@ -7,7 +7,7 @@ import kotlin.math.pow
 /** Approximate masking and support from 50 ms dry powers after loudness matching.
  * True peak isn't available to the selector. As in playback, skip boosts in that case.
  */
-internal class HandoffFeatures(tailLufs: Double?, headLufs: Double?) {
+internal class HandoffFeatures(tailLufs: Double?, headLufs: Double?, normalize: Boolean = true) {
     companion object {
         val names = listOf(
             "handoff_voice_mask_sec", "handoff_attack_mask_sec", "handoff_buried_sec",
@@ -18,8 +18,8 @@ internal class HandoffFeatures(tailLufs: Double?, headLufs: Double?) {
         private fun db(power: Double) = 10 * log10(power.coerceAtLeast(1e-6))
     }
 
-    private val gainA = factor(tailLufs)
-    private val gainB = factor(headLufs)
+    private val gainA = if (normalize) factor(tailLufs) else 1.0
+    private val gainB = if (normalize) factor(headLufs) else 1.0
 
     fun measure(
         a: DoubleArray, b: DoubleArray, voice: DoubleArray, entry: Int, end: Int, onset: Int,

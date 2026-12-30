@@ -124,8 +124,9 @@ class AutoMixScorer private constructor(
         head: TransitionFeatureResolver.SideProfile,
         maxFadeMs: Long,
         biases: Map<String, Double> = emptyMap(),
+        normalize: Boolean = true,
     ): Pair<List<TransitionPlanner.Plan>, List<ScoredPlan>> {
-        if (prior != null) return ProgramPool.rank(this, prior, raw, tail, head, maxFadeMs, biases)
+        if (prior != null) return ProgramPool.rank(this, prior, raw, tail, head, maxFadeMs, biases, normalize)
         if (structure != null) {
             // Preferences apply once to the timing choice. Compare only DSP variants of that timing.
             val structural = structure.select(raw, tail, head, maxFadeMs, biases)

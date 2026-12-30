@@ -299,12 +299,13 @@ class CrossfadeController(
         } else {
             "none"
         }
+        val normalize = GeneralStorage.isLoudnessNormalizationEnabled()
         val evalKey = "$key|$profileKey|${tailEnv != null}:${headEnv != null}|" +
-            "${TransitionPlanner.allowIntroSkip}|${GeneralStorage.getAutoMixBiasJson()}"
+            "${TransitionPlanner.allowIntroSkip}|$normalize|${GeneralStorage.getAutoMixBiasJson()}"
         val auto = if (rawPlan != null && choice == null && autoMix != null) {
             if (autoMixEvalKey != evalKey) {
                 autoMixEvalKey = evalKey
-                autoMixCached = evaluateAutoMix(rawPlan, tailEnv, headEnv, item, nextItem)
+                autoMixCached = evaluateAutoMix(rawPlan, tailEnv, headEnv, item, nextItem, normalize)
             }
             autoMixCached
         } else {
@@ -651,6 +652,7 @@ class CrossfadeController(
         headEnv: Envelope?,
         from: MediaItem,
         to: MediaItem?,
+        normalize: Boolean,
     ): AutoMixDecision? {
         val scorer = autoMix ?: return null
         val maxFadeMs = GeneralStorage.getCrossfadeDurationMs().toLong()
@@ -676,7 +678,7 @@ class CrossfadeController(
         val biasLevels = GeneralStorage.getAutoMixBias()
         val biasOffsets = biasLevels.mapValues { it.value * 0.5 }
         val (candidates, ranked) = runCatching {
-            scorer.select(raw, tailSide, headSide, maxFadeMs, biasOffsets)
+            scorer.select(raw, tailSide, headSide, maxFadeMs, biasOffsets, normalize)
         }.onFailure {
             NativeLog.warning(LogTags.AUDIO, "crossfade.automix_candidates_failed", error = it)
         }.getOrNull() ?: return null

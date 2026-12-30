@@ -141,10 +141,10 @@ const WASH_CLOSE_MS = 30
 
 /**
  * 上一首在切点之后的媒体时长换成实际听到的时长。
- * 只有对拍混音会让上一首变速：倍率从 1 线性变到 auxSpeed，用 auxRampMs。
+ * 各模式都按实际变速计划换算，倍率在 auxRampMs 内从 1 线性变到 auxSpeed。
  */
 export function outgoingWallMs(plan: TransitionPlan, mediaMs: number) {
-	const s = plan.mode === 'beat_mix' ? (plan.auxSpeed ?? 1) : 1
+	const s = plan.auxSpeed ?? 1
 
 	if (Math.abs(s - 1) < 1e-6 || mediaMs <= 0) return mediaMs
 
@@ -163,7 +163,7 @@ export function outgoingWallMs(plan: TransitionPlan, mediaMs: number) {
 
 /** 实际时长换回上一首的媒体时长，outgoingWallMs 的反函数 */
 export function outgoingMediaMs(plan: TransitionPlan, wallMs: number) {
-	const s = plan.mode === 'beat_mix' ? (plan.auxSpeed ?? 1) : 1
+	const s = plan.auxSpeed ?? 1
 
 	if (Math.abs(s - 1) < 1e-6 || wallMs <= 0) return wallMs
 

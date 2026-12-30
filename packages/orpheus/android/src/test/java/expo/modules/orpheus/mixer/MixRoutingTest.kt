@@ -30,6 +30,34 @@ class MixRoutingTest {
     }
 
     @Test
+    fun tailOnlyOutputRespectsBufferAndStopsAtLastFrame() {
+        assertEquals(0, tailOnlyFrames(800, 300, 128))
+        assertEquals(6, tailOnlyFrames(800, 250, 128))
+        assertEquals(128, tailOnlyFrames(800, 0, 128))
+        assertEquals(17, tailOnlyFrames(17, 0, 128))
+        assertEquals(0, tailOnlyFrames(0, 0, 128))
+    }
+
+    @Test
+    fun cancellationFreezesTrimAndReleasesDelayOverShortFade() {
+        val trim = MixLane(MixSide.OUT, MixTarget.GAIN, listOf(
+            MixPoint(0, 0f), MixPoint(4_000, 1f),
+        ))
+        val send = MixLane(MixSide.OUT, MixTarget.DELAY_SEND, listOf(MixPoint(0, 1f)))
+        val routing = MixRouting(MixProgram(listOf(trim, send), 10_000, 100_000), 1, 8_000, 128)
+        routing.cancel(8, 100)
+        val input = FloatArray(128).apply { this[0] = 1f }
+        val expected = input.copyOf()
+        BandIsolator(1, 8_000).process(expected, 128, neutral)
+        routing.process(MixSide.OUT, 8, input, 128, BandIsolator(1, 8_000), neutral, 1f, 0f)
+        for (i in input.indices) assertEquals(expected[i] * .25f, input[i], 1e-6f)
+        val wet = FloatArray(128)
+        routing.render(wet, 128, 100)
+        assertEquals(input[0] * .5f * .2f, wet[80], 1e-6f)
+        check(wet[80] != 0f && wet.drop(100).all { it == 0f })
+    }
+
+    @Test
     fun outgoingTrimsDoNotAffectIncomingOrSharedBandArray() {
         val lanes = listOf(MixTarget.GAIN, MixTarget.MID).map {
             MixLane(MixSide.OUT, it, listOf(MixPoint(0, 0f)))
