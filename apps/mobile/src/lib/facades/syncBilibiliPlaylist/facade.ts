@@ -16,8 +16,11 @@ import type { ArtistService } from '@/lib/services/artistService'
 import type { PlaylistService } from '@/lib/services/playlistService'
 import type { TrackService } from '@/lib/services/trackService'
 import { type TraceParent, traceOperationResult } from '@/lib/tracing'
-import type { BilibiliCollectionAllContents } from '@/types/apis/bilibili'
-import type { Playlist, Track } from '@/types/core/media'
+import type {
+	BilibiliCollectionAllContents,
+	BilibiliUserInfo,
+} from '@/types/apis/bilibili'
+import type { BilibiliTrack, Playlist, Track } from '@/types/core/media'
 import log from '@/utils/log'
 import { isActuallyOffline, isNetworkError } from '@/utils/network'
 import toast from '@/utils/toast'
@@ -149,6 +152,29 @@ export class SyncBilibiliPlaylistFacade {
 					artistId: artist.id,
 				})
 			})
+	}
+
+	public addUploaderTracksToLocal(
+		uploader: BilibiliUserInfo,
+		tracks: BilibiliTrack[],
+	) {
+		return this.db.transaction(async (tx) => {
+			const artist = await this.artistService.withDB(tx).findOrCreateArtist({
+				source: 'bilibili',
+				remoteId: String(uploader.mid),
+				name: uploader.name,
+				avatarUrl: uploader.face,
+			})
+
+			if (artist.isErr()) throw artist.error
+
+			const result = await this.trackService.withDB(tx).findOrCreateManyTracks(
+				tracks.map((track) => ({ ...track, artistId: artist.value.id })),
+				'bilibili',
+			)
+
+			if (result.isErr()) throw result.error
+		})
 	}
 
 	/** 合集单次读取，系列逐页读取，两者只共享入库事务。 */
