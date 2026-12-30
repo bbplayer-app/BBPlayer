@@ -2,11 +2,6 @@ import AVFoundation
 import ExpoModulesCore
 import MediaPlayer
 
-protocol OrpheusPreviewSession: AnyObject {
-    func pauseForInterruption()
-    func stopForMainPlayback()
-}
-
 class OrpheusPlayerManager: NSObject {
     static let shared = OrpheusPlayerManager()
     
@@ -88,14 +83,11 @@ class OrpheusPlayerManager: NSObject {
     private var pendingStartPosition: Double?
     private var lastPositionSave = Date.distantPast
     private static let positionSaveInterval: TimeInterval = 5
-    /// The sleep timer stopped playback during an interruption, so its end must not restart it.
+    /// Only resume playback that was active before an interruption.
     private var stayPausedAfterInterruption = false
     /// Whether playback is meant to be running: set by play and by track changes, cleared by
     /// pause. A stream that arrives later only starts playing if this still holds.
     private var wantsPlayback = true
-    private weak var preview: OrpheusPreviewSession?
-    private var resumeAfterPreview = false
-    private var interrupted = false
     /// The stream lookup the current entry is waiting on, or nil when none is in flight. A
     /// lookup that returns after the queue has moved on no longer matches, and is dropped.
     private var pendingLookup: UUID?
@@ -488,7 +480,6 @@ class OrpheusPlayerManager: NSObject {
     }
     
     private func stopPlayback() {
-        resumeAfterPreview = false
         cancelSleepTimer()
         loadedTrack = nil
         pendingStartPosition = nil
@@ -546,45 +537,7 @@ class OrpheusPlayerManager: NSObject {
     
     // MARK: - Playback Control
     
-    func beginPreview(_ session: OrpheusPreviewSession) {
-        guard preview !== session else { return }
-        if let previous = preview {
-            previous.stopForMainPlayback()
-        } else {
-            let resume = isPlaying() || (wantsPlayback && pendingLookup != nil)
-            pause()
-            resumeAfterPreview = resume
-        }
-        preview = session
-    }
-
-    func previewOutputDisconnected(_ session: OrpheusPreviewSession) {
-        guard preview === session else { return }
-        resumeAfterPreview = false
-        stayPausedAfterInterruption = true
-        session.pauseForInterruption()
-    }
-
-    func endPreview(_ session: OrpheusPreviewSession) {
-        guard preview === session else { return }
-        preview = nil
-        let resume = resumeAfterPreview
-        resumeAfterPreview = false
-        if interrupted {
-            stayPausedAfterInterruption = !resume
-        } else if resume {
-            play()
-        }
-    }
-
-    private func takeOverFromPreview() {
-        preview?.stopForMainPlayback()
-        preview = nil
-        resumeAfterPreview = false
-    }
-
     func play() {
-        takeOverFromPreview()
         wantsPlayback = true
         let currentIndex = queueManager.getCurrentIndex()
         guard currentIndex >= 0 else { return }
@@ -617,7 +570,6 @@ class OrpheusPlayerManager: NSObject {
     }
 
     func pause() {
-        resumeAfterPreview = false
         wantsPlayback = false
         player.pause()
         // The player has nothing to report while a stream is still on the way.
@@ -707,7 +659,6 @@ class OrpheusPlayerManager: NSObject {
         // Natural ends have already settled, and a retry stays on the same track. Neither of
         // them is a request to play, so a pause that came just before still holds.
         if reason != .auto {
-            takeOverFromPreview()
             finishLoadedTrack()
             wantsPlayback = true
         }
@@ -1355,20 +1306,11 @@ class OrpheusPlayerManager: NSObject {
               let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
         
         if type == .began {
-            interrupted = true
-            if let preview {
-                stayPausedAfterInterruption = true
-                preview.pauseForInterruption()
-            } else {
-                stayPausedAfterInterruption = false
-                pause()
-            }
+            stayPausedAfterInterruption = !wantsPlayback
+            pause()
         } else if type == .ended {
-            interrupted = false
             let options = AVAudioSession.InterruptionOptions(rawValue: userInfo[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-            if preview != nil {
-                if !options.contains(.shouldResume) { resumeAfterPreview = false }
-            } else if options.contains(.shouldResume) && !stayPausedAfterInterruption {
+            if options.contains(.shouldResume) && !stayPausedAfterInterruption {
                 play()
             }
         }
@@ -1558,7 +1500,6 @@ class OrpheusPlayerManager: NSObject {
     private func stopForSleepTimer() {
         stayPausedAfterInterruption = true
         pause()
-        preview?.pauseForInterruption()
         cancelSleepTimer()
     }
 

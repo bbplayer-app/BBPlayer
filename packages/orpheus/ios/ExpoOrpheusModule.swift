@@ -66,6 +66,7 @@ public class ExpoOrpheusModule: Module {
         }
 
         manager.onIsPlayingChanged = { [weak self] isPlaying in
+            if isPlaying { self?.preview.pauseForInterruption() }
             self?.sendEvent("onIsPlayingChanged", ["status": isPlaying])
         }
 

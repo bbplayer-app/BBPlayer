@@ -3,7 +3,7 @@ import UIKit
 
 /// All mutations run on main. A source lookup outlives individual scrubs, but
 /// each seek and its end observer belong to exactly one playback request.
-final class OrpheusPreviewPlayer: OrpheusPreviewSession {
+final class OrpheusPreviewPlayer {
     private final class Source {
         let track: Track
         var loader: DashAudioPlaylistLoader?
@@ -33,24 +33,6 @@ final class OrpheusPreviewPlayer: OrpheusPreviewSession {
     private var seeking = false
     private var positioned = false
     private var active: Bool { state == "buffering" || state == "playing" }
-    private var routeObserver: NSObjectProtocol?
-
-    init() {
-        routeObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.routeChangeNotification,
-            object: AVAudioSession.sharedInstance(),
-            queue: .main
-        ) { [weak self] notification in
-            guard let self, self.request != nil,
-                  let reason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-                  reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
-            OrpheusPlayerManager.shared.previewOutputDisconnected(self)
-        }
-    }
-
-    deinit {
-        if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
-    }
 
     func play(_ track: Track, id: String, startMs: Double, endMs: Double, loop: Bool) {
         cancelPlayback()
@@ -66,7 +48,6 @@ final class OrpheusPreviewPlayer: OrpheusPreviewSession {
             setState("paused")
             return
         }
-        OrpheusPlayerManager.shared.beginPreview(self)
         setState("buffering")
         if source?.track.id == track.id, source?.track.url == track.url,
            player?.status != .failed, player?.currentItem?.status != .failed {
@@ -105,14 +86,6 @@ final class OrpheusPreviewPlayer: OrpheusPreviewSession {
 
     func destroy() {
         guard request != nil else { return }
-        clearSource()
-        request = nil
-        state = ""
-        OrpheusPlayerManager.shared.endPreview(self)
-    }
-
-    func stopForMainPlayback() {
-        pauseForInterruption()
         clearSource()
         request = nil
         state = ""

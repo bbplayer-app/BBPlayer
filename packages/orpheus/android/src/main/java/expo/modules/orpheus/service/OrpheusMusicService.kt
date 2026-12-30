@@ -40,7 +40,6 @@ import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
-import expo.modules.orpheus.PreviewPlayer
 import expo.modules.orpheus.R
 import expo.modules.orpheus.manager.AudioDebugTracker
 import expo.modules.orpheus.manager.AudioQualityInfo
@@ -462,7 +461,6 @@ class OrpheusMusicService : MediaLibraryService() {
         restorePlayerState(GeneralStorage.isRestoreEnabled())
         sleepTimerManager = SleepTimeController(
             player!!,
-            onExpired = { PreviewPlayer.onSleepTimerExpired() },
             onWaitForTrackEnd = { crossfadeController?.onSleepTimerExpired() }
         )
 

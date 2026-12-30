@@ -1284,8 +1284,7 @@ function EditorSession({
 		setSaving(true)
 
 		try {
-			cancelPending()
-			await preview.release()
+			stop()
 
 			if (playlistId !== undefined) {
 				const title = await createSegments(track, included, playlistId)

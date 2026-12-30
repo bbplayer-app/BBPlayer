@@ -138,7 +138,7 @@ class ExpoOrpheusModule : Module() {
 
     private val playerListener = object : Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (playWhenReady && player?.playWhenReady == true) preview.pauseAndCancelResume()
+            if (playWhenReady && player?.playWhenReady == true) preview.pause()
         }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -359,7 +359,7 @@ class ExpoOrpheusModule : Module() {
                         this@ExpoOrpheusModule.player?.removeListener(playerListener)
                         this@ExpoOrpheusModule.player = service.player
                         this@ExpoOrpheusModule.player?.addListener(playerListener)
-                        if (service.player?.playWhenReady == true) preview.pauseAndCancelResume()
+                        if (service.player?.playWhenReady == true) preview.pause()
                     }
 
                     sendEvent("onQueueChanged", emptyMap<String, Any>())

@@ -44,8 +44,6 @@ export function useSegmentPreview(
 		| undefined
 	>(undefined)
 
-	// A paused session retains its item and buffer. Only leaving the editor or
-	// applying a saved range should give playback back to the main player.
 	const release = useCallback(async () => {
 		const request = current.current
 
@@ -66,6 +64,8 @@ export function useSegmentPreview(
 
 	useFocusEffect(
 		useCallback(() => {
+			void Orpheus.pause().catch(() => toast.error('暂停主播放失败'))
+
 			if (!('previewPlay' in Orpheus)) return
 
 			const state = Orpheus.addListener('onPreviewStateChanged', (event) => {
@@ -170,5 +170,5 @@ export function useSegmentPreview(
 			return Math.round(ms)
 	}
 
-	return { status, play, pause, release, position }
+	return { status, play, pause, position }
 }
