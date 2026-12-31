@@ -513,7 +513,6 @@ function RootLayout() {
 							<NavigationRailOverlay />
 						</SilentErrorBoundary>
 					)}
-					<Toaster closeButton />
 					<SilentErrorBoundary
 						name='overlay.player_queue'
 						scope={ProjectScope.Player}
@@ -526,6 +525,7 @@ function RootLayout() {
 					>
 						<PlayerContainer />
 					</SilentErrorBoundary>
+					<Toaster closeButton />
 				</NavigationRailProvider>
 			</AppProviders>
 			<AnimatedBootSplash ready={isReady && migrationsSuccess} />
